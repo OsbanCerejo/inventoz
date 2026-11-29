@@ -4,7 +4,6 @@ const router = express.Router();
 const { auth } = require("../middleware/auth");
 const { checkPermission } = require("../middleware/permissions");
 const {
-  sequelize,
   WhatnotLog,
   Products,
   ProductDetails,
@@ -15,6 +14,9 @@ const {
   WhatnotShipmentImport,
   User,
 } = require("../models");
+// Analytics run on their own small set of database connections (the reports lane), so a
+// heavy analytics page can never take the connections packing and sorting need.
+const reportsDb = require("../utils/reportsDb");
 
 const toTableName = (model) => {
   const table = model.getTableName();
@@ -195,7 +197,7 @@ router.get("/fulfillment-overview", auth, checkPermission("whatnotAnalytics", "v
 
   try {
     const [[salesRows], [pipelineRows], [giveawayRows]] = await Promise.all([
-      sequelize.query(
+      reportsDb.query(
         `
         SELECT
           COUNT(*) AS unitsSold,
@@ -221,7 +223,7 @@ router.get("/fulfillment-overview", auth, checkPermission("whatnotAnalytics", "v
           },
         }
       ),
-      sequelize.query(
+      reportsDb.query(
         `
         SELECT
           COUNT(DISTINCT CASE WHEN itemStatus = 'ready' OR itemStatus = 'in_progress' THEN shipmentKey END) AS pendingShipments,
@@ -250,7 +252,7 @@ router.get("/fulfillment-overview", auth, checkPermission("whatnotAnalytics", "v
           },
         }
       ),
-      sequelize.query(
+      reportsDb.query(
         `
         SELECT
           COUNT(DISTINCT CONCAT(wsi.whatnotShowId, ':', wsi.importId, ':', wsi.shipmentId)) AS randomGiveawayShipments,
@@ -315,7 +317,7 @@ router.get("/fulfillment-trend", auth, checkPermission("whatnotAnalytics", "view
       : "DATE_FORMAT(wsi.placedAt, '%Y-%m-%d')";
 
   try {
-    const [rows] = await sequelize.query(
+    const [rows] = await reportsDb.query(
       `
       SELECT
         ${bucketExpr} AS bucket,
@@ -364,7 +366,7 @@ router.get("/fulfillment-shows", auth, checkPermission("whatnotAnalytics", "view
   }
 
   try {
-    const [rows] = await sequelize.query(
+    const [rows] = await reportsDb.query(
       `
       SELECT
         ws.id AS showId,
@@ -418,7 +420,7 @@ router.get("/fulfillment-products-top", auth, checkPermission("whatnotAnalytics"
   const limit = Math.min(Math.max(Number(req.query.limit) || 20, 1), 100);
 
   try {
-    const [rows] = await sequelize.query(
+    const [rows] = await reportsDb.query(
       `
       SELECT
         wss.productSku AS sku,
@@ -481,7 +483,7 @@ router.get("/fulfillment-brand-mix", auth, checkPermission("whatnotAnalytics", "
   const limit = Math.min(Math.max(Number(req.query.limit) || 12, 1), 30);
 
   try {
-    const [rows] = await sequelize.query(
+    const [rows] = await reportsDb.query(
       `
       SELECT
         COALESCE(NULLIF(TRIM(p.brand), ''), 'Unknown') AS brand,
@@ -535,7 +537,7 @@ router.get("/fulfillment-sales-mix", auth, checkPermission("whatnotAnalytics", "
   const showId = req.query.showId ? Number(req.query.showId) : null;
 
   try {
-    const [rows] = await sequelize.query(
+    const [rows] = await reportsDb.query(
       `
       SELECT
         CASE
@@ -589,7 +591,7 @@ router.get("/fulfillment-profitability-overview", auth, checkPermission("whatnot
   const showId = req.query.showId ? Number(req.query.showId) : null;
 
   try {
-    const [rows] = await sequelize.query(
+    const [rows] = await reportsDb.query(
       `
       SELECT
         COUNT(*) AS unitsSold,
@@ -680,7 +682,7 @@ router.get("/fulfillment-profitability-shows", auth, checkPermission("whatnotAna
   const limit = Math.min(Math.max(Number(req.query.limit) || 15, 1), 50);
 
   try {
-    const [rows] = await sequelize.query(
+    const [rows] = await reportsDb.query(
       `
       SELECT
         ws.id AS showId,
@@ -767,7 +769,7 @@ router.get("/fulfillment-review-queue", auth, checkPermission("whatnotAnalytics"
 
   try {
     const [reasonRows, agingRows, shipmentRows] = await Promise.all([
-      sequelize.query(
+      reportsDb.query(
         `
         SELECT
           COALESCE(NULLIF(TRIM(wsi.mismatchReason), ''), 'Unspecified') AS mismatchReason,
@@ -782,7 +784,7 @@ router.get("/fulfillment-review-queue", auth, checkPermission("whatnotAnalytics"
         `,
         { replacements: { showId } }
       ),
-      sequelize.query(
+      reportsDb.query(
         `
         SELECT
           CASE
@@ -799,7 +801,7 @@ router.get("/fulfillment-review-queue", auth, checkPermission("whatnotAnalytics"
         `,
         { replacements: { showId } }
       ),
-      sequelize.query(
+      reportsDb.query(
         `
         SELECT
           wsi.whatnotShowId AS showId,
@@ -861,7 +863,7 @@ router.get("/fulfillment-inventory-exposure", auth, checkPermission("whatnotAnal
   const limit = Math.min(Math.max(Number(req.query.limit) || 25, 1), 100);
 
   try {
-    const [rows] = await sequelize.query(
+    const [rows] = await reportsDb.query(
       `
       SELECT
         wss.productSku AS sku,
@@ -952,7 +954,7 @@ router.get("/fulfillment-brand-profitability", auth, checkPermission("whatnotAna
   const limit = Math.min(Math.max(Number(req.query.limit) || 15, 1), 50);
 
   try {
-    const [rows] = await sequelize.query(
+    const [rows] = await reportsDb.query(
       `
       SELECT
         COALESCE(NULLIF(TRIM(p.brand), ''), 'Unknown') AS brand,
@@ -1042,7 +1044,7 @@ router.get("/fulfillment-sku-search", auth, checkPermission("whatnotAnalytics", 
       : "1 = 1";
 
   try {
-    const [rows] = await sequelize.query(
+    const [rows] = await reportsDb.query(
       `
       SELECT
         wss.productSku AS sku,
@@ -1132,7 +1134,7 @@ router.get("/fulfillment-sku-detail", auth, checkPermission("whatnotAnalytics", 
       [hourRows],
       [recentSalesRows],
     ] = await Promise.all([
-      sequelize.query(
+      reportsDb.query(
         `
         SELECT
           p.sku,
@@ -1180,7 +1182,7 @@ router.get("/fulfillment-sku-detail", auth, checkPermission("whatnotAnalytics", 
         `,
         { replacements: { from: range.from, to: range.to, showId, sku } }
       ),
-      sequelize.query(
+      reportsDb.query(
         `
         SELECT
           ws.id AS showId,
@@ -1210,7 +1212,7 @@ router.get("/fulfillment-sku-detail", auth, checkPermission("whatnotAnalytics", 
         `,
         { replacements: { from: range.from, to: range.to, showId, sku } }
       ),
-      sequelize.query(
+      reportsDb.query(
         `
         SELECT
           DATE_FORMAT(wss.createdAt, '%Y-%m-%d') AS bucket,
@@ -1232,7 +1234,7 @@ router.get("/fulfillment-sku-detail", auth, checkPermission("whatnotAnalytics", 
         `,
         { replacements: { from: range.from, to: range.to, showId, sku } }
       ),
-      sequelize.query(
+      reportsDb.query(
         `
         SELECT
           DAYOFWEEK(wss.createdAt) AS dayIndex,
@@ -1262,7 +1264,7 @@ router.get("/fulfillment-sku-detail", auth, checkPermission("whatnotAnalytics", 
         `,
         { replacements: { from: range.from, to: range.to, showId, sku } }
       ),
-      sequelize.query(
+      reportsDb.query(
         `
         SELECT
           HOUR(wss.createdAt) AS hourOfDay,
@@ -1283,7 +1285,7 @@ router.get("/fulfillment-sku-detail", auth, checkPermission("whatnotAnalytics", 
         `,
         { replacements: { from: range.from, to: range.to, showId, sku } }
       ),
-      sequelize.query(
+      reportsDb.query(
         `
         SELECT
           wss.id,
@@ -1418,7 +1420,7 @@ router.get("/overview", auth, checkPermission("whatnotAnalytics", "view"), async
   const { showId, sku, brand, userId } = req.query;
 
   try {
-    const [rows] = await sequelize.query(
+    const [rows] = await reportsDb.query(
       `
       SELECT
         COUNT(*) AS scanAttempts,
@@ -1480,7 +1482,7 @@ router.get("/trend", auth, checkPermission("whatnotAnalytics", "view"), async (r
       : "DATE_FORMAT(wl.createdAt, '%Y-%m-%d')";
 
   try {
-    const [rows] = await sequelize.query(
+    const [rows] = await reportsDb.query(
       `
       SELECT
         ${bucketExpr} AS bucket,
@@ -1519,7 +1521,7 @@ router.get("/shows-performance", auth, checkPermission("whatnotAnalytics", "view
   }
 
   try {
-    const [rows] = await sequelize.query(
+    const [rows] = await reportsDb.query(
       `
       SELECT
         ws.id AS showId,
@@ -1563,7 +1565,7 @@ router.get("/shows-hourly", auth, checkPermission("whatnotAnalytics", "view"), a
   }
 
   try {
-    const [rows] = await sequelize.query(
+    const [rows] = await reportsDb.query(
       `
       SELECT
         HOUR(wl.createdAt) AS hourOfDay,
@@ -1609,7 +1611,7 @@ router.get("/shows-top-skus", auth, checkPermission("whatnotAnalytics", "view"),
   const limit = Math.min(Math.max(Number(req.query.limit) || 20, 1), 100);
 
   try {
-    const [rows] = await sequelize.query(
+    const [rows] = await reportsDb.query(
       `
       SELECT
         wl.sku,
@@ -1659,7 +1661,7 @@ router.get("/products-top", auth, checkPermission("whatnotAnalytics", "view"), a
   const limit = Math.min(Math.max(Number(req.query.limit) || 25, 1), 200);
 
   try {
-    const [rows] = await sequelize.query(
+    const [rows] = await reportsDb.query(
       `
       SELECT
         wl.sku,
@@ -1711,7 +1713,7 @@ router.get("/products-pareto", auth, checkPermission("whatnotAnalytics", "view")
   const limit = Math.min(Math.max(Number(req.query.limit) || 100, 1), 500);
 
   try {
-    const [rows] = await sequelize.query(
+    const [rows] = await reportsDb.query(
       `
       SELECT
         wl.sku,
@@ -1771,7 +1773,7 @@ router.get("/products-brand-contribution", auth, checkPermission("whatnotAnalyti
   const limit = Math.min(Math.max(Number(req.query.limit) || 20, 1), 100);
 
   try {
-    const [rows] = await sequelize.query(
+    const [rows] = await reportsDb.query(
       `
       SELECT
         COALESCE(p.brand, 'Unknown') AS brand,
@@ -1825,7 +1827,7 @@ router.get("/products-velocity", auth, checkPermission("whatnotAnalytics", "view
       : "DATE_FORMAT(wl.createdAt, '%Y-%m-%d')";
 
   try {
-    const [rows] = await sequelize.query(
+    const [rows] = await reportsDb.query(
       `
       SELECT
         p.sku,
@@ -1908,7 +1910,7 @@ router.get("/products-day-of-week", auth, checkPermission("whatnotAnalytics", "v
   const { showId, brand } = req.query;
 
   try {
-    const [rows] = await sequelize.query(
+    const [rows] = await reportsDb.query(
       `
       SELECT
         DAYOFWEEK(wl.createdAt) AS dayIndex,
@@ -1988,7 +1990,7 @@ router.get("/products-sku-trend", auth, checkPermission("whatnotAnalytics", "vie
       : "DATE_FORMAT(wl.createdAt, '%Y-%m-%d')";
 
   try {
-    const [rows] = await sequelize.query(
+    const [rows] = await reportsDb.query(
       `
       SELECT
         ${bucketExpr} AS bucket,
@@ -2029,7 +2031,7 @@ router.get("/brand-mix", auth, checkPermission("whatnotAnalytics", "view"), asyn
   const limit = Math.min(Math.max(Number(req.query.limit) || 10, 1), 50);
 
   try {
-    const [rows] = await sequelize.query(
+    const [rows] = await reportsDb.query(
       `
       SELECT
         COALESCE(p.brand, 'Unknown') AS brand,
@@ -2090,7 +2092,7 @@ router.get("/operations-users", auth, checkPermission("whatnotAnalytics", "view"
   const { showId } = req.query;
 
   try {
-    const [rows] = await sequelize.query(
+    const [rows] = await reportsDb.query(
       `
       SELECT
         wl.userId,
@@ -2129,7 +2131,7 @@ router.get("/operations-user-hourly", auth, checkPermission("whatnotAnalytics", 
   const { showId, userId } = req.query;
 
   try {
-    const [rows] = await sequelize.query(
+    const [rows] = await reportsDb.query(
       `
       SELECT
         HOUR(wl.createdAt) AS hourOfDay,
@@ -2174,7 +2176,7 @@ router.get("/operations-errors-trend", auth, checkPermission("whatnotAnalytics",
       : "DATE_FORMAT(wl.createdAt, '%Y-%m-%d')";
 
   try {
-    const [rows] = await sequelize.query(
+    const [rows] = await reportsDb.query(
       `
       SELECT
         ${bucketExpr} AS bucket,
@@ -2219,7 +2221,7 @@ router.get("/operations-errors-table", auth, checkPermission("whatnotAnalytics",
   const statusFilter = allowedStatus.includes(String(status)) ? status : null;
 
   try {
-    const [rows] = await sequelize.query(
+    const [rows] = await reportsDb.query(
       `
       SELECT
         wl.id,
@@ -2273,7 +2275,7 @@ router.get("/inventory-risk", auth, checkPermission("whatnotAnalytics", "view"),
   lookbackFrom.setDate(lookbackFrom.getDate() - lookbackDays);
 
   try {
-    const [rows] = await sequelize.query(
+    const [rows] = await reportsDb.query(
       `
       SELECT
         p.sku,
@@ -2335,7 +2337,7 @@ router.get("/fulfillment-sorting-overview", auth, checkPermission("sortingAnalyt
   const sorterId = req.query.sorterId ? String(req.query.sorterId).trim() : null;
 
   try {
-    const [rows] = await sequelize.query(
+    const [rows] = await reportsDb.query(
       `
       SELECT
         COUNT(*) AS shipmentsClosed,
@@ -2405,7 +2407,7 @@ router.get("/fulfillment-sorting-leaderboard", auth, checkPermission("sortingAna
   const limit = Math.max(1, Math.min(Number(req.query.limit || 50), 200));
 
   try {
-    const [rows] = await sequelize.query(
+    const [rows] = await reportsDb.query(
       `
       SELECT
         ss.closedBy AS sorterId,
@@ -2486,7 +2488,7 @@ router.get("/fulfillment-sorting-daily", auth, checkPermission("sortingAnalytics
   const sorterId = req.query.sorterId ? String(req.query.sorterId).trim() : null;
 
   try {
-    const [rows] = await sequelize.query(
+    const [rows] = await reportsDb.query(
       `
       SELECT
         DATE_FORMAT(ss.closedAt, '%Y-%m-%d') AS bucket,
@@ -2550,7 +2552,7 @@ router.get("/fulfillment-sorting-shows", auth, checkPermission("sortingAnalytics
   const limit = Math.max(1, Math.min(Number(req.query.limit || 25), 100));
 
   try {
-    const [rows] = await sequelize.query(
+    const [rows] = await reportsDb.query(
       `
       SELECT
         ss.whatnotShowId AS showId,
@@ -2620,7 +2622,7 @@ router.get("/fulfillment-sorting-weekday", auth, checkPermission("sortingAnalyti
   const sorterId = req.query.sorterId ? String(req.query.sorterId).trim() : null;
 
   try {
-    const [rows] = await sequelize.query(
+    const [rows] = await reportsDb.query(
       `
       SELECT
         WEEKDAY(ss.closedAt) AS dayIndex,
@@ -2675,7 +2677,7 @@ router.get("/fulfillment-sorting-time-heatmap", auth, checkPermission("sortingAn
   const sorterId = req.query.sorterId ? String(req.query.sorterId).trim() : null;
 
   try {
-    const [rows] = await sequelize.query(
+    const [rows] = await reportsDb.query(
       `
       SELECT
         WEEKDAY(ss.closedAt) AS dayIndex,
@@ -2728,7 +2730,7 @@ router.get("/fulfillment-sorting-categories", auth, checkPermission("sortingAnal
   const sorterId = req.query.sorterId ? String(req.query.sorterId).trim() : null;
 
   try {
-    const [rows] = await sequelize.query(
+    const [rows] = await reportsDb.query(
       `
       SELECT
         COALESCE(wsi.itemCategory, 'others') AS itemCategory,
@@ -2791,7 +2793,7 @@ router.get("/fulfillment-sorting-sorters-daily", auth, checkPermission("sortingA
   const limit = Math.max(1, Math.min(Number(req.query.limit || 5), 10));
 
   try {
-    const [rows] = await sequelize.query(
+    const [rows] = await reportsDb.query(
       `
       SELECT
         DATE_FORMAT(ss.closedAt, '%Y-%m-%d') AS bucket,
@@ -2865,7 +2867,7 @@ router.get("/fulfillment-sorting-show-sorters", auth, checkPermission("sortingAn
   const limit = Math.max(1, Math.min(Number(req.query.limit || 25), 100));
 
   try {
-    const [rows] = await sequelize.query(
+    const [rows] = await reportsDb.query(
       `
       SELECT
         ss.whatnotShowId AS showId,
@@ -2945,7 +2947,7 @@ router.get("/fulfillment-sorting-scan-timing", auth, checkPermission("sortingAna
   const limit = Math.max(1, Math.min(Number(req.query.limit || 50), 100));
 
   try {
-    const [rows] = await sequelize.query(
+    const [rows] = await reportsDb.query(
       `
       SELECT
         ss.closedBy AS sorterId,
@@ -3020,7 +3022,7 @@ router.get("/fulfillment-sorting-shipments", auth, checkPermission("sortingAnaly
   const limit = Math.max(1, Math.min(Number(req.query.limit || 100), 250));
 
   try {
-    const [rows] = await sequelize.query(
+    const [rows] = await reportsDb.query(
       `
       SELECT
         ss.whatnotShowId AS showId,
@@ -3129,7 +3131,7 @@ router.get("/fulfillment-sorting-misscans-daily", auth, checkPermission("sorting
 
   try {
     // Per-user per-bucket unexpected scan counts
-    const [dailyRows] = await sequelize.query(
+    const [dailyRows] = await reportsDb.query(
       `
       SELECT
         ${bucketExpr} AS bucket,
@@ -3150,7 +3152,7 @@ router.get("/fulfillment-sorting-misscans-daily", auth, checkPermission("sorting
     );
 
     // Per-user totals + misscan rate (misscans / total item scans)
-    const [summaryRows] = await sequelize.query(
+    const [summaryRows] = await reportsDb.query(
       `
       SELECT
         wss.userId,

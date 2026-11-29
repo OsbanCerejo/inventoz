@@ -9,6 +9,8 @@ const stockUpdateCron = require("./cron/stockUpdate");
 const orderProcessingCron = require("./cron/orderProcessing");
 const invoiceTrackerPaymentReminderCron = require("./cron/invoiceTrackerPaymentReminders");
 const customerServiceOverdueCron = require("./cron/customerServiceOverdue");
+const tiktokAnalyticsSummaryCron = require("./cron/tiktokAnalyticsSummary");
+const tiktokAnalyticsSummary = require("./Services/TikTokAnalyticsSummary");
 const { aggregateSalesSummary } = require("./cron/salesSummary");
 const lmSyncWorker = require("./Services/LmSyncWorker");
 const { refreshExpiringTokens } = require("./cron/lmTokenRefresh");
@@ -281,6 +283,12 @@ sequelize
     // orderProcessingCron;
     // invoiceTrackerPaymentReminderCron;
     customerServiceOverdueCron;
+    tiktokAnalyticsSummaryCron;
+
+    // Bring the TikTok analytics summary tables up to date (builds them on the first start after
+    // the migration). Waits 2 minutes so it does not overlap the startup sales summary; opening an
+    // analytics page earlier starts it right away.
+    setTimeout(() => { tiktokAnalyticsSummary.ensureFresh(); }, 2 * 60 * 1000);
 
     // Run sales summary aggregation once on startup, then nightly at 2AM
     aggregateSalesSummary();

@@ -4,6 +4,8 @@ const { BarcodeScan, User, WhatnotShipmentItem, TikTokShipmentItem } = require("
 const Sequelize = require("sequelize");
 const Op = Sequelize.Op;
 const { sequelize } = require("../models");
+// Packing Analytics (the /analytics/* routes below) run on the reports lane; the scan check stays on the main pool.
+const reportsDb = require("../utils/reportsDb");
 const { auth } = require('../middleware/auth');
 const { checkPermission } = require('../middleware/permissions');
 
@@ -417,7 +419,7 @@ router.get("/analytics/overview", auth, checkPermission('packingAnalytics', 'vie
   `;
 
   try {
-    const [rows] = await sequelize.query(
+    const [rows] = await reportsDb.query(
       `
       ${dedupedCte}
       SELECT
@@ -439,7 +441,7 @@ router.get("/analytics/overview", auth, checkPermission('packingAnalytics', 'vie
       }
     );
 
-    const [activeBusinessDateRows] = await sequelize.query(
+    const [activeBusinessDateRows] = await reportsDb.query(
       `
       ${dedupedCte}
       SELECT
@@ -460,7 +462,7 @@ router.get("/analytics/overview", auth, checkPermission('packingAnalytics', 'vie
       }
     );
 
-    const [activePackerDateRows] = await sequelize.query(
+    const [activePackerDateRows] = await reportsDb.query(
       `
       ${dedupedCte}
       SELECT
@@ -483,7 +485,7 @@ router.get("/analytics/overview", auth, checkPermission('packingAnalytics', 'vie
       }
     );
 
-    const [peakRows] = await sequelize.query(
+    const [peakRows] = await reportsDb.query(
       `
       ${dedupedCte}
       SELECT
@@ -631,7 +633,7 @@ router.get("/analytics/trend", auth, checkPermission('packingAnalytics', 'view')
       : "DATE_FORMAT(bs.scannedAt, '%Y-%m-%d')";
 
   try {
-    const [rows] = await sequelize.query(
+    const [rows] = await reportsDb.query(
       `
       ${dedupedCte}
       SELECT
@@ -680,7 +682,7 @@ router.get("/analytics/packers-daily", auth, checkPermission('packingAnalytics',
   `;
 
   try {
-    const [rows] = await sequelize.query(
+    const [rows] = await reportsDb.query(
       `
       ${dedupedCte}
       SELECT
@@ -732,7 +734,7 @@ router.get("/analytics/packers", auth, checkPermission('packingAnalytics', 'view
   `;
 
   try {
-    const [rows] = await sequelize.query(
+    const [rows] = await reportsDb.query(
       `
       ${dedupedCte}
       SELECT
@@ -758,7 +760,7 @@ router.get("/analytics/packers", auth, checkPermission('packingAnalytics', 'view
       }
     );
 
-    const [userDayRows] = await sequelize.query(
+    const [userDayRows] = await reportsDb.query(
       `
       ${dedupedCte}
       SELECT
@@ -838,7 +840,7 @@ router.get("/analytics/weekday-summary", auth, checkPermission('packingAnalytics
   `;
 
   try {
-    const [rows] = await sequelize.query(
+    const [rows] = await reportsDb.query(
       `
       ${dedupedCte}
       SELECT
@@ -908,7 +910,7 @@ router.get("/analytics/time-heatmap", auth, checkPermission('packingAnalytics', 
   `;
 
   try {
-    const [rows] = await sequelize.query(
+    const [rows] = await reportsDb.query(
       `
       ${dedupedCte}
       SELECT
@@ -943,7 +945,7 @@ router.get("/analytics/duplicates", auth, checkPermission('packingAnalytics', 'v
   const limit = Math.min(Math.max(Number(req.query.limit) || 100, 1), 500);
 
   try {
-    const [rows] = await sequelize.query(
+    const [rows] = await reportsDb.query(
       `
       SELECT
         bs.barcode,
@@ -986,7 +988,7 @@ router.get("/analytics/duplicates-by-user", auth, checkPermission('packingAnalyt
   const { userId } = req.query;
 
   try {
-    const [rows] = await sequelize.query(
+    const [rows] = await reportsDb.query(
       `
       SELECT
         bs.userId,

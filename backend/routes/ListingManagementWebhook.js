@@ -172,6 +172,12 @@ async function deductInventory(order, sku, quantity, mapping) {
         deductionEventId: event.id,
       }, { transaction: t });
 
+      // Advance TikTok mapping's lastConfirmedQty so lmInventorySync sees delta=0
+      // and does NOT push another deduction to TikTok (TikTok already deducted when order was placed)
+      if (mapping) {
+        await mapping.update({ lastConfirmedQty: newQty }, { transaction: t });
+      }
+
       // Now enqueue sync for all OTHER active mappings of this SKU
       // (e.g., if same SKU is listed on Walmart too)
       if (mapping) {
@@ -242,7 +248,9 @@ async function handleInventoryChanged(data, shopId) {
     if (!mapping) continue;
 
     const qty = Number(newQty);
-    await mapping.update({ currentQty: qty, lastConfirmedQty: qty, lastSyncAt: new Date(), lastSyncStatus: 'ok' });
+    // Don't update lastConfirmedQty here — that tracks the last Inventoz baseline for delta computation.
+    // Updating it from TikTok's order-deducted qty would cause lmInventorySync to push Inventoz qty back up.
+    await mapping.update({ currentQty: qty, lastSyncAt: new Date(), lastSyncStatus: 'ok' });
     console.log(`[LM Webhook] Inventory sync: SKU ${tiktokSkuId} → qty ${qty}`);
   }
 }

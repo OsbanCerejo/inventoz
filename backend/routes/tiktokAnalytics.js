@@ -3,7 +3,6 @@ const router = express.Router();
 const { auth } = require("../middleware/auth");
 const { checkPermission } = require("../middleware/permissions");
 const {
-  sequelize,
   TikTokShow,
   TikTokShipmentItem,
   TikTokShipmentScan,
@@ -13,6 +12,13 @@ const {
   ProductVendorPrice,
   User,
 } = require("../models");
+// Analytics run on their own small set of database connections (the reports lane), so a
+// heavy analytics page can never take the connections packing and sorting need.
+const reportsDb = require("../utils/reportsDb");
+// Most charts read slim summary tables instead of adding up all history on every request.
+// freshSummary brings those tables up to date (only shipments that changed) before the query runs.
+const analyticsSummary = require("../Services/TikTokAnalyticsSummary");
+const freshSummary = async (req, res, next) => { await analyticsSummary.ensureFresh(); next(); };
 
 // ─── In-memory response cache (3-minute TTL) ────────────────────────────────────
 const _apiCache = new Map();
@@ -54,100 +60,49 @@ const TABLES = {
 const skuJoinCondition = (l, r) =>
   `${l} COLLATE utf8mb4_unicode_ci = ${r} COLLATE utf8mb4_unicode_ci`;
 
-// A fulfilled TikTok scan = matched + has a product SKU + inventory was decremented
-const fulfilledSaleCondition = (alias = "tss") => `
-  ${alias}.result = 'matched'
-  AND ${alias}.productSku IS NOT NULL
-  AND ${alias}.productSku <> ''
-  AND ${alias}.previousQuantity IS NOT NULL
-  AND ${alias}.newQuantity = ${alias}.previousQuantity - 1
-`;
+// ─── Summary tables ───────────────────────────────────────────────────────────
+// Kept up to date by Services/TikTokAnalyticsSummary.js (see freshSummary above).
+//   u  = tiktokAnalyticsUnits: one row per fulfilled scan (matched, has a SKU, stock went down by 1)
+//   ss = tiktokAnalyticsShipments: one row per shipment
+const SUMMARY = analyticsSummary.SUMMARY;
 
-// EXISTS filter replacing the fan-out-causing JOIN to tsi for date range filtering.
-// One tsi (shipmentItems) row per (showId,importId,shipmentId) is NOT guaranteed â€”
-// there may be multiple items per shipment â€” so a direct JOIN multiplies scan rows.
-const tsiExistsDateFilter = (tssAlias = "tss") => `
-  EXISTS (
-    SELECT 1 FROM ${TABLES.shipmentItems} _tsi
-    WHERE _tsi.tiktokShowId = ${tssAlias}.tiktokShowId
-      AND _tsi.importId     = ${tssAlias}.importId
-      AND _tsi.shipmentId   = ${tssAlias}.shipmentId
-      AND _tsi.placedAt >= :from
-      AND _tsi.placedAt  < :to
-  )
-`;
+// A unit counts toward revenue and units when it is the only fulfilled scan on its auction sticker.
+// Bundles (one sticker, several scans) are left out, as they have been since Oct 2026.
+// u.stickerScanCount is then 1, so "soldPrice / stickerScanCount" equals soldPrice.
+const soldUnit = (alias = "u") => `${alias}.stickerScanCount = 1`;
 
-// Aggregated tsi subquery â€” one row per (showId,importId,shipmentId), safe to JOIN.
-// Used when we need tsi columns (like placedAt, itemCategory) for bucketing/grouping.
-const TSI_ONE_PER_SHIPMENT = `
-  (
-    SELECT
-      tiktokShowId,
-      importId,
-      shipmentId,
-      MIN(placedAt)    AS placedAt,
-      MAX(itemCategory) AS itemCategory
-    FROM ${TABLES.shipmentItems}
-    GROUP BY tiktokShowId, importId, shipmentId
+// "At least one order in the unit's shipment was placed in the range" (the rule most charts use).
+// Exact: decided from the shipment's first and last order time, and only when the range lies
+// strictly between those two does it look at the individual orders.
+const unitPlacedInRange = (alias = "u", from = ":from", to = ":to") => `(
+  ${alias}.lastPlacedAt >= ${from} AND ${alias}.firstPlacedAt < ${to}
+  AND (
+    ${alias}.firstPlacedAt >= ${from}
+    OR ${alias}.lastPlacedAt < ${to}
+    OR EXISTS (
+      SELECT 1 FROM ${TABLES.shipmentItems} _tsi
+      WHERE _tsi.tiktokShowId = ${alias}.tiktokShowId
+        AND _tsi.importId     = ${alias}.importId
+        AND _tsi.shipmentId   = ${alias}.shipmentId
+        AND _tsi.placedAt >= ${from}
+        AND _tsi.placedAt  < ${to}
+    )
   )
-`;
+)`;
 
-// Scan count per sticker within a shipment — used to pro-rate bundle revenue.
-// A bundle = one sticker (e.g. AUC1-95) sold as a set of N physical items, all recording the same set price.
-// Dividing soldPrice by sticker_scan_count gives correct per-item revenue contribution.
-// Different stickers in the same shipment are separate auction wins — each has sticker_scan_count=1.
-const TSS_STICKER_SCAN_COUNT = `
-  (
-    SELECT tiktokShowId, importId, shipmentId, auctionStickerNumber,
-           COUNT(*) AS sticker_scan_count
-    FROM ${TABLES.shipmentScans}
-    WHERE result = 'matched'
-      AND productSku IS NOT NULL AND productSku <> ''
-      AND previousQuantity IS NOT NULL
-      AND newQuantity = previousQuantity - 1
-    GROUP BY tiktokShowId, importId, shipmentId, auctionStickerNumber
-    HAVING COUNT(*) = 1
-  )
-`;
-
-// Total fulfilled scan count per shipment — used to split the $0.30 flat fee across all items in that shipment.
-// A shipment with 3 different stickers (3 auction wins) shares one $0.30 fee, so each item bears $0.10.
-// This is distinct from TSS_STICKER_SCAN_COUNT which groups within a sticker (for bundle revenue pro-rating).
-const TSS_SHIPMENT_SCAN_COUNT = `
-  (
-    SELECT tiktokShowId, importId, shipmentId,
-           COUNT(*) AS shipment_scan_count
-    FROM ${TABLES.shipmentScans}
-    WHERE result = 'matched'
-      AND productSku IS NOT NULL AND productSku <> ''
-      AND previousQuantity IS NOT NULL
-      AND newQuantity = previousQuantity - 1
-    GROUP BY tiktokShowId, importId, shipmentId
-  )
-`;
+// "The shipment's first order was placed in the range" (the rule the trend and time-of-day charts use).
+const unitFirstPlacedInRange = (alias = "u") =>
+  `${alias}.firstPlacedAt >= :from AND ${alias}.firstPlacedAt < :to`;
 
 // TikTok fee constants (referral 6% + payment processing 2.9% + $0.30/shipment)
 const TIKTOK_COMMISSION_RATE    = 0.06;
 const TIKTOK_PROCESSING_RATE    = 0.029;
 const TIKTOK_PROCESSING_FIXED   = 0.30;
 
-// â”€â”€â”€ Subqueries â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
+// ─── Subqueries ───────────────────────────────────────────────────────────────
 
-// Per-shipment close summary (mirrors Whatnot pattern)
-const SHIPMENT_CLOSE_SUMMARY_SUBQUERY = `
-  (
-    SELECT
-      tiktokShowId,
-      importId,
-      shipmentId,
-      MAX(closedAt)  AS closedAt,
-      MAX(closedBy)  AS closedBy,
-      MAX(CASE WHEN status = 'pending_review' THEN 1 ELSE 0 END) AS hasPendingReview,
-      MAX(createdAt) AS importedAt
-    FROM ${TABLES.shipmentItems}
-    GROUP BY tiktokShowId, importId, shipmentId
-  )
-`;
+// Per-shipment close summary: closedAt, closedBy, hasPendingReview, importedAt
+const SHIPMENT_CLOSE_SUMMARY_SUBQUERY = SUMMARY.shipments;
 
 // Weighted-average active vendor cost per SKU
 const ACTIVE_VENDOR_COST_SUBQUERY = `
@@ -188,7 +143,7 @@ const parseDateRange = (query) => {
 // â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•
 // ENDPOINT: Overview KPIs
 // â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•
-router.get("/fulfillment-overview", auth, checkPermission("tiktokAnalytics", "view"), async (req, res) => {
+router.get("/fulfillment-overview", auth, checkPermission("tiktokAnalytics", "view"), freshSummary, async (req, res) => {
   const range = parseDateRange(req.query);
   if (!range) return res.status(400).json({ error: "Invalid date range" });
   const showId = req.query.showId ? Number(req.query.showId) : null;
@@ -196,39 +151,37 @@ router.get("/fulfillment-overview", auth, checkPermission("tiktokAnalytics", "vi
   try {
     const [[completedRow], [discountRow], [pendingRow], [reviewRow], [giveawayRow]] = await Promise.all([
       // Completed (fulfilled via scans) â€” drive from scans to avoid fan-out
-      sequelize.query(`
+      reportsDb.query(`
         SELECT
           COUNT(*)                                                          AS unitsSold,
           COUNT(DISTINCT tss.productSku)                                    AS uniqueSkusSold,
           COUNT(DISTINCT CONCAT(tss.tiktokShowId,':',tss.importId,':',tss.shipmentId)) AS uniqueShipments,
           COUNT(DISTINCT tss.tiktokShowId)                                  AS uniqueShows,
-          COALESCE(SUM(COALESCE(tss.soldPrice,0) / sc.sticker_scan_count),0)         AS revenue,
-          COALESCE(AVG(NULLIF(tss.soldPrice,0) / sc.sticker_scan_count),0)                               AS avgSoldPrice
-        FROM ${TABLES.shipmentScans} tss
-        JOIN ${TSS_STICKER_SCAN_COUNT} sc ON sc.tiktokShowId=tss.tiktokShowId AND sc.importId=tss.importId AND sc.shipmentId=tss.shipmentId AND sc.auctionStickerNumber=tss.auctionStickerNumber
-        WHERE ${fulfilledSaleCondition("tss")}
-          AND ${tsiExistsDateFilter("tss")}
+          COALESCE(SUM(COALESCE(tss.soldPrice,0) / tss.stickerScanCount),0)         AS revenue,
+          COALESCE(AVG(NULLIF(tss.soldPrice,0) / tss.stickerScanCount),0)                               AS avgSoldPrice
+        FROM ${SUMMARY.units} tss
+        WHERE ${soldUnit("tss")}
+          AND ${unitPlacedInRange("tss")}
           AND (:showId IS NULL OR tss.tiktokShowId = :showId)
-      `, { replacements: { from: range.from, to: range.to, showId }, type: sequelize.QueryTypes.SELECT }),
+      `, { replacements: { from: range.from, to: range.to, showId }, type: reportsDb.QueryTypes.SELECT }),
 
       // Total discounts â€” drive from items (tsi has totalDiscount), use EXISTS for scan filter
-      sequelize.query(`
+      reportsDb.query(`
         SELECT COALESCE(SUM(COALESCE(tsi.totalDiscount,0)),0) AS totalDiscounts
         FROM ${TABLES.shipmentItems} tsi
         WHERE tsi.placedAt >= :from
           AND tsi.placedAt  < :to
           AND (:showId IS NULL OR tsi.tiktokShowId = :showId)
           AND EXISTS (
-            SELECT 1 FROM ${TABLES.shipmentScans} _tss
+            SELECT 1 FROM ${SUMMARY.units} _tss
             WHERE _tss.tiktokShowId = tsi.tiktokShowId
               AND _tss.importId     = tsi.importId
               AND _tss.shipmentId   = tsi.shipmentId
-              AND ${fulfilledSaleCondition("_tss")}
           )
-      `, { replacements: { from: range.from, to: range.to, showId }, type: sequelize.QueryTypes.SELECT }),
+      `, { replacements: { from: range.from, to: range.to, showId }, type: reportsDb.QueryTypes.SELECT }),
 
       // Pending (not closed, not review, not terminal)
-      sequelize.query(`
+      reportsDb.query(`
         SELECT
           COUNT(DISTINCT CONCAT(tsi.tiktokShowId,':',tsi.importId,':',tsi.shipmentId)) AS pendingShipments,
           COALESCE(SUM(COALESCE(tsi.soldPrice,0)),0) AS pendingRevenue
@@ -238,10 +191,10 @@ router.get("/fulfillment-overview", auth, checkPermission("tiktokAnalytics", "vi
           AND tsi.placedAt  < :to
           AND tsi.itemCategory NOT IN ('cancelled_order','failed_order','random_giveaway')
           AND (:showId IS NULL OR tsi.tiktokShowId = :showId)
-      `, { replacements: { from: range.from, to: range.to, showId }, type: sequelize.QueryTypes.SELECT }),
+      `, { replacements: { from: range.from, to: range.to, showId }, type: reportsDb.QueryTypes.SELECT }),
 
       // Under review
-      sequelize.query(`
+      reportsDb.query(`
         SELECT
           COUNT(DISTINCT CONCAT(tsi.tiktokShowId,':',tsi.importId,':',tsi.shipmentId)) AS reviewShipments,
           COALESCE(SUM(COALESCE(tsi.soldPrice,0)),0) AS reviewRevenue
@@ -250,10 +203,10 @@ router.get("/fulfillment-overview", auth, checkPermission("tiktokAnalytics", "vi
           AND tsi.placedAt >= :from
           AND tsi.placedAt  < :to
           AND (:showId IS NULL OR tsi.tiktokShowId = :showId)
-      `, { replacements: { from: range.from, to: range.to, showId }, type: sequelize.QueryTypes.SELECT }),
+      `, { replacements: { from: range.from, to: range.to, showId }, type: reportsDb.QueryTypes.SELECT }),
 
       // Random giveaways
-      sequelize.query(`
+      reportsDb.query(`
         SELECT
           COUNT(DISTINCT CONCAT(tsi.tiktokShowId,':',tsi.importId,':',tsi.shipmentId)) AS randomGiveawayShipments,
           COALESCE(SUM(COALESCE(tsi.expectedQty,0)),0) AS randomGiveawayUnits
@@ -262,7 +215,7 @@ router.get("/fulfillment-overview", auth, checkPermission("tiktokAnalytics", "vi
           AND tsi.placedAt >= :from
           AND tsi.placedAt  < :to
           AND (:showId IS NULL OR tsi.tiktokShowId = :showId)
-      `, { replacements: { from: range.from, to: range.to, showId }, type: sequelize.QueryTypes.SELECT }),
+      `, { replacements: { from: range.from, to: range.to, showId }, type: reportsDb.QueryTypes.SELECT }),
     ]);
 
     return res.json({
@@ -289,7 +242,7 @@ router.get("/fulfillment-overview", auth, checkPermission("tiktokAnalytics", "vi
 // â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•
 // ENDPOINT: Revenue Trend (by placedAt)
 // â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•
-router.get("/fulfillment-trend", auth, checkPermission("tiktokAnalytics", "view"), async (req, res) => {
+router.get("/fulfillment-trend", auth, checkPermission("tiktokAnalytics", "view"), freshSummary, async (req, res) => {
   const range = parseDateRange(req.query);
   if (!range) return res.status(400).json({ error: "Invalid date range" });
 
@@ -297,31 +250,26 @@ router.get("/fulfillment-trend", auth, checkPermission("tiktokAnalytics", "view"
   const showId = req.query.showId ? Number(req.query.showId) : null;
 
   const bucketExpr =
-    granularity === "month" ? "DATE_FORMAT(DATE_ADD(tsi.placedAt, INTERVAL 3 HOUR), '%Y-%m-01')"
-    : granularity === "week" ? "DATE_FORMAT(DATE_SUB(DATE_ADD(tsi.placedAt, INTERVAL 3 HOUR), INTERVAL WEEKDAY(DATE_ADD(tsi.placedAt, INTERVAL 3 HOUR)) DAY), '%Y-%m-%d')"
-    : "DATE_FORMAT(DATE_ADD(tsi.placedAt, INTERVAL 3 HOUR), '%Y-%m-%d')";
+    granularity === "month" ? "DATE_FORMAT(DATE_ADD(tss.firstPlacedAt, INTERVAL 3 HOUR), '%Y-%m-01')"
+    : granularity === "week" ? "DATE_FORMAT(DATE_SUB(DATE_ADD(tss.firstPlacedAt, INTERVAL 3 HOUR), INTERVAL WEEKDAY(DATE_ADD(tss.firstPlacedAt, INTERVAL 3 HOUR)) DAY), '%Y-%m-%d')"
+    : "DATE_FORMAT(DATE_ADD(tss.firstPlacedAt, INTERVAL 3 HOUR), '%Y-%m-%d')";
 
   try {
-    const rows = await sequelize.query(`
+    const rows = await reportsDb.query(`
       SELECT
         ${bucketExpr} AS bucket,
         COUNT(*) AS unitsSold,
-        COALESCE(SUM(COALESCE(tss.soldPrice,0) / sc.sticker_scan_count),0) AS revenue,
+        COALESCE(SUM(COALESCE(tss.soldPrice,0) / tss.stickerScanCount),0) AS revenue,
         COUNT(DISTINCT CONCAT(tss.tiktokShowId,':',tss.importId,':',tss.shipmentId)) AS completedShipments,
-        ROUND(COALESCE(SUM(COALESCE(tss.soldPrice,0) / sc.sticker_scan_count),0) / NULLIF(COUNT(DISTINCT CONCAT(tss.tiktokShowId,':',tss.importId,':',tss.shipmentId)),0), 2) AS avgOrderValue
-      FROM ${TABLES.shipmentScans} tss
-      JOIN ${TSI_ONE_PER_SHIPMENT} tsi
-        ON tsi.tiktokShowId = tss.tiktokShowId
-       AND tsi.importId     = tss.importId
-       AND tsi.shipmentId   = tss.shipmentId
-      JOIN ${TSS_STICKER_SCAN_COUNT} sc ON sc.tiktokShowId=tss.tiktokShowId AND sc.importId=tss.importId AND sc.shipmentId=tss.shipmentId AND sc.auctionStickerNumber=tss.auctionStickerNumber
-      WHERE ${fulfilledSaleCondition("tss")}
-        AND tsi.placedAt >= :from
-        AND tsi.placedAt  < :to
+        ROUND(COALESCE(SUM(COALESCE(tss.soldPrice,0) / tss.stickerScanCount),0) / NULLIF(COUNT(DISTINCT CONCAT(tss.tiktokShowId,':',tss.importId,':',tss.shipmentId)),0), 2) AS avgOrderValue
+      FROM ${SUMMARY.units} tss
+      WHERE ${soldUnit("tss")}
+        AND tss.firstPlacedAt >= :from
+        AND tss.firstPlacedAt  < :to
         AND (:showId IS NULL OR tss.tiktokShowId = :showId)
       GROUP BY bucket
       ORDER BY bucket ASC
-    `, { replacements: { from: range.from, to: range.to, showId }, type: sequelize.QueryTypes.SELECT });
+    `, { replacements: { from: range.from, to: range.to, showId }, type: reportsDb.QueryTypes.SELECT });
 
     return res.json(rows.map(r => ({
       ...r,
@@ -356,31 +304,30 @@ router.get("/fulfillment-shows", auth, checkPermission("tiktokAnalytics", "view"
 // â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•
 // ENDPOINT: Revenue / units by show
 // â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•
-router.get("/fulfillment-by-show", auth, checkPermission("tiktokAnalytics", "view"), async (req, res) => {
+router.get("/fulfillment-by-show", auth, checkPermission("tiktokAnalytics", "view"), freshSummary, async (req, res) => {
   const range = parseDateRange(req.query);
   if (!range) return res.status(400).json({ error: "Invalid date range" });
   const showId = req.query.showId ? Number(req.query.showId) : null;
   const limit  = Math.min(Number(req.query.limit || 15), 50);
 
   try {
-    const rows = await sequelize.query(`
+    const rows = await reportsDb.query(`
       SELECT
         tss.tiktokShowId                                                           AS showId,
         MAX(ts.name)                                                               AS showName,
         COUNT(*)                                                                   AS unitsSold,
-        COALESCE(SUM(COALESCE(tss.soldPrice,0) / sc.sticker_scan_count),0)                AS revenue,
-        COALESCE(AVG(NULLIF(tss.soldPrice,0) / sc.sticker_scan_count),0)             AS avgSoldPrice,
+        COALESCE(SUM(COALESCE(tss.soldPrice,0) / tss.stickerScanCount),0)                AS revenue,
+        COALESCE(AVG(NULLIF(tss.soldPrice,0) / tss.stickerScanCount),0)             AS avgSoldPrice,
         COUNT(DISTINCT CONCAT(tss.tiktokShowId,':',tss.importId,':',tss.shipmentId)) AS completedShipments
-      FROM ${TABLES.shipmentScans} tss
+      FROM ${SUMMARY.units} tss
       JOIN ${TABLES.shows} ts  ON ts.id = tss.tiktokShowId
-      JOIN ${TSS_STICKER_SCAN_COUNT} sc ON sc.tiktokShowId=tss.tiktokShowId AND sc.importId=tss.importId AND sc.shipmentId=tss.shipmentId AND sc.auctionStickerNumber=tss.auctionStickerNumber
-      WHERE ${fulfilledSaleCondition("tss")}
-        AND ${tsiExistsDateFilter("tss")}
+      WHERE ${soldUnit("tss")}
+        AND ${unitPlacedInRange("tss")}
         AND (:showId IS NULL OR tss.tiktokShowId = :showId)
       GROUP BY tss.tiktokShowId
       ORDER BY revenue DESC
       LIMIT :limit
-    `, { replacements: { from: range.from, to: range.to, showId, limit }, type: sequelize.QueryTypes.SELECT });
+    `, { replacements: { from: range.from, to: range.to, showId, limit }, type: reportsDb.QueryTypes.SELECT });
 
     return res.json(rows.map(r => ({
       ...r,
@@ -398,34 +345,33 @@ router.get("/fulfillment-by-show", auth, checkPermission("tiktokAnalytics", "vie
 // â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•
 // ENDPOINT: Top products by revenue
 // â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•
-router.get("/fulfillment-top-products", auth, checkPermission("tiktokAnalytics", "view"), async (req, res) => {
+router.get("/fulfillment-top-products", auth, checkPermission("tiktokAnalytics", "view"), freshSummary, async (req, res) => {
   const range = parseDateRange(req.query);
   if (!range) return res.status(400).json({ error: "Invalid date range" });
   const showId = req.query.showId ? Number(req.query.showId) : null;
   const limit  = Math.min(Number(req.query.limit || 25), 100);
 
   try {
-    const rows = await sequelize.query(`
+    const rows = await reportsDb.query(`
       SELECT
         tss.productSku                                    AS sku,
         MAX(p.brand)                                      AS brand,
         MAX(p.itemName)                                   AS itemName,
         COUNT(*)                                          AS unitsSold,
-        COALESCE(SUM(COALESCE(tss.soldPrice,0) / sc.sticker_scan_count),0) AS revenue,
-        COALESCE(AVG(NULLIF(tss.soldPrice,0) / sc.sticker_scan_count),0)          AS avgSoldPrice,
-        MIN(CASE WHEN tss.soldPrice > 0 THEN tss.soldPrice / sc.sticker_scan_count ELSE NULL END) AS lowestSoldPrice,
-        COALESCE(MAX(tss.soldPrice / sc.sticker_scan_count),0)                    AS highestSoldPrice
-      FROM ${TABLES.shipmentScans} tss
+        COALESCE(SUM(COALESCE(tss.soldPrice,0) / tss.stickerScanCount),0) AS revenue,
+        COALESCE(AVG(NULLIF(tss.soldPrice,0) / tss.stickerScanCount),0)          AS avgSoldPrice,
+        MIN(CASE WHEN tss.soldPrice > 0 THEN tss.soldPrice / tss.stickerScanCount ELSE NULL END) AS lowestSoldPrice,
+        COALESCE(MAX(tss.soldPrice / tss.stickerScanCount),0)                    AS highestSoldPrice
+      FROM ${SUMMARY.units} tss
       LEFT JOIN ${TABLES.products} p
-        ON ${skuJoinCondition("p.sku", "tss.productSku")}
-      JOIN ${TSS_STICKER_SCAN_COUNT} sc ON sc.tiktokShowId=tss.tiktokShowId AND sc.importId=tss.importId AND sc.shipmentId=tss.shipmentId AND sc.auctionStickerNumber=tss.auctionStickerNumber
-      WHERE ${fulfilledSaleCondition("tss")}
-        AND ${tsiExistsDateFilter("tss")}
+        ON p.sku = tss.productSku
+      WHERE ${soldUnit("tss")}
+        AND ${unitPlacedInRange("tss")}
         AND (:showId IS NULL OR tss.tiktokShowId = :showId)
       GROUP BY tss.productSku
       ORDER BY revenue DESC
       LIMIT :limit
-    `, { replacements: { from: range.from, to: range.to, showId, limit }, type: sequelize.QueryTypes.SELECT });
+    `, { replacements: { from: range.from, to: range.to, showId, limit }, type: reportsDb.QueryTypes.SELECT });
 
     return res.json(rows.map(r => ({
       ...r,
@@ -444,29 +390,28 @@ router.get("/fulfillment-top-products", auth, checkPermission("tiktokAnalytics",
 // â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•
 // ENDPOINT: Brand revenue mix
 // â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•
-router.get("/fulfillment-brand-mix", auth, checkPermission("tiktokAnalytics", "view"), async (req, res) => {
+router.get("/fulfillment-brand-mix", auth, checkPermission("tiktokAnalytics", "view"), freshSummary, async (req, res) => {
   const range = parseDateRange(req.query);
   if (!range) return res.status(400).json({ error: "Invalid date range" });
   const showId = req.query.showId ? Number(req.query.showId) : null;
   const limit  = Math.min(Number(req.query.limit || 15), 50);
 
   try {
-    const rows = await sequelize.query(`
+    const rows = await reportsDb.query(`
       SELECT
         COALESCE(p.brand, 'Unknown') AS brand,
         COUNT(*)                      AS unitsSold,
-        COALESCE(SUM(COALESCE(tss.soldPrice,0) / sc.sticker_scan_count),0) AS revenue
-      FROM ${TABLES.shipmentScans} tss
+        COALESCE(SUM(COALESCE(tss.soldPrice,0) / tss.stickerScanCount),0) AS revenue
+      FROM ${SUMMARY.units} tss
       LEFT JOIN ${TABLES.products} p
-        ON ${skuJoinCondition("p.sku", "tss.productSku")}
-      JOIN ${TSS_STICKER_SCAN_COUNT} sc ON sc.tiktokShowId=tss.tiktokShowId AND sc.importId=tss.importId AND sc.shipmentId=tss.shipmentId AND sc.auctionStickerNumber=tss.auctionStickerNumber
-      WHERE ${fulfilledSaleCondition("tss")}
-        AND ${tsiExistsDateFilter("tss")}
+        ON p.sku = tss.productSku
+      WHERE ${soldUnit("tss")}
+        AND ${unitPlacedInRange("tss")}
         AND (:showId IS NULL OR tss.tiktokShowId = :showId)
       GROUP BY COALESCE(p.brand,'Unknown')
       ORDER BY revenue DESC
       LIMIT :limit
-    `, { replacements: { from: range.from, to: range.to, showId, limit }, type: sequelize.QueryTypes.SELECT });
+    `, { replacements: { from: range.from, to: range.to, showId, limit }, type: reportsDb.QueryTypes.SELECT });
 
     return res.json(rows.map(r => ({
       ...r,
@@ -482,30 +427,25 @@ router.get("/fulfillment-brand-mix", auth, checkPermission("tiktokAnalytics", "v
 // â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•
 // ENDPOINT: Sales mix by item category
 // â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•
-router.get("/fulfillment-sales-mix", auth, checkPermission("tiktokAnalytics", "view"), async (req, res) => {
+router.get("/fulfillment-sales-mix", auth, checkPermission("tiktokAnalytics", "view"), freshSummary, async (req, res) => {
   const range = parseDateRange(req.query);
   if (!range) return res.status(400).json({ error: "Invalid date range" });
   const showId = req.query.showId ? Number(req.query.showId) : null;
 
   try {
-    const rows = await sequelize.query(`
+    const rows = await reportsDb.query(`
       SELECT
-        COALESCE(tsi.itemCategory,'others') AS contextType,
+        COALESCE(tss.itemCategory,'others') AS contextType,
         COUNT(*)                             AS unitsSold,
-        COALESCE(SUM(COALESCE(tss.soldPrice,0) / sc.sticker_scan_count),0) AS revenue
-      FROM ${TABLES.shipmentScans} tss
-      JOIN ${TSI_ONE_PER_SHIPMENT} tsi
-        ON tsi.tiktokShowId = tss.tiktokShowId
-       AND tsi.importId     = tss.importId
-       AND tsi.shipmentId   = tss.shipmentId
-      JOIN ${TSS_STICKER_SCAN_COUNT} sc ON sc.tiktokShowId=tss.tiktokShowId AND sc.importId=tss.importId AND sc.shipmentId=tss.shipmentId AND sc.auctionStickerNumber=tss.auctionStickerNumber
-      WHERE ${fulfilledSaleCondition("tss")}
-        AND tsi.placedAt >= :from
-        AND tsi.placedAt  < :to
+        COALESCE(SUM(COALESCE(tss.soldPrice,0) / tss.stickerScanCount),0) AS revenue
+      FROM ${SUMMARY.units} tss
+      WHERE ${soldUnit("tss")}
+        AND tss.firstPlacedAt >= :from
+        AND tss.firstPlacedAt  < :to
         AND (:showId IS NULL OR tss.tiktokShowId = :showId)
-      GROUP BY COALESCE(tsi.itemCategory,'others')
+      GROUP BY COALESCE(tss.itemCategory,'others')
       ORDER BY revenue DESC
-    `, { replacements: { from: range.from, to: range.to, showId }, type: sequelize.QueryTypes.SELECT });
+    `, { replacements: { from: range.from, to: range.to, showId }, type: reportsDb.QueryTypes.SELECT });
 
     return res.json(rows.map(r => ({
       ...r,
@@ -521,7 +461,7 @@ router.get("/fulfillment-sales-mix", auth, checkPermission("tiktokAnalytics", "v
 // â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•
 // ENDPOINT: Profitability overview
 // â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•
-router.get("/fulfillment-profitability-overview", auth, checkPermission("tiktokAnalytics", "view"), async (req, res) => {
+router.get("/fulfillment-profitability-overview", auth, checkPermission("tiktokAnalytics", "view"), freshSummary, async (req, res) => {
   const range = parseDateRange(req.query);
   if (!range) return res.status(400).json({ error: "Invalid date range" });
   const showId = req.query.showId ? Number(req.query.showId) : null;
@@ -531,17 +471,17 @@ router.get("/fulfillment-profitability-overview", auth, checkPermission("tiktokA
   if (hit) return res.json(hit);
 
   try {
-    const [rows] = await sequelize.query(`
+    const [rows] = await reportsDb.query(`
       SELECT
         COUNT(*)                                                            AS totalUnitsSold,
-        COALESCE(SUM(COALESCE(tss.soldPrice,0) / sc.sticker_scan_count),0)         AS totalRevenue,
+        COALESCE(SUM(COALESCE(tss.soldPrice,0) / tss.stickerScanCount),0)         AS totalRevenue,
 
         -- Known-cost units (have a vendor price on file)
-        COALESCE(SUM(CASE WHEN vc.avgVendorCost IS NOT NULL THEN COALESCE(tss.soldPrice,0) / sc.sticker_scan_count ELSE 0 END),0) AS knownCostRevenue,
+        COALESCE(SUM(CASE WHEN vc.avgVendorCost IS NOT NULL THEN COALESCE(tss.soldPrice,0) / tss.stickerScanCount ELSE 0 END),0) AS knownCostRevenue,
         COUNT(CASE WHEN vc.avgVendorCost IS NOT NULL THEN 1 END)            AS knownCostUnits,
 
         -- Unknown-cost units
-        COALESCE(SUM(CASE WHEN vc.avgVendorCost IS NULL THEN COALESCE(tss.soldPrice,0) / sc.sticker_scan_count ELSE 0 END),0)  AS unknownCostRevenue,
+        COALESCE(SUM(CASE WHEN vc.avgVendorCost IS NULL THEN COALESCE(tss.soldPrice,0) / tss.stickerScanCount ELSE 0 END),0)  AS unknownCostRevenue,
         COUNT(CASE WHEN vc.avgVendorCost IS NULL THEN 1 END)                AS unknownCostUnits,
 
         -- Estimated vendor cost
@@ -550,7 +490,7 @@ router.get("/fulfillment-profitability-overview", auth, checkPermission("tiktokA
         -- Gross margin (revenue - cost on known units)
         COALESCE(
           SUM(CASE WHEN vc.avgVendorCost IS NOT NULL
-            THEN COALESCE(tss.soldPrice,0) / sc.sticker_scan_count - vc.avgVendorCost
+            THEN COALESCE(tss.soldPrice,0) / tss.stickerScanCount - vc.avgVendorCost
             ELSE 0 END),
           0
         ) AS grossMargin,
@@ -558,8 +498,8 @@ router.get("/fulfillment-profitability-overview", auth, checkPermission("tiktokA
         -- TikTok fees (commission + processing) on all revenue
         COALESCE(
           SUM(
-            (COALESCE(tss.soldPrice,0) / sc.sticker_scan_count * ${TIKTOK_COMMISSION_RATE})
-            + (COALESCE(tss.soldPrice,0) / sc.sticker_scan_count * ${TIKTOK_PROCESSING_RATE} + ${TIKTOK_PROCESSING_FIXED} / ss.shipment_scan_count)
+            (COALESCE(tss.soldPrice,0) / tss.stickerScanCount * ${TIKTOK_COMMISSION_RATE})
+            + (COALESCE(tss.soldPrice,0) / tss.stickerScanCount * ${TIKTOK_PROCESSING_RATE} + ${TIKTOK_PROCESSING_FIXED} / tss.shipmentScanCount)
           ),
           0
         ) AS tiktokFees,
@@ -567,8 +507,8 @@ router.get("/fulfillment-profitability-overview", auth, checkPermission("tiktokA
         -- TikTok fees scoped to known-cost items only (matches netMarginAfterFees scope)
         COALESCE(
           SUM(CASE WHEN vc.avgVendorCost IS NOT NULL
-            THEN (COALESCE(tss.soldPrice,0) / sc.sticker_scan_count * ${TIKTOK_COMMISSION_RATE})
-               + (COALESCE(tss.soldPrice,0) / sc.sticker_scan_count * ${TIKTOK_PROCESSING_RATE} + ${TIKTOK_PROCESSING_FIXED} / ss.shipment_scan_count)
+            THEN (COALESCE(tss.soldPrice,0) / tss.stickerScanCount * ${TIKTOK_COMMISSION_RATE})
+               + (COALESCE(tss.soldPrice,0) / tss.stickerScanCount * ${TIKTOK_PROCESSING_RATE} + ${TIKTOK_PROCESSING_FIXED} / tss.shipmentScanCount)
             ELSE 0 END),
           0
         ) AS knownCostTikTokFees,
@@ -576,36 +516,34 @@ router.get("/fulfillment-profitability-overview", auth, checkPermission("tiktokA
         -- Net margin after fees
         COALESCE(
           SUM(CASE WHEN vc.avgVendorCost IS NOT NULL
-            THEN COALESCE(tss.soldPrice,0) / sc.sticker_scan_count - vc.avgVendorCost
-               - (COALESCE(tss.soldPrice,0) / sc.sticker_scan_count * ${TIKTOK_COMMISSION_RATE})
-               - (COALESCE(tss.soldPrice,0) / sc.sticker_scan_count * ${TIKTOK_PROCESSING_RATE} + ${TIKTOK_PROCESSING_FIXED} / ss.shipment_scan_count)
+            THEN COALESCE(tss.soldPrice,0) / tss.stickerScanCount - vc.avgVendorCost
+               - (COALESCE(tss.soldPrice,0) / tss.stickerScanCount * ${TIKTOK_COMMISSION_RATE})
+               - (COALESCE(tss.soldPrice,0) / tss.stickerScanCount * ${TIKTOK_PROCESSING_RATE} + ${TIKTOK_PROCESSING_FIXED} / tss.shipmentScanCount)
             ELSE 0 END),
           0
         ) AS netMarginAfterFees,
 
         -- Negative-margin units
         COUNT(CASE WHEN vc.avgVendorCost IS NOT NULL
-          AND (COALESCE(tss.soldPrice,0) / sc.sticker_scan_count - vc.avgVendorCost
-               - (COALESCE(tss.soldPrice,0) / sc.sticker_scan_count * ${TIKTOK_COMMISSION_RATE})
-               - (COALESCE(tss.soldPrice,0) / sc.sticker_scan_count * ${TIKTOK_PROCESSING_RATE} + ${TIKTOK_PROCESSING_FIXED} / ss.shipment_scan_count)
+          AND (COALESCE(tss.soldPrice,0) / tss.stickerScanCount - vc.avgVendorCost
+               - (COALESCE(tss.soldPrice,0) / tss.stickerScanCount * ${TIKTOK_COMMISSION_RATE})
+               - (COALESCE(tss.soldPrice,0) / tss.stickerScanCount * ${TIKTOK_PROCESSING_RATE} + ${TIKTOK_PROCESSING_FIXED} / tss.shipmentScanCount)
               ) < 0
           THEN 1 END) AS negativeMarginUnits,
 
         -- Low-margin units (â‰¥0 but <10%)
         COUNT(CASE WHEN vc.avgVendorCost IS NOT NULL
-          AND COALESCE(tss.soldPrice,0) / sc.sticker_scan_count > 0
-          AND (COALESCE(tss.soldPrice,0) / sc.sticker_scan_count - vc.avgVendorCost
-               - (COALESCE(tss.soldPrice,0) / sc.sticker_scan_count * ${TIKTOK_COMMISSION_RATE})
-               - (COALESCE(tss.soldPrice,0) / sc.sticker_scan_count * ${TIKTOK_PROCESSING_RATE} + ${TIKTOK_PROCESSING_FIXED} / ss.shipment_scan_count)
-              ) / (COALESCE(tss.soldPrice,0) / sc.sticker_scan_count) BETWEEN 0 AND 0.10
+          AND COALESCE(tss.soldPrice,0) / tss.stickerScanCount > 0
+          AND (COALESCE(tss.soldPrice,0) / tss.stickerScanCount - vc.avgVendorCost
+               - (COALESCE(tss.soldPrice,0) / tss.stickerScanCount * ${TIKTOK_COMMISSION_RATE})
+               - (COALESCE(tss.soldPrice,0) / tss.stickerScanCount * ${TIKTOK_PROCESSING_RATE} + ${TIKTOK_PROCESSING_FIXED} / tss.shipmentScanCount)
+              ) / (COALESCE(tss.soldPrice,0) / tss.stickerScanCount) BETWEEN 0 AND 0.10
           THEN 1 END) AS lowMarginUnits
-      FROM ${TABLES.shipmentScans} tss
+      FROM ${SUMMARY.units} tss
       LEFT JOIN ${ACTIVE_VENDOR_COST_SUBQUERY} vc
         ON ${skuJoinCondition("vc.sku", "tss.productSku")}
-      JOIN ${TSS_STICKER_SCAN_COUNT} sc ON sc.tiktokShowId=tss.tiktokShowId AND sc.importId=tss.importId AND sc.shipmentId=tss.shipmentId AND sc.auctionStickerNumber=tss.auctionStickerNumber
-      JOIN ${TSS_SHIPMENT_SCAN_COUNT} ss ON ss.tiktokShowId=tss.tiktokShowId AND ss.importId=tss.importId AND ss.shipmentId=tss.shipmentId
-      WHERE ${fulfilledSaleCondition("tss")}
-        AND ${tsiExistsDateFilter("tss")}
+      WHERE ${soldUnit("tss")}
+        AND ${unitPlacedInRange("tss")}
         AND (:showId IS NULL OR tss.tiktokShowId = :showId)
     `, { replacements: { from: range.from, to: range.to, showId } });
 
@@ -644,7 +582,7 @@ router.get("/fulfillment-profitability-overview", auth, checkPermission("tiktokA
 // â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•
 // ENDPOINT: Profitability by show
 // â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•
-router.get("/fulfillment-profitability-shows", auth, checkPermission("tiktokAnalytics", "view"), async (req, res) => {
+router.get("/fulfillment-profitability-shows", auth, checkPermission("tiktokAnalytics", "view"), freshSummary, async (req, res) => {
   const range = parseDateRange(req.query);
   if (!range) return res.status(400).json({ error: "Invalid date range" });
   const showId = req.query.showId ? Number(req.query.showId) : null;
@@ -655,40 +593,38 @@ router.get("/fulfillment-profitability-shows", auth, checkPermission("tiktokAnal
   if (hit) return res.json(hit);
 
   try {
-    const rows = await sequelize.query(`
+    const rows = await reportsDb.query(`
       SELECT
         tss.tiktokShowId AS showId,
         MAX(ts.name)     AS showName,
         COUNT(*)         AS unitsSold,
-        COALESCE(SUM(COALESCE(tss.soldPrice,0) / sc.sticker_scan_count),0) AS revenue,
-        COALESCE(SUM(CASE WHEN vc.avgVendorCost IS NOT NULL THEN COALESCE(tss.soldPrice,0) / sc.sticker_scan_count ELSE 0 END),0) AS knownCostRevenue,
+        COALESCE(SUM(COALESCE(tss.soldPrice,0) / tss.stickerScanCount),0) AS revenue,
+        COALESCE(SUM(CASE WHEN vc.avgVendorCost IS NOT NULL THEN COALESCE(tss.soldPrice,0) / tss.stickerScanCount ELSE 0 END),0) AS knownCostRevenue,
         COALESCE(SUM(CASE WHEN vc.avgVendorCost IS NOT NULL THEN vc.avgVendorCost ELSE 0 END),0) AS estimatedCost,
-        COALESCE(SUM(CASE WHEN vc.avgVendorCost IS NOT NULL THEN COALESCE(tss.soldPrice,0) / sc.sticker_scan_count - vc.avgVendorCost ELSE 0 END),0) AS grossMargin,
+        COALESCE(SUM(CASE WHEN vc.avgVendorCost IS NOT NULL THEN COALESCE(tss.soldPrice,0) / tss.stickerScanCount - vc.avgVendorCost ELSE 0 END),0) AS grossMargin,
         COALESCE(SUM(
-          (COALESCE(tss.soldPrice,0) / sc.sticker_scan_count * ${TIKTOK_COMMISSION_RATE})
-          + (COALESCE(tss.soldPrice,0) / sc.sticker_scan_count * ${TIKTOK_PROCESSING_RATE} + ${TIKTOK_PROCESSING_FIXED} / ss.shipment_scan_count)
+          (COALESCE(tss.soldPrice,0) / tss.stickerScanCount * ${TIKTOK_COMMISSION_RATE})
+          + (COALESCE(tss.soldPrice,0) / tss.stickerScanCount * ${TIKTOK_PROCESSING_RATE} + ${TIKTOK_PROCESSING_FIXED} / tss.shipmentScanCount)
         ),0) AS tiktokFees,
         COALESCE(SUM(CASE WHEN vc.avgVendorCost IS NOT NULL
-          THEN (COALESCE(tss.soldPrice,0) / sc.sticker_scan_count * ${TIKTOK_COMMISSION_RATE})
-             + (COALESCE(tss.soldPrice,0) / sc.sticker_scan_count * ${TIKTOK_PROCESSING_RATE} + ${TIKTOK_PROCESSING_FIXED} / ss.shipment_scan_count)
+          THEN (COALESCE(tss.soldPrice,0) / tss.stickerScanCount * ${TIKTOK_COMMISSION_RATE})
+             + (COALESCE(tss.soldPrice,0) / tss.stickerScanCount * ${TIKTOK_PROCESSING_RATE} + ${TIKTOK_PROCESSING_FIXED} / tss.shipmentScanCount)
           ELSE 0 END),0) AS knownCostTikTokFees,
         COALESCE(SUM(CASE WHEN vc.avgVendorCost IS NOT NULL
-          THEN COALESCE(tss.soldPrice,0) / sc.sticker_scan_count - vc.avgVendorCost
-             - (COALESCE(tss.soldPrice,0) / sc.sticker_scan_count * ${TIKTOK_COMMISSION_RATE})
-             - (COALESCE(tss.soldPrice,0) / sc.sticker_scan_count * ${TIKTOK_PROCESSING_RATE} + ${TIKTOK_PROCESSING_FIXED} / ss.shipment_scan_count)
+          THEN COALESCE(tss.soldPrice,0) / tss.stickerScanCount - vc.avgVendorCost
+             - (COALESCE(tss.soldPrice,0) / tss.stickerScanCount * ${TIKTOK_COMMISSION_RATE})
+             - (COALESCE(tss.soldPrice,0) / tss.stickerScanCount * ${TIKTOK_PROCESSING_RATE} + ${TIKTOK_PROCESSING_FIXED} / tss.shipmentScanCount)
           ELSE 0 END),0) AS netMarginAfterFees
-      FROM ${TABLES.shipmentScans} tss
+      FROM ${SUMMARY.units} tss
       JOIN ${TABLES.shows} ts ON ts.id = tss.tiktokShowId
       LEFT JOIN ${ACTIVE_VENDOR_COST_SUBQUERY} vc ON ${skuJoinCondition("vc.sku","tss.productSku")}
-      JOIN ${TSS_STICKER_SCAN_COUNT} sc ON sc.tiktokShowId=tss.tiktokShowId AND sc.importId=tss.importId AND sc.shipmentId=tss.shipmentId AND sc.auctionStickerNumber=tss.auctionStickerNumber
-      JOIN ${TSS_SHIPMENT_SCAN_COUNT} ss ON ss.tiktokShowId=tss.tiktokShowId AND ss.importId=tss.importId AND ss.shipmentId=tss.shipmentId
-      WHERE ${fulfilledSaleCondition("tss")}
-        AND ${tsiExistsDateFilter("tss")}
+      WHERE ${soldUnit("tss")}
+        AND ${unitPlacedInRange("tss")}
         AND (:showId IS NULL OR tss.tiktokShowId = :showId)
       GROUP BY tss.tiktokShowId
       ORDER BY revenue DESC
       LIMIT :limit
-    `, { replacements: { from: range.from, to: range.to, showId, limit }, type: sequelize.QueryTypes.SELECT });
+    `, { replacements: { from: range.from, to: range.to, showId, limit }, type: reportsDb.QueryTypes.SELECT });
 
     const result = rows.map(r => {
       const revenue            = Number(r.revenue            || 0);
@@ -721,7 +657,7 @@ router.get("/fulfillment-profitability-shows", auth, checkPermission("tiktokAnal
 // â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•
 // ENDPOINT: Brand profitability
 // â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•
-router.get("/fulfillment-brand-profitability", auth, checkPermission("tiktokAnalytics", "view"), async (req, res) => {
+router.get("/fulfillment-brand-profitability", auth, checkPermission("tiktokAnalytics", "view"), freshSummary, async (req, res) => {
   const range = parseDateRange(req.query);
   if (!range) return res.status(400).json({ error: "Invalid date range" });
   const showId = req.query.showId ? Number(req.query.showId) : null;
@@ -732,26 +668,25 @@ router.get("/fulfillment-brand-profitability", auth, checkPermission("tiktokAnal
   if (hit) return res.json(hit);
 
   try {
-    const rows = await sequelize.query(`
+    const rows = await reportsDb.query(`
       SELECT
         COALESCE(p.brand,'Unknown') AS brand,
         COUNT(*) AS unitsSold,
-        COALESCE(SUM(COALESCE(tss.soldPrice,0) / sc.sticker_scan_count),0) AS revenue,
-        COALESCE(SUM(CASE WHEN vc.avgVendorCost IS NOT NULL THEN COALESCE(tss.soldPrice,0) / sc.sticker_scan_count ELSE 0 END),0) AS knownCostRevenue,
+        COALESCE(SUM(COALESCE(tss.soldPrice,0) / tss.stickerScanCount),0) AS revenue,
+        COALESCE(SUM(CASE WHEN vc.avgVendorCost IS NOT NULL THEN COALESCE(tss.soldPrice,0) / tss.stickerScanCount ELSE 0 END),0) AS knownCostRevenue,
         COALESCE(SUM(CASE WHEN vc.avgVendorCost IS NOT NULL THEN vc.avgVendorCost ELSE 0 END),0) AS estimatedCost,
-        COALESCE(SUM(CASE WHEN vc.avgVendorCost IS NOT NULL THEN COALESCE(tss.soldPrice,0) / sc.sticker_scan_count - vc.avgVendorCost ELSE 0 END),0) AS grossMargin,
+        COALESCE(SUM(CASE WHEN vc.avgVendorCost IS NOT NULL THEN COALESCE(tss.soldPrice,0) / tss.stickerScanCount - vc.avgVendorCost ELSE 0 END),0) AS grossMargin,
         COUNT(CASE WHEN vc.avgVendorCost IS NULL THEN 1 END) AS unknownCostUnits
-      FROM ${TABLES.shipmentScans} tss
-      LEFT JOIN ${TABLES.products} p ON ${skuJoinCondition("p.sku","tss.productSku")}
+      FROM ${SUMMARY.units} tss
+      LEFT JOIN ${TABLES.products} p ON p.sku = tss.productSku
       LEFT JOIN ${ACTIVE_VENDOR_COST_SUBQUERY} vc ON ${skuJoinCondition("vc.sku","tss.productSku")}
-      JOIN ${TSS_STICKER_SCAN_COUNT} sc ON sc.tiktokShowId=tss.tiktokShowId AND sc.importId=tss.importId AND sc.shipmentId=tss.shipmentId AND sc.auctionStickerNumber=tss.auctionStickerNumber
-      WHERE ${fulfilledSaleCondition("tss")}
-        AND ${tsiExistsDateFilter("tss")}
+      WHERE ${soldUnit("tss")}
+        AND ${unitPlacedInRange("tss")}
         AND (:showId IS NULL OR tss.tiktokShowId = :showId)
       GROUP BY COALESCE(p.brand,'Unknown')
       ORDER BY revenue DESC
       LIMIT :limit
-    `, { replacements: { from: range.from, to: range.to, showId, limit }, type: sequelize.QueryTypes.SELECT });
+    `, { replacements: { from: range.from, to: range.to, showId, limit }, type: reportsDb.QueryTypes.SELECT });
 
     const result = rows.map(r => ({
       ...r,
@@ -775,14 +710,14 @@ router.get("/fulfillment-brand-profitability", auth, checkPermission("tiktokAnal
 // â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•
 // ENDPOINT: Review queue (aging + reasons + shipment list)
 // â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•
-router.get("/fulfillment-review-queue", auth, checkPermission("tiktokAnalytics", "view"), async (req, res) => {
+router.get("/fulfillment-review-queue", auth, checkPermission("tiktokAnalytics", "view"), freshSummary, async (req, res) => {
   const range = parseDateRange(req.query);
   if (!range) return res.status(400).json({ error: "Invalid date range" });
   const showId = req.query.showId ? Number(req.query.showId) : null;
 
   try {
     const [aging, reasons, shipments] = await Promise.all([
-      sequelize.query(`
+      reportsDb.query(`
         SELECT
           CASE
             WHEN DATEDIFF(NOW(), sc.closedAt) <= 1  THEN '0-1 days'
@@ -802,9 +737,9 @@ router.get("/fulfillment-review-queue", auth, checkPermission("tiktokAnalytics",
           AND (:showId IS NULL OR tsi.tiktokShowId = :showId)
         GROUP BY ageBucket
         ORDER BY MIN(DATEDIFF(NOW(), sc.closedAt)) ASC
-      `, { replacements: { from: range.from, to: range.to, showId }, type: sequelize.QueryTypes.SELECT }),
+      `, { replacements: { from: range.from, to: range.to, showId }, type: reportsDb.QueryTypes.SELECT }),
 
-      sequelize.query(`
+      reportsDb.query(`
         SELECT
           COALESCE(tsi.mismatchReason,'Unknown') AS mismatchReason,
           COUNT(DISTINCT CONCAT(tsi.tiktokShowId,':',tsi.importId,':',tsi.shipmentId)) AS shipmentCount
@@ -816,9 +751,9 @@ router.get("/fulfillment-review-queue", auth, checkPermission("tiktokAnalytics",
         GROUP BY COALESCE(tsi.mismatchReason,'Unknown')
         ORDER BY shipmentCount DESC
         LIMIT 10
-      `, { replacements: { from: range.from, to: range.to, showId }, type: sequelize.QueryTypes.SELECT }),
+      `, { replacements: { from: range.from, to: range.to, showId }, type: reportsDb.QueryTypes.SELECT }),
 
-      sequelize.query(`
+      reportsDb.query(`
         SELECT
           tsi.tiktokShowId AS showId,
           MAX(ts.name)     AS showName,
@@ -841,7 +776,7 @@ router.get("/fulfillment-review-queue", auth, checkPermission("tiktokAnalytics",
         GROUP BY tsi.tiktokShowId, tsi.importId, tsi.shipmentId
         ORDER BY ageDays DESC
         LIMIT 50
-      `, { replacements: { from: range.from, to: range.to, showId }, type: sequelize.QueryTypes.SELECT }),
+      `, { replacements: { from: range.from, to: range.to, showId }, type: reportsDb.QueryTypes.SELECT }),
     ]);
 
     return res.json({
@@ -858,7 +793,7 @@ router.get("/fulfillment-review-queue", auth, checkPermission("tiktokAnalytics",
 // â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•
 // ENDPOINT: Inventory exposure
 // â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•
-router.get("/fulfillment-inventory-exposure", auth, checkPermission("tiktokAnalytics", "view"), async (req, res) => {
+router.get("/fulfillment-inventory-exposure", auth, checkPermission("tiktokAnalytics", "view"), freshSummary, async (req, res) => {
   const range = parseDateRange(req.query);
   if (!range) return res.status(400).json({ error: "Invalid date range" });
   const showId = req.query.showId ? Number(req.query.showId) : null;
@@ -869,7 +804,7 @@ router.get("/fulfillment-inventory-exposure", auth, checkPermission("tiktokAnaly
   if (hit) return res.json(hit);
 
   try {
-    const rows = await sequelize.query(`
+    const rows = await reportsDb.query(`
       SELECT
         tss.productSku                                              AS sku,
         MAX(p.brand)                                               AS brand,
@@ -884,7 +819,7 @@ router.get("/fulfillment-inventory-exposure", auth, checkPermission("tiktokAnaly
           ELSE ROUND(MAX(COALESCE(p.quantity,0)) / (COUNT(*) / GREATEST(DATEDIFF(:to,:from),1)))
         END AS daysOfCover,
         -- Gross margin on known-cost units (bundles excluded â€” price can't be attributed per SKU)
-        COALESCE(SUM(CASE WHEN vc.avgVendorCost IS NOT NULL THEN COALESCE(tss.soldPrice,0) / sc.sticker_scan_count - vc.avgVendorCost ELSE 0 END),0) AS grossMargin,
+        COALESCE(SUM(CASE WHEN vc.avgVendorCost IS NOT NULL THEN COALESCE(tss.soldPrice,0) / tss.stickerScanCount - vc.avgVendorCost ELSE 0 END),0) AS grossMargin,
         COUNT(CASE WHEN vc.avgVendorCost IS NULL THEN 1 END) AS unknownCostUnits,
         CASE
           WHEN MAX(COALESCE(p.quantity,0)) = 0 THEN 'critical'
@@ -894,17 +829,16 @@ router.get("/fulfillment-inventory-exposure", auth, checkPermission("tiktokAnaly
           WHEN ROUND(MAX(COALESCE(p.quantity,0)) / (COUNT(*) / GREATEST(DATEDIFF(:to,:from),1))) <= 30 THEN 'medium'
           ELSE 'low'
         END AS riskBand
-      FROM ${TABLES.shipmentScans} tss
-      LEFT JOIN ${TABLES.products} p    ON ${skuJoinCondition("p.sku","tss.productSku")}
+      FROM ${SUMMARY.units} tss
+      LEFT JOIN ${TABLES.products} p    ON p.sku = tss.productSku
       LEFT JOIN ${ACTIVE_VENDOR_COST_SUBQUERY} vc ON ${skuJoinCondition("vc.sku","tss.productSku")}
-      JOIN ${TSS_STICKER_SCAN_COUNT} sc ON sc.tiktokShowId=tss.tiktokShowId AND sc.importId=tss.importId AND sc.shipmentId=tss.shipmentId AND sc.auctionStickerNumber=tss.auctionStickerNumber
-      WHERE ${fulfilledSaleCondition("tss")}
-        AND ${tsiExistsDateFilter("tss")}
+      WHERE ${soldUnit("tss")}
+        AND ${unitPlacedInRange("tss")}
         AND (:showId IS NULL OR tss.tiktokShowId = :showId)
       GROUP BY tss.productSku
       ORDER BY FIELD(riskBand,'critical','high','medium','low','no_signal'), unitsSold DESC
       LIMIT :limit
-    `, { replacements: { from: range.from, to: range.to, showId, limit }, type: sequelize.QueryTypes.SELECT });
+    `, { replacements: { from: range.from, to: range.to, showId, limit }, type: reportsDb.QueryTypes.SELECT });
 
     const result = rows.map(r => ({
       ...r,
@@ -933,7 +867,7 @@ router.get("/fulfillment-velocity", auth, checkPermission("tiktokAnalytics", "vi
   const showId = req.query.showId ? Number(req.query.showId) : null;
 
   try {
-    const [summary] = await sequelize.query(`
+    const [summary] = await reportsDb.query(`
       SELECT
         COUNT(*)                                                              AS totalOrders,
         -- Avg days: placed â†' paid
@@ -962,7 +896,7 @@ router.get("/fulfillment-velocity", auth, checkPermission("tiktokAnalytics", "vi
     `, { replacements: { from: range.from, to: range.to, showId } });
 
     // Time-to-ship distribution (histogram)
-    const histogram = await sequelize.query(`
+    const histogram = await reportsDb.query(`
       SELECT
         CASE
           WHEN TIMESTAMPDIFF(HOUR, tsi.placedAt, tsi.shippedAt) < 24    THEN 'Same Day'
@@ -979,7 +913,7 @@ router.get("/fulfillment-velocity", auth, checkPermission("tiktokAnalytics", "vi
         AND (:showId IS NULL OR tsi.tiktokShowId = :showId)
       GROUP BY bucket
       ORDER BY MIN(TIMESTAMPDIFF(HOUR, tsi.placedAt, tsi.shippedAt)) ASC
-    `, { replacements: { from: range.from, to: range.to, showId }, type: sequelize.QueryTypes.SELECT });
+    `, { replacements: { from: range.from, to: range.to, showId }, type: reportsDb.QueryTypes.SELECT });
 
     const s = summary[0] || {};
     return res.json({
@@ -1008,7 +942,7 @@ router.get("/fulfillment-shipping-providers", auth, checkPermission("tiktokAnaly
   const showId = req.query.showId ? Number(req.query.showId) : null;
 
   try {
-    const rows = await sequelize.query(`
+    const rows = await reportsDb.query(`
       SELECT
         COALESCE(tsi.shippingProviderName,'Unknown') AS provider,
         COUNT(DISTINCT tsi.shipmentId)               AS shipmentCount,
@@ -1020,7 +954,7 @@ router.get("/fulfillment-shipping-providers", auth, checkPermission("tiktokAnaly
       GROUP BY COALESCE(tsi.shippingProviderName,'Unknown')
       ORDER BY shipmentCount DESC
       LIMIT 15
-    `, { replacements: { from: range.from, to: range.to, showId }, type: sequelize.QueryTypes.SELECT });
+    `, { replacements: { from: range.from, to: range.to, showId }, type: reportsDb.QueryTypes.SELECT });
 
     return res.json(rows.map(r => ({
       ...r,
@@ -1042,7 +976,7 @@ router.get("/fulfillment-delivery-options", auth, checkPermission("tiktokAnalyti
   const showId = req.query.showId ? Number(req.query.showId) : null;
 
   try {
-    const rows = await sequelize.query(`
+    const rows = await reportsDb.query(`
       SELECT
         COALESCE(tsi.deliveryOption,'Unknown') AS deliveryOption,
         COUNT(DISTINCT tsi.shipmentId)          AS shipmentCount,
@@ -1054,7 +988,7 @@ router.get("/fulfillment-delivery-options", auth, checkPermission("tiktokAnalyti
       GROUP BY COALESCE(tsi.deliveryOption,'Unknown')
       ORDER BY shipmentCount DESC
       LIMIT 10
-    `, { replacements: { from: range.from, to: range.to, showId }, type: sequelize.QueryTypes.SELECT });
+    `, { replacements: { from: range.from, to: range.to, showId }, type: reportsDb.QueryTypes.SELECT });
 
     return res.json(rows.map(r => ({
       ...r,
@@ -1076,7 +1010,7 @@ router.get("/fulfillment-payment-methods", auth, checkPermission("tiktokAnalytic
   const showId = req.query.showId ? Number(req.query.showId) : null;
 
   try {
-    const rows = await sequelize.query(`
+    const rows = await reportsDb.query(`
       SELECT
         COALESCE(tsi.paymentMethod,'Unknown') AS paymentMethod,
         COUNT(DISTINCT tsi.shipmentId)         AS shipmentCount,
@@ -1088,7 +1022,7 @@ router.get("/fulfillment-payment-methods", auth, checkPermission("tiktokAnalytic
       GROUP BY COALESCE(tsi.paymentMethod,'Unknown')
       ORDER BY revenue DESC
       LIMIT 10
-    `, { replacements: { from: range.from, to: range.to, showId }, type: sequelize.QueryTypes.SELECT });
+    `, { replacements: { from: range.from, to: range.to, showId }, type: reportsDb.QueryTypes.SELECT });
 
     return res.json(rows.map(r => ({
       ...r,
@@ -1110,7 +1044,7 @@ router.get("/fulfillment-by-state", auth, checkPermission("tiktokAnalytics", "vi
   const showId = req.query.showId ? Number(req.query.showId) : null;
 
   try {
-    const rows = await sequelize.query(`
+    const rows = await reportsDb.query(`
       SELECT
         COALESCE(NULLIF(TRIM(tsi.state),''),'Unknown') AS state,
         COUNT(DISTINCT tsi.shipmentId)                   AS orderCount,
@@ -1123,7 +1057,7 @@ router.get("/fulfillment-by-state", auth, checkPermission("tiktokAnalytics", "vi
       GROUP BY COALESCE(NULLIF(TRIM(tsi.state),''),'Unknown')
       ORDER BY revenue DESC
       LIMIT 20
-    `, { replacements: { from: range.from, to: range.to, showId }, type: sequelize.QueryTypes.SELECT });
+    `, { replacements: { from: range.from, to: range.to, showId }, type: reportsDb.QueryTypes.SELECT });
 
     return res.json(rows.map(r => ({
       ...r,
@@ -1146,7 +1080,7 @@ router.get("/fulfillment-by-city", auth, checkPermission("tiktokAnalytics", "vie
   const showId = req.query.showId ? Number(req.query.showId) : null;
 
   try {
-    const rows = await sequelize.query(`
+    const rows = await reportsDb.query(`
       SELECT
         COALESCE(NULLIF(TRIM(tsi.city),''),'Unknown')  AS city,
         COALESCE(NULLIF(TRIM(tsi.state),''),'')        AS state,
@@ -1159,7 +1093,7 @@ router.get("/fulfillment-by-city", auth, checkPermission("tiktokAnalytics", "vie
       GROUP BY COALESCE(NULLIF(TRIM(tsi.city),''),'Unknown'), COALESCE(NULLIF(TRIM(tsi.state),''),'')
       ORDER BY revenue DESC
       LIMIT 20
-    `, { replacements: { from: range.from, to: range.to, showId }, type: sequelize.QueryTypes.SELECT });
+    `, { replacements: { from: range.from, to: range.to, showId }, type: reportsDb.QueryTypes.SELECT });
 
     return res.json(rows.map(r => ({
       ...r,
@@ -1181,7 +1115,7 @@ router.get("/fulfillment-discount-impact", auth, checkPermission("tiktokAnalytic
   const showId = req.query.showId ? Number(req.query.showId) : null;
 
   try {
-    const rows = await sequelize.query(`
+    const rows = await reportsDb.query(`
       SELECT
         tsi.tiktokShowId AS showId,
         MAX(ts.name)     AS showName,
@@ -1204,7 +1138,7 @@ router.get("/fulfillment-discount-impact", auth, checkPermission("tiktokAnalytic
       GROUP BY tsi.tiktokShowId
       ORDER BY totalDiscounts DESC
       LIMIT 15
-    `, { replacements: { from: range.from, to: range.to, showId }, type: sequelize.QueryTypes.SELECT });
+    `, { replacements: { from: range.from, to: range.to, showId }, type: reportsDb.QueryTypes.SELECT });
 
     return res.json(rows.map(r => ({
       ...r,
@@ -1225,25 +1159,24 @@ router.get("/fulfillment-discount-impact", auth, checkPermission("tiktokAnalytic
 // â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•
 // ENDPOINT: SKU search (item lookup autocomplete)
 // â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•
-router.get("/fulfillment-sku-search", auth, checkPermission("tiktokAnalytics", "view"), async (req, res) => {
+router.get("/fulfillment-sku-search", auth, checkPermission("tiktokAnalytics", "view"), freshSummary, async (req, res) => {
   const q = String(req.query.q || "").trim();
   if (q.length < 2) return res.json([]);
 
   try {
-    const rows = await sequelize.query(`
+    const rows = await reportsDb.query(`
       SELECT DISTINCT
         p.sku, p.brand, p.itemName, p.strength, p.sizeOz, p.sizeMl, pd.tester, p.condition
       FROM ${TABLES.products} p
       LEFT JOIN ${TABLES.details} pd ON ${skuJoinCondition("pd.sku","p.sku")}
       WHERE (p.sku LIKE :q OR p.brand LIKE :q OR p.itemName LIKE :q)
         AND EXISTS (
-          SELECT 1 FROM ${TABLES.shipmentScans} tss
-          WHERE ${fulfilledSaleCondition("tss")}
-            AND ${skuJoinCondition("tss.productSku","p.sku")}
+          SELECT 1 FROM ${SUMMARY.units} tss
+          WHERE tss.productSku = p.sku
         )
       ORDER BY p.brand, p.itemName
       LIMIT 30
-    `, { replacements: { q: `%${q}%` }, type: sequelize.QueryTypes.SELECT });
+    `, { replacements: { q: `%${q}%` }, type: reportsDb.QueryTypes.SELECT });
 
     return res.json(rows);
   } catch (err) {
@@ -1255,7 +1188,7 @@ router.get("/fulfillment-sku-search", auth, checkPermission("tiktokAnalytics", "
 // â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•
 // ENDPOINT: SKU detail (item lookup full data)
 // â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•â•
-router.get("/fulfillment-sku-detail", auth, checkPermission("tiktokAnalytics", "view"), async (req, res) => {
+router.get("/fulfillment-sku-detail", auth, checkPermission("tiktokAnalytics", "view"), freshSummary, async (req, res) => {
   const { sku } = req.query;
   if (!sku) return res.status(400).json({ error: "sku is required" });
   const range = parseDateRange(req.query);
@@ -1265,7 +1198,7 @@ router.get("/fulfillment-sku-detail", auth, checkPermission("tiktokAnalytics", "
   try {
     const [productRows, summaryRows, skuDiscountRows, byShowRows, byDayRows, hourRows, dayOfWeekRows, recentRows] = await Promise.all([
       // Product info + current stock + vendor cost
-      sequelize.query(`
+      reportsDb.query(`
         SELECT p.sku, p.brand, p.itemName, p.strength, p.sizeOz, p.sizeMl, pd.tester, p.condition,
           p.quantity, p.minimumQuantity, p.location, vc.avgVendorCost AS averagePrice
         FROM ${TABLES.products} p
@@ -1273,124 +1206,106 @@ router.get("/fulfillment-sku-detail", auth, checkPermission("tiktokAnalytics", "
         LEFT JOIN ${ACTIVE_VENDOR_COST_SUBQUERY} vc ON ${skuJoinCondition("vc.sku","p.sku")}
         WHERE ${skuJoinCondition("p.sku",":sku")}
         LIMIT 1
-      `, { replacements: { sku }, type: sequelize.QueryTypes.SELECT }),
+      `, { replacements: { sku }, type: reportsDb.QueryTypes.SELECT }),
 
       // Summary stats â€” drive from scans to avoid tsi fan-out
-      sequelize.query(`
+      reportsDb.query(`
         SELECT
           COUNT(*) AS unitsSold,
-          COALESCE(SUM(COALESCE(tss.soldPrice,0) / sc.sticker_scan_count),0) AS revenue,
-          COALESCE(AVG(NULLIF(tss.soldPrice,0) / sc.sticker_scan_count),0)          AS avgSoldPrice,
-          MIN(CASE WHEN tss.soldPrice > 0 THEN tss.soldPrice / sc.sticker_scan_count ELSE NULL END) AS lowestSoldPrice,
-          COALESCE(MAX(tss.soldPrice / sc.sticker_scan_count),0)                    AS highestSoldPrice,
+          COALESCE(SUM(COALESCE(tss.soldPrice,0) / tss.stickerScanCount),0) AS revenue,
+          COALESCE(AVG(NULLIF(tss.soldPrice,0) / tss.stickerScanCount),0)          AS avgSoldPrice,
+          MIN(CASE WHEN tss.soldPrice > 0 THEN tss.soldPrice / tss.stickerScanCount ELSE NULL END) AS lowestSoldPrice,
+          COALESCE(MAX(tss.soldPrice / tss.stickerScanCount),0)                    AS highestSoldPrice,
           COUNT(DISTINCT tss.tiktokShowId)           AS uniqueShows,
           COUNT(DISTINCT CONCAT(tss.tiktokShowId,':',tss.importId,':',tss.shipmentId)) AS uniqueShipments,
-          COALESCE(SUM(CASE WHEN vc.avgVendorCost IS NOT NULL THEN COALESCE(tss.soldPrice,0) / sc.sticker_scan_count - vc.avgVendorCost ELSE 0 END),0) AS grossMargin,
-          COALESCE(SUM(CASE WHEN vc.avgVendorCost IS NULL THEN COALESCE(tss.soldPrice,0) / sc.sticker_scan_count ELSE 0 END),0) AS unknownCostRevenue
-        FROM ${TABLES.shipmentScans} tss
+          COALESCE(SUM(CASE WHEN vc.avgVendorCost IS NOT NULL THEN COALESCE(tss.soldPrice,0) / tss.stickerScanCount - vc.avgVendorCost ELSE 0 END),0) AS grossMargin,
+          COALESCE(SUM(CASE WHEN vc.avgVendorCost IS NULL THEN COALESCE(tss.soldPrice,0) / tss.stickerScanCount ELSE 0 END),0) AS unknownCostRevenue
+        FROM ${SUMMARY.units} tss
         LEFT JOIN ${ACTIVE_VENDOR_COST_SUBQUERY} vc ON ${skuJoinCondition("vc.sku","tss.productSku")}
-        JOIN ${TSS_STICKER_SCAN_COUNT} sc ON sc.tiktokShowId=tss.tiktokShowId AND sc.importId=tss.importId AND sc.shipmentId=tss.shipmentId AND sc.auctionStickerNumber=tss.auctionStickerNumber
-        WHERE ${fulfilledSaleCondition("tss")}
-          AND ${skuJoinCondition("tss.productSku",":sku")}
-          AND ${tsiExistsDateFilter("tss")}
+        WHERE ${soldUnit("tss")}
+          AND tss.productSku = :sku
+          AND ${unitPlacedInRange("tss")}
           AND (:showId IS NULL OR tss.tiktokShowId = :showId)
-      `, { replacements: { sku, from: range.from, to: range.to, showId }, type: sequelize.QueryTypes.SELECT }),
+      `, { replacements: { sku, from: range.from, to: range.to, showId }, type: reportsDb.QueryTypes.SELECT }),
 
       // Total discounts for this SKU â€” drive from items to avoid tss fan-out
-      sequelize.query(`
+      reportsDb.query(`
         SELECT COALESCE(SUM(COALESCE(tsi.totalDiscount,0)),0) AS totalDiscounts
         FROM ${TABLES.shipmentItems} tsi
         WHERE tsi.placedAt >= :from AND tsi.placedAt < :to
           AND (:showId IS NULL OR tsi.tiktokShowId = :showId)
           AND EXISTS (
-            SELECT 1 FROM ${TABLES.shipmentScans} _tss
+            SELECT 1 FROM ${SUMMARY.units} _tss
             WHERE _tss.tiktokShowId = tsi.tiktokShowId
               AND _tss.importId     = tsi.importId
               AND _tss.shipmentId   = tsi.shipmentId
-              AND ${fulfilledSaleCondition("_tss")}
-              AND ${skuJoinCondition("_tss.productSku",":sku")}
+              AND _tss.productSku   = :sku
           )
-      `, { replacements: { sku, from: range.from, to: range.to, showId }, type: sequelize.QueryTypes.SELECT }),
+      `, { replacements: { sku, from: range.from, to: range.to, showId }, type: reportsDb.QueryTypes.SELECT }),
 
       // By show
-      sequelize.query(`
+      reportsDb.query(`
         SELECT MAX(ts.name) AS showName, COUNT(*) AS unitsSold,
-          COALESCE(SUM(COALESCE(tss.soldPrice,0) / sc.sticker_scan_count),0) AS revenue
-        FROM ${TABLES.shipmentScans} tss
+          COALESCE(SUM(COALESCE(tss.soldPrice,0) / tss.stickerScanCount),0) AS revenue
+        FROM ${SUMMARY.units} tss
         JOIN ${TABLES.shows} ts ON ts.id = tss.tiktokShowId
-        JOIN ${TSS_STICKER_SCAN_COUNT} sc ON sc.tiktokShowId=tss.tiktokShowId AND sc.importId=tss.importId AND sc.shipmentId=tss.shipmentId AND sc.auctionStickerNumber=tss.auctionStickerNumber
-        WHERE ${fulfilledSaleCondition("tss")}
-          AND ${skuJoinCondition("tss.productSku",":sku")}
-          AND ${tsiExistsDateFilter("tss")}
+        WHERE ${soldUnit("tss")}
+          AND tss.productSku = :sku
+          AND ${unitPlacedInRange("tss")}
           AND (:showId IS NULL OR tss.tiktokShowId = :showId)
         GROUP BY tss.tiktokShowId ORDER BY revenue DESC LIMIT 10
-      `, { replacements: { sku, from: range.from, to: range.to, showId }, type: sequelize.QueryTypes.SELECT }),
+      `, { replacements: { sku, from: range.from, to: range.to, showId }, type: reportsDb.QueryTypes.SELECT }),
 
       // By day (recent trend) â€” use aggregated tsi subquery for placedAt bucketing
-      sequelize.query(`
-        SELECT DATE_FORMAT(DATE_ADD(tsi.placedAt, INTERVAL 3 HOUR),'%Y-%m-%d') AS bucket, COUNT(*) AS unitsSold,
-          COALESCE(SUM(COALESCE(tss.soldPrice,0) / sc.sticker_scan_count),0) AS revenue
-        FROM ${TABLES.shipmentScans} tss
-        JOIN ${TSI_ONE_PER_SHIPMENT} tsi
-          ON tsi.tiktokShowId = tss.tiktokShowId AND tsi.importId = tss.importId AND tsi.shipmentId = tss.shipmentId
-        JOIN ${TSS_STICKER_SCAN_COUNT} sc ON sc.tiktokShowId=tss.tiktokShowId AND sc.importId=tss.importId AND sc.shipmentId=tss.shipmentId AND sc.auctionStickerNumber=tss.auctionStickerNumber
-        WHERE ${fulfilledSaleCondition("tss")}
-          AND ${skuJoinCondition("tss.productSku",":sku")}
-          AND tsi.placedAt >= :from AND tsi.placedAt < :to
+      reportsDb.query(`
+        SELECT DATE_FORMAT(DATE_ADD(tss.firstPlacedAt, INTERVAL 3 HOUR),'%Y-%m-%d') AS bucket, COUNT(*) AS unitsSold,
+          COALESCE(SUM(COALESCE(tss.soldPrice,0) / tss.stickerScanCount),0) AS revenue
+        FROM ${SUMMARY.units} tss
+        WHERE ${soldUnit("tss")}
+          AND tss.productSku = :sku
+          AND tss.firstPlacedAt >= :from AND tss.firstPlacedAt < :to
           AND (:showId IS NULL OR tss.tiktokShowId = :showId)
-        GROUP BY DATE_FORMAT(DATE_ADD(tsi.placedAt, INTERVAL 3 HOUR),'%Y-%m-%d') ORDER BY bucket DESC LIMIT 14
-      `, { replacements: { sku, from: range.from, to: range.to, showId }, type: sequelize.QueryTypes.SELECT }),
+        GROUP BY DATE_FORMAT(DATE_ADD(tss.firstPlacedAt, INTERVAL 3 HOUR),'%Y-%m-%d') ORDER BY bucket DESC LIMIT 14
+      `, { replacements: { sku, from: range.from, to: range.to, showId }, type: reportsDb.QueryTypes.SELECT }),
 
       // Hour of day
-      sequelize.query(`
-        SELECT HOUR(DATE_ADD(tsi.placedAt, INTERVAL 3 HOUR)) AS hourOfDay, COUNT(*) AS unitsSold,
-          COALESCE(SUM(COALESCE(tss.soldPrice,0) / sc.sticker_scan_count),0) AS revenue
-        FROM ${TABLES.shipmentScans} tss
-        JOIN ${TSI_ONE_PER_SHIPMENT} tsi
-          ON tsi.tiktokShowId = tss.tiktokShowId AND tsi.importId = tss.importId AND tsi.shipmentId = tss.shipmentId
-        JOIN ${TSS_STICKER_SCAN_COUNT} sc ON sc.tiktokShowId=tss.tiktokShowId AND sc.importId=tss.importId AND sc.shipmentId=tss.shipmentId AND sc.auctionStickerNumber=tss.auctionStickerNumber
-        WHERE ${fulfilledSaleCondition("tss")}
-          AND ${skuJoinCondition("tss.productSku",":sku")}
-          AND tsi.placedAt >= :from AND tsi.placedAt < :to AND tsi.placedAt IS NOT NULL
+      reportsDb.query(`
+        SELECT HOUR(DATE_ADD(tss.firstPlacedAt, INTERVAL 3 HOUR)) AS hourOfDay, COUNT(*) AS unitsSold,
+          COALESCE(SUM(COALESCE(tss.soldPrice,0) / tss.stickerScanCount),0) AS revenue
+        FROM ${SUMMARY.units} tss
+        WHERE ${soldUnit("tss")}
+          AND tss.productSku = :sku
+          AND tss.firstPlacedAt >= :from AND tss.firstPlacedAt < :to AND tss.firstPlacedAt IS NOT NULL
           AND (:showId IS NULL OR tss.tiktokShowId = :showId)
-        GROUP BY HOUR(DATE_ADD(tsi.placedAt, INTERVAL 3 HOUR)) ORDER BY hourOfDay ASC
-      `, { replacements: { sku, from: range.from, to: range.to, showId }, type: sequelize.QueryTypes.SELECT }),
+        GROUP BY HOUR(DATE_ADD(tss.firstPlacedAt, INTERVAL 3 HOUR)) ORDER BY hourOfDay ASC
+      `, { replacements: { sku, from: range.from, to: range.to, showId }, type: reportsDb.QueryTypes.SELECT }),
 
       // Day of week
-      sequelize.query(`
-        SELECT DAYNAME(DATE_ADD(tsi.placedAt, INTERVAL 3 HOUR)) AS dayName, DAYOFWEEK(DATE_ADD(tsi.placedAt, INTERVAL 3 HOUR)) AS dayNum,
-          COUNT(*) AS unitsSold, COALESCE(SUM(COALESCE(tss.soldPrice,0) / sc.sticker_scan_count),0) AS revenue
-        FROM ${TABLES.shipmentScans} tss
-        JOIN ${TSI_ONE_PER_SHIPMENT} tsi
-          ON tsi.tiktokShowId = tss.tiktokShowId AND tsi.importId = tss.importId AND tsi.shipmentId = tss.shipmentId
-        JOIN ${TSS_STICKER_SCAN_COUNT} sc ON sc.tiktokShowId=tss.tiktokShowId AND sc.importId=tss.importId AND sc.shipmentId=tss.shipmentId AND sc.auctionStickerNumber=tss.auctionStickerNumber
-        WHERE ${fulfilledSaleCondition("tss")}
-          AND ${skuJoinCondition("tss.productSku",":sku")}
-          AND tsi.placedAt >= :from AND tsi.placedAt < :to AND tsi.placedAt IS NOT NULL
+      reportsDb.query(`
+        SELECT DAYNAME(DATE_ADD(tss.firstPlacedAt, INTERVAL 3 HOUR)) AS dayName, DAYOFWEEK(DATE_ADD(tss.firstPlacedAt, INTERVAL 3 HOUR)) AS dayNum,
+          COUNT(*) AS unitsSold, COALESCE(SUM(COALESCE(tss.soldPrice,0) / tss.stickerScanCount),0) AS revenue
+        FROM ${SUMMARY.units} tss
+        WHERE ${soldUnit("tss")}
+          AND tss.productSku = :sku
+          AND tss.firstPlacedAt >= :from AND tss.firstPlacedAt < :to AND tss.firstPlacedAt IS NOT NULL
           AND (:showId IS NULL OR tss.tiktokShowId = :showId)
-        GROUP BY DAYNAME(DATE_ADD(tsi.placedAt, INTERVAL 3 HOUR)), DAYOFWEEK(DATE_ADD(tsi.placedAt, INTERVAL 3 HOUR)) ORDER BY dayNum ASC
-      `, { replacements: { sku, from: range.from, to: range.to, showId }, type: sequelize.QueryTypes.SELECT }),
+        GROUP BY DAYNAME(DATE_ADD(tss.firstPlacedAt, INTERVAL 3 HOUR)), DAYOFWEEK(DATE_ADD(tss.firstPlacedAt, INTERVAL 3 HOUR)) ORDER BY dayNum ASC
+      `, { replacements: { sku, from: range.from, to: range.to, showId }, type: reportsDb.QueryTypes.SELECT }),
 
       // Recent sales - aggregated tsi subquery picks one row per shipment (state/city/paymentMethod)
-      sequelize.query(`
-        SELECT tss.id, ts.name AS showName, tss.shipmentId,
+      reportsDb.query(`
+        SELECT tss.scanId AS id, ts.name AS showName, tss.shipmentId,
           tss.soldPrice, tss.tracking, tss.auctionStickerNumber, tss.userId,
-          tsi.placedAt AS createdAt, tsi.state, tsi.city, tsi.paymentMethod
-        FROM ${TABLES.shipmentScans} tss
+          s.firstPlacedAt AS createdAt, s.state, s.city, s.paymentMethod
+        FROM ${SUMMARY.units} tss
         JOIN ${TABLES.shows} ts ON ts.id = tss.tiktokShowId
-        JOIN (
-          SELECT tiktokShowId, importId, shipmentId,
-            MIN(placedAt) AS placedAt, MAX(state) AS state,
-            MAX(city) AS city, MAX(paymentMethod) AS paymentMethod
-          FROM ${TABLES.shipmentItems}
-          GROUP BY tiktokShowId, importId, shipmentId
-        ) tsi ON tsi.tiktokShowId = tss.tiktokShowId AND tsi.importId = tss.importId AND tsi.shipmentId = tss.shipmentId
-        WHERE ${fulfilledSaleCondition("tss")}
-          AND ${skuJoinCondition("tss.productSku",":sku")}
-          AND tsi.placedAt >= :from AND tsi.placedAt < :to
+        JOIN ${SUMMARY.shipments} s
+          ON s.tiktokShowId = tss.tiktokShowId AND s.importId = tss.importId AND s.shipmentId = tss.shipmentId
+        WHERE tss.productSku = :sku
+          AND s.firstPlacedAt >= :from AND s.firstPlacedAt < :to
           AND (:showId IS NULL OR tss.tiktokShowId = :showId)
-        ORDER BY tsi.placedAt DESC LIMIT 20
-      `, { replacements: { sku, from: range.from, to: range.to, showId }, type: sequelize.QueryTypes.SELECT }),
+        ORDER BY s.firstPlacedAt DESC LIMIT 20
+      `, { replacements: { sku, from: range.from, to: range.to, showId }, type: reportsDb.QueryTypes.SELECT }),
     ]);
 
     if (!productRows.length) return res.status(404).json({ error: "SKU not found" });
@@ -1466,7 +1381,7 @@ router.get("/fulfillment-hourly", auth, checkPermission("tiktokAnalytics", "view
 
   try {
     if (breakdown === "byShow") {
-      const rows = await sequelize.query(`
+      const rows = await reportsDb.query(`
         SELECT
           HOUR(DATE_ADD(tsi.placedAt, INTERVAL 3 HOUR)) AS hour,
           tsi.tiktokShowId                                    AS showId,
@@ -1478,7 +1393,7 @@ router.get("/fulfillment-hourly", auth, checkPermission("tiktokAnalytics", "view
         WHERE ${baseWhere}
         GROUP BY hour, tsi.tiktokShowId
         ORDER BY hour ASC, revenue DESC
-      `, { replacements, type: sequelize.QueryTypes.SELECT });
+      `, { replacements, type: reportsDb.QueryTypes.SELECT });
 
       return res.json(rows.map(r => ({
         hour:     Number(r.hour),
@@ -1490,7 +1405,7 @@ router.get("/fulfillment-hourly", auth, checkPermission("tiktokAnalytics", "view
     }
 
     // combined (default)
-    const rows = await sequelize.query(`
+    const rows = await reportsDb.query(`
       SELECT
         HOUR(DATE_ADD(tsi.placedAt, INTERVAL 3 HOUR)) AS hour,
         COUNT(*)                                            AS orders,
@@ -1499,7 +1414,7 @@ router.get("/fulfillment-hourly", auth, checkPermission("tiktokAnalytics", "view
       WHERE ${baseWhere}
       GROUP BY hour
       ORDER BY hour ASC
-    `, { replacements, type: sequelize.QueryTypes.SELECT });
+    `, { replacements, type: reportsDb.QueryTypes.SELECT });
 
     return res.json(rows.map(r => ({
       hour:    Number(r.hour),
@@ -1516,7 +1431,7 @@ router.get("/fulfillment-hourly", auth, checkPermission("tiktokAnalytics", "view
 // ENDPOINT: Brand Analytics — units sold, revenue, and % of show total
 // Query params: showIds (comma-separated), brand (partial match), startDate, endDate
 // ══════════════════════════════════════════════════════════════════════════════
-router.get("/brand-analytics", auth, checkPermission("tiktokAnalytics", "view"), async (req, res) => {
+router.get("/brand-analytics", auth, checkPermission("tiktokAnalytics", "view"), freshSummary, async (req, res) => {
   const { showIds: showIdsRaw, brand, startDate, endDate } = req.query;
 
   if (!showIdsRaw) return res.status(400).json({ error: "showIds is required" });
@@ -1525,77 +1440,48 @@ router.get("/brand-analytics", auth, checkPermission("tiktokAnalytics", "view"),
   const showIds = String(showIdsRaw).split(",").map(s => Number(s.trim())).filter(n => !isNaN(n) && n > 0);
   if (showIds.length === 0) return res.status(400).json({ error: "No valid showIds provided" });
 
-  const showIdPlaceholders = showIds.map(() => "?").join(",");
-
-  // Build optional date filter via EXISTS on shipmentItems.placedAt
-  let dateFilter = "";
-  const dateParams = [];
-  if (startDate && endDate) {
-    dateFilter = `
-      AND EXISTS (
-        SELECT 1 FROM ${TABLES.shipmentItems} _tsi
-        WHERE _tsi.tiktokShowId = tss.tiktokShowId
-          AND _tsi.importId     = tss.importId
-          AND _tsi.shipmentId   = tss.shipmentId
-          AND _tsi.placedAt >= ?
-          AND _tsi.placedAt  < ?
-      )`;
-    dateParams.push(startDate, endDate);
-  }
-
-  const fulfilledWhere = `
-    tss.result = 'matched'
-    AND tss.productSku IS NOT NULL AND tss.productSku <> ''
-    AND tss.previousQuantity IS NOT NULL
-    AND tss.newQuantity = tss.previousQuantity - 1
-  `;
+  // Optional date filter: at least one order in the shipment placed between startDate and endDate
+  const dateFilter = startDate && endDate
+    ? `AND ${unitPlacedInRange("tss", ":startDate", ":endDate")}`
+    : "";
+  const replacements = { showIds, brand: `%${brand}%`, startDate: startDate || null, endDate: endDate || null };
 
   try {
     // Per-show breakdown for the selected brand
-    const brandRows = await sequelize.query(`
+    const brandRows = await reportsDb.query(`
       SELECT
         tss.tiktokShowId                                        AS showId,
         MAX(ts.name)                                            AS showName,
         COUNT(*)                                                AS unitsSold,
-        COALESCE(SUM(COALESCE(tss.soldPrice, 0) / sc.sticker_scan_count), 0) AS revenue
-      FROM ${TABLES.shipmentScans} tss
+        COALESCE(SUM(COALESCE(tss.soldPrice, 0) / tss.stickerScanCount), 0) AS revenue
+      FROM ${SUMMARY.units} tss
       JOIN ${TABLES.shows} ts ON ts.id = tss.tiktokShowId
-      JOIN ${TABLES.products} p ON p.sku COLLATE utf8mb4_unicode_ci = tss.productSku COLLATE utf8mb4_unicode_ci
-      JOIN ${TSS_STICKER_SCAN_COUNT} sc
-        ON sc.tiktokShowId = tss.tiktokShowId
-        AND sc.importId    = tss.importId
-        AND sc.shipmentId  = tss.shipmentId
-        AND sc.auctionStickerNumber = tss.auctionStickerNumber
-      WHERE ${fulfilledWhere}
-        AND tss.tiktokShowId IN (${showIdPlaceholders})
-        AND p.brand LIKE ?
+      JOIN ${TABLES.products} p ON p.sku = tss.productSku
+      WHERE ${soldUnit("tss")}
+        AND tss.tiktokShowId IN (:showIds)
+        AND p.brand LIKE :brand
         ${dateFilter}
       GROUP BY tss.tiktokShowId
       ORDER BY revenue DESC
     `, {
-      replacements: [...showIds, `%${brand}%`, ...dateParams],
-      type: sequelize.QueryTypes.SELECT,
+      replacements,
+      type: reportsDb.QueryTypes.SELECT,
     });
 
     // Total fulfilled scans per show (any brand) to compute brand %
-    const totalRows = await sequelize.query(`
+    const totalRows = await reportsDb.query(`
       SELECT
         tss.tiktokShowId AS showId,
         COUNT(*)         AS totalUnitsSold,
-        COALESCE(SUM(COALESCE(tss.soldPrice, 0) / sc.sticker_scan_count), 0) AS totalRevenue
-      FROM ${TABLES.shipmentScans} tss
-      JOIN ${TSS_STICKER_SCAN_COUNT} sc
-        ON sc.tiktokShowId = tss.tiktokShowId
-        AND sc.importId    = tss.importId
-        AND sc.shipmentId  = tss.shipmentId
-        AND sc.auctionStickerNumber = tss.auctionStickerNumber
-      WHERE ${fulfilledWhere}
-        AND tss.tiktokShowId IN (${showIdPlaceholders})
+        COALESCE(SUM(COALESCE(tss.soldPrice, 0) / tss.stickerScanCount), 0) AS totalRevenue
+      FROM ${SUMMARY.units} tss
+      WHERE ${soldUnit("tss")}
+        AND tss.tiktokShowId IN (:showIds)
         ${dateFilter}
       GROUP BY tss.tiktokShowId
     `, {
-      replacements: [...showIds, ...dateParams],
-      type: sequelize.QueryTypes.SELECT,
+      replacements,
+      type: reportsDb.QueryTypes.SELECT,
     });
 
     const totalMap = new Map(totalRows.map(r => [Number(r.showId), r]));
@@ -1645,7 +1531,7 @@ router.get("/brand-analytics", auth, checkPermission("tiktokAnalytics", "view"),
 // ════════════════════════════════════════════════════════════════════════════
 // ENDPOINT: Negative margin items
 // ════════════════════════════════════════════════════════════════════════════
-router.get("/fulfillment-negative-margin-items", auth, checkPermission("tiktokAnalytics", "view"), async (req, res) => {
+router.get("/fulfillment-negative-margin-items", auth, checkPermission("tiktokAnalytics", "view"), freshSummary, async (req, res) => {
   const range = parseDateRange(req.query);
   if (!range) return res.status(400).json({ error: "Invalid date range" });
   const showId = req.query.showId ? Number(req.query.showId) : null;
@@ -1656,28 +1542,27 @@ router.get("/fulfillment-negative-margin-items", auth, checkPermission("tiktokAn
   if (hit) return res.json(hit);
 
   try {
-    const rows = await sequelize.query(`
+    const rows = await reportsDb.query(`
       SELECT
         tss.productSku                                                                AS sku,
         MAX(p.brand)                                                                  AS brand,
         MAX(p.itemName)                                                               AS itemName,
         COUNT(*)                                                                      AS unitsSold,
-        COUNT(CASE WHEN COALESCE(tss.soldPrice,0) / sc.sticker_scan_count < vc.avgVendorCost THEN 1 END) AS unitsSoldAtLoss,
-        ROUND(AVG(COALESCE(tss.soldPrice,0) / sc.sticker_scan_count), 2)             AS avgSoldPrice,
+        COUNT(CASE WHEN COALESCE(tss.soldPrice,0) / tss.stickerScanCount < vc.avgVendorCost THEN 1 END) AS unitsSoldAtLoss,
+        ROUND(AVG(COALESCE(tss.soldPrice,0) / tss.stickerScanCount), 2)             AS avgSoldPrice,
         ROUND(MAX(vc.avgVendorCost), 2)                                               AS avgVendorCost,
-        ROUND(AVG(COALESCE(tss.soldPrice,0) / sc.sticker_scan_count) - MAX(vc.avgVendorCost), 2) AS marginGap,
-        ROUND(SUM(CASE WHEN COALESCE(tss.soldPrice,0) / sc.sticker_scan_count < vc.avgVendorCost THEN COALESCE(tss.soldPrice,0) / sc.sticker_scan_count - vc.avgVendorCost END), 2) AS totalNetLoss
-      FROM ${TABLES.shipmentScans} tss
-      LEFT JOIN ${TABLES.products} p ON ${skuJoinCondition("p.sku","tss.productSku")}
+        ROUND(AVG(COALESCE(tss.soldPrice,0) / tss.stickerScanCount) - MAX(vc.avgVendorCost), 2) AS marginGap,
+        ROUND(SUM(CASE WHEN COALESCE(tss.soldPrice,0) / tss.stickerScanCount < vc.avgVendorCost THEN COALESCE(tss.soldPrice,0) / tss.stickerScanCount - vc.avgVendorCost END), 2) AS totalNetLoss
+      FROM ${SUMMARY.units} tss
+      LEFT JOIN ${TABLES.products} p ON p.sku = tss.productSku
       JOIN ${ACTIVE_VENDOR_COST_SUBQUERY} vc ON ${skuJoinCondition("vc.sku","tss.productSku")}
-      JOIN ${TSS_STICKER_SCAN_COUNT} sc ON sc.tiktokShowId=tss.tiktokShowId AND sc.importId=tss.importId AND sc.shipmentId=tss.shipmentId AND sc.auctionStickerNumber=tss.auctionStickerNumber
-      WHERE ${fulfilledSaleCondition("tss")}
-        AND ${tsiExistsDateFilter("tss")}
+      WHERE ${soldUnit("tss")}
+        AND ${unitPlacedInRange("tss")}
         AND (:showId IS NULL OR tss.tiktokShowId = :showId)
       GROUP BY tss.productSku
       ORDER BY marginGap ASC
       LIMIT :limit
-    `, { replacements: { from: range.from, to: range.to, showId, limit }, type: sequelize.QueryTypes.SELECT });
+    `, { replacements: { from: range.from, to: range.to, showId, limit }, type: reportsDb.QueryTypes.SELECT });
 
     const result = rows.map(r => ({
       ...r,
@@ -1700,46 +1585,34 @@ router.get("/fulfillment-negative-margin-items", auth, checkPermission("tiktokAn
 // SORTING ANALYTICS
 // ══════════════════════════════════════════════════════════════════════════════
 
-const SORTING_SHIPMENT_SUBQUERY = `
-  (
-    SELECT
-      tsi.tiktokShowId,
-      tsi.importId,
-      tsi.shipmentId,
-      MAX(tsi.closedAt)  AS closedAt,
-      MAX(tsi.closedBy)  AS closedBy,
-      COUNT(*)           AS lineCount,
-      COALESCE(SUM(tsi.expectedQty), 0) AS totalUnits,
-      MAX(CASE WHEN COALESCE(tsi.itemCategory,'others') <> 'random_giveaway' THEN 1 ELSE 0 END) AS hasNonGiveaway,
-      GROUP_CONCAT(DISTINCT COALESCE(tsi.itemCategory,'others') ORDER BY COALESCE(tsi.itemCategory,'others') SEPARATOR ', ') AS categories
-    FROM ${TABLES.shipmentItems} tsi
-    GROUP BY tsi.tiktokShowId, tsi.importId, tsi.shipmentId
-  )
-`;
+// One row per shipment: closedAt, closedBy, lineCount, totalUnits, hasNonGiveaway, categories
+// (summary table; same values the old all-history subquery grouped from tiktokShipmentItems).
+const SORTING_SHIPMENT_SUBQUERY = SUMMARY.shipments;
 
-const SORTING_SCAN_TIMING_SUBQUERY = `
-  (
-    SELECT
-      tss.tiktokShowId,
-      tss.importId,
-      tss.shipmentId,
-      tss.userId,
-      COUNT(*) AS totalScans,
-      MIN(tss.createdAt) AS firstScanAt,
-      MAX(tss.createdAt) AS lastScanAt,
+// Scan timing per shipment and sorter, from the summary table of scan counts and first/last scan.
+const SORTING_SCAN_TIMING_COLUMNS = `
+      tiktokShowId,
+      importId,
+      shipmentId,
+      userId,
+      totalScans,
+      firstScanAt,
+      lastScanAt,
       CASE
-        WHEN COUNT(*) > 1
-        THEN TIMESTAMPDIFF(SECOND, MIN(tss.createdAt), MAX(tss.createdAt)) / (COUNT(*) - 1)
+        WHEN totalScans > 1
+        THEN TIMESTAMPDIFF(SECOND, firstScanAt, lastScanAt) / (totalScans - 1)
         ELSE NULL
       END AS avgSecondsBetweenScans,
       CASE
-        WHEN COUNT(*) > 1
-        THEN TIMESTAMPDIFF(SECOND, MIN(tss.createdAt), MAX(tss.createdAt)) / 60.0
+        WHEN totalScans > 1
+        THEN TIMESTAMPDIFF(SECOND, firstScanAt, lastScanAt) / 60.0
         ELSE 0
-      END AS handlingMinutes
-    FROM ${TABLES.shipmentScans} tss
-    WHERE tss.shipmentId IS NOT NULL AND tss.shipmentId <> ''
-    GROUP BY tss.tiktokShowId, tss.importId, tss.shipmentId, tss.userId
+      END AS handlingMinutes`;
+
+const SORTING_SCAN_TIMING_SUBQUERY = `
+  (
+    SELECT ${SORTING_SCAN_TIMING_COLUMNS}
+    FROM ${SUMMARY.sorters}
   )
 `;
 
@@ -1747,27 +1620,8 @@ const SORTING_SCAN_TIMING_SUBQUERY = `
 // Use this for all average calculations; use the raw version only for drilldown display.
 const SORTING_SCAN_TIMING_CLEAN = `
   (
-    SELECT
-      tss.tiktokShowId,
-      tss.importId,
-      tss.shipmentId,
-      tss.userId,
-      COUNT(*) AS totalScans,
-      MIN(tss.createdAt) AS firstScanAt,
-      MAX(tss.createdAt) AS lastScanAt,
-      CASE
-        WHEN COUNT(*) > 1
-        THEN TIMESTAMPDIFF(SECOND, MIN(tss.createdAt), MAX(tss.createdAt)) / (COUNT(*) - 1)
-        ELSE NULL
-      END AS avgSecondsBetweenScans,
-      CASE
-        WHEN COUNT(*) > 1
-        THEN TIMESTAMPDIFF(SECOND, MIN(tss.createdAt), MAX(tss.createdAt)) / 60.0
-        ELSE 0
-      END AS handlingMinutes
-    FROM ${TABLES.shipmentScans} tss
-    WHERE tss.shipmentId IS NOT NULL AND tss.shipmentId <> ''
-    GROUP BY tss.tiktokShowId, tss.importId, tss.shipmentId, tss.userId
+    SELECT ${SORTING_SCAN_TIMING_COLUMNS}
+    FROM ${SUMMARY.sorters}
     HAVING handlingMinutes < 15 OR handlingMinutes = 0
   )
 `;
@@ -1779,22 +1633,18 @@ function sortingShowFilter(showId) {
 }
 
 // GET /tiktok/analytics/sorting-shows
-router.get("/sorting-shows", auth, checkPermission("tiktokSortingAnalytics", "view"), async (req, res) => {
+router.get("/sorting-shows", auth, checkPermission("tiktokSortingAnalytics", "view"), freshSummary, async (req, res) => {
   const range = parseDateRange(req.query);
   if (!range) return res.status(400).json({ error: "Invalid date range" });
   try {
-    const rows = await sequelize.query(`
+    const rows = await reportsDb.query(`
       SELECT DISTINCT ts.id AS showId, ts.name AS showName
       FROM ${TABLES.shows} ts
-      JOIN ${TABLES.shipmentItems} tsi ON tsi.tiktokShowId = ts.id
-      JOIN ${SORTING_SHIPMENT_SUBQUERY} ss
-        ON ss.tiktokShowId = tsi.tiktokShowId
-        AND ss.importId = tsi.importId
-        AND ss.shipmentId = tsi.shipmentId
+      JOIN ${SORTING_SHIPMENT_SUBQUERY} ss ON ss.tiktokShowId = ts.id
       WHERE ss.closedAt IS NOT NULL
         AND ss.closedAt >= :from AND ss.closedAt < :to
       ORDER BY ts.id DESC
-    `, { replacements: { from: range.from, to: range.to }, type: sequelize.QueryTypes.SELECT });
+    `, { replacements: { from: range.from, to: range.to }, type: reportsDb.QueryTypes.SELECT });
     return res.json(rows.map(r => ({ showId: Number(r.showId), showName: r.showName })));
   } catch (err) {
     console.error("TikTok sorting-shows error:", err);
@@ -1803,14 +1653,14 @@ router.get("/sorting-shows", auth, checkPermission("tiktokSortingAnalytics", "vi
 });
 
 // GET /tiktok/analytics/sorting-overview
-router.get("/sorting-overview", auth, checkPermission("tiktokSortingAnalytics", "view"), async (req, res) => {
+router.get("/sorting-overview", auth, checkPermission("tiktokSortingAnalytics", "view"), freshSummary, async (req, res) => {
   const range = parseDateRange(req.query);
   if (!range) return res.status(400).json({ error: "Invalid date range" });
   const { clause: showClause, extra: showExtra } = sortingShowFilter(req.query.showId);
   const replacements = { from: range.from, to: range.to, ...showExtra };
 
   try {
-    const [shipRows] = await sequelize.query(`
+    const [shipRows] = await reportsDb.query(`
       SELECT
         COUNT(*) AS shipmentsClosed,
         COALESCE(SUM(ss.totalUnits), 0) AS totalUnits,
@@ -1822,7 +1672,7 @@ router.get("/sorting-overview", auth, checkPermission("tiktokSortingAnalytics", 
         ${showClause}
     `, { replacements });
 
-    const [scanRows] = await sequelize.query(`
+    const [scanRows] = await reportsDb.query(`
       SELECT
         COUNT(*) AS totalScans,
         AVG(st.avgSecondsBetweenScans) AS avgScanGap,
@@ -1861,7 +1711,7 @@ router.get("/sorting-overview", auth, checkPermission("tiktokSortingAnalytics", 
 });
 
 // GET /tiktok/analytics/sorting-leaderboard
-router.get("/sorting-leaderboard", auth, checkPermission("tiktokSortingAnalytics", "view"), async (req, res) => {
+router.get("/sorting-leaderboard", auth, checkPermission("tiktokSortingAnalytics", "view"), freshSummary, async (req, res) => {
   const range = parseDateRange(req.query);
   if (!range) return res.status(400).json({ error: "Invalid date range" });
   const limit = Math.min(Number(req.query.limit || 50), 200);
@@ -1869,7 +1719,7 @@ router.get("/sorting-leaderboard", auth, checkPermission("tiktokSortingAnalytics
   const replacements = { from: range.from, to: range.to, ...showExtra };
 
   try {
-    const rows = await sequelize.query(`
+    const rows = await reportsDb.query(`
       SELECT
         ss.closedBy AS sorterId,
         COALESCE(u.name, u.username, CONCAT('User ', ss.closedBy), 'Unknown') AS sorterName,
@@ -1895,7 +1745,7 @@ router.get("/sorting-leaderboard", auth, checkPermission("tiktokSortingAnalytics
       GROUP BY ss.closedBy, u.name, u.username
       ORDER BY shipmentsClosed DESC
       LIMIT :limit
-    `, { replacements: { ...replacements, limit }, type: sequelize.QueryTypes.SELECT });
+    `, { replacements: { ...replacements, limit }, type: reportsDb.QueryTypes.SELECT });
 
     return res.json(rows.map(r => ({
       sorterId: r.sorterId,
@@ -1917,14 +1767,14 @@ router.get("/sorting-leaderboard", auth, checkPermission("tiktokSortingAnalytics
 });
 
 // GET /tiktok/analytics/sorting-daily
-router.get("/sorting-daily", auth, checkPermission("tiktokSortingAnalytics", "view"), async (req, res) => {
+router.get("/sorting-daily", auth, checkPermission("tiktokSortingAnalytics", "view"), freshSummary, async (req, res) => {
   const range = parseDateRange(req.query);
   if (!range) return res.status(400).json({ error: "Invalid date range" });
   const { clause: showClause, extra: showExtra } = sortingShowFilter(req.query.showId);
   const replacements = { from: range.from, to: range.to, ...showExtra };
 
   try {
-    const rows = await sequelize.query(`
+    const rows = await reportsDb.query(`
       SELECT
         DATE(ss.closedAt) AS bucket,
         COUNT(*) AS shipmentsClosed,
@@ -1942,7 +1792,7 @@ router.get("/sorting-daily", auth, checkPermission("tiktokSortingAnalytics", "vi
         ${showClause}
       GROUP BY DATE(ss.closedAt)
       ORDER BY bucket ASC
-    `, { replacements, type: sequelize.QueryTypes.SELECT });
+    `, { replacements, type: reportsDb.QueryTypes.SELECT });
 
     return res.json(rows.map(r => ({
       bucket: r.bucket,
@@ -1959,36 +1809,41 @@ router.get("/sorting-daily", auth, checkPermission("tiktokSortingAnalytics", "vi
 });
 
 // GET /tiktok/analytics/sorting-item-types
-router.get("/sorting-item-types", auth, checkPermission("tiktokSortingAnalytics", "view"), async (req, res) => {
+router.get("/sorting-item-types", auth, checkPermission("tiktokSortingAnalytics", "view"), freshSummary, async (req, res) => {
   const range = parseDateRange(req.query);
   if (!range) return res.status(400).json({ error: "Invalid date range" });
   const { clause: showClause, extra: showExtra } = sortingShowFilter(req.query.showId);
   const replacements = { from: range.from, to: range.to, ...showExtra };
 
   try {
-    const rows = await sequelize.query(`
+    // c = lines and units per shipment and category. Each item line used to be one row joined to
+    // every scan-timing row of its shipment; c.lineCount weights each row the same way, so the
+    // counts and averages below equal the old per-line COUNT/SUM/AVG.
+    const rows = await reportsDb.query(`
       SELECT
-        COALESCE(tsi.itemCategory, 'others') AS itemCategory,
-        COUNT(DISTINCT CONCAT(tsi.tiktokShowId, '-', tsi.importId, '-', tsi.shipmentId)) AS shipmentCount,
-        COUNT(*) AS lineCount,
-        COALESCE(SUM(tsi.expectedQty), 0) AS totalUnits,
-        AVG(st.avgSecondsBetweenScans) AS avgScanGapSeconds,
-        AVG(st.handlingMinutes) AS avgHandlingMinutes
-      FROM ${TABLES.shipmentItems} tsi
+        c.itemCategory AS itemCategory,
+        COUNT(DISTINCT CONCAT(c.tiktokShowId, '-', c.importId, '-', c.shipmentId)) AS shipmentCount,
+        SUM(c.lineCount) AS lineCount,
+        COALESCE(SUM(c.totalUnits), 0) AS totalUnits,
+        SUM(st.avgSecondsBetweenScans * c.lineCount)
+          / SUM(CASE WHEN st.avgSecondsBetweenScans IS NOT NULL THEN c.lineCount END) AS avgScanGapSeconds,
+        SUM(st.handlingMinutes * c.lineCount)
+          / SUM(CASE WHEN st.handlingMinutes IS NOT NULL THEN c.lineCount END) AS avgHandlingMinutes
+      FROM ${SUMMARY.categories} c
       JOIN ${SORTING_SHIPMENT_SUBQUERY} ss
-        ON ss.tiktokShowId = tsi.tiktokShowId
-        AND ss.importId = tsi.importId
-        AND ss.shipmentId = tsi.shipmentId
+        ON ss.tiktokShowId = c.tiktokShowId
+        AND ss.importId = c.importId
+        AND ss.shipmentId = c.shipmentId
       LEFT JOIN ${SORTING_SCAN_TIMING_CLEAN} st
-        ON st.tiktokShowId = tsi.tiktokShowId
-        AND st.importId = tsi.importId
-        AND st.shipmentId = tsi.shipmentId
+        ON st.tiktokShowId = c.tiktokShowId
+        AND st.importId = c.importId
+        AND st.shipmentId = c.shipmentId
       WHERE ss.closedAt IS NOT NULL
         AND ss.closedAt >= :from AND ss.closedAt < :to
         ${showClause}
-      GROUP BY COALESCE(tsi.itemCategory, 'others')
+      GROUP BY c.itemCategory
       ORDER BY totalUnits DESC
-    `, { replacements, type: sequelize.QueryTypes.SELECT });
+    `, { replacements, type: reportsDb.QueryTypes.SELECT });
 
     return res.json(rows.map(r => ({
       itemCategory: r.itemCategory,
@@ -2005,14 +1860,14 @@ router.get("/sorting-item-types", auth, checkPermission("tiktokSortingAnalytics"
 });
 
 // GET /tiktok/analytics/sorting-heatmap
-router.get("/sorting-heatmap", auth, checkPermission("tiktokSortingAnalytics", "view"), async (req, res) => {
+router.get("/sorting-heatmap", auth, checkPermission("tiktokSortingAnalytics", "view"), freshSummary, async (req, res) => {
   const range = parseDateRange(req.query);
   if (!range) return res.status(400).json({ error: "Invalid date range" });
   const { clause: showClause, extra: showExtra } = sortingShowFilter(req.query.showId);
   const replacements = { from: range.from, to: range.to, ...showExtra };
 
   try {
-    const rows = await sequelize.query(`
+    const rows = await reportsDb.query(`
       SELECT
         WEEKDAY(ss.closedAt) AS dayIndex,
         HOUR(ss.closedAt)    AS hourOfDay,
@@ -2024,7 +1879,7 @@ router.get("/sorting-heatmap", auth, checkPermission("tiktokSortingAnalytics", "
         ${showClause}
       GROUP BY WEEKDAY(ss.closedAt), HOUR(ss.closedAt)
       ORDER BY dayIndex ASC, hourOfDay ASC
-    `, { replacements, type: sequelize.QueryTypes.SELECT });
+    `, { replacements, type: reportsDb.QueryTypes.SELECT });
 
     return res.json(rows.map(r => ({
       dayIndex: Number(r.dayIndex),
@@ -2039,7 +1894,7 @@ router.get("/sorting-heatmap", auth, checkPermission("tiktokSortingAnalytics", "
 });
 
 // GET /tiktok/analytics/sorting-shipments
-router.get("/sorting-shipments", auth, checkPermission("tiktokSortingAnalytics", "view"), async (req, res) => {
+router.get("/sorting-shipments", auth, checkPermission("tiktokSortingAnalytics", "view"), freshSummary, async (req, res) => {
   const range = parseDateRange(req.query);
   if (!range) return res.status(400).json({ error: "Invalid date range" });
   const limit = Math.min(Number(req.query.limit || 500), 1000);
@@ -2048,7 +1903,7 @@ router.get("/sorting-shipments", auth, checkPermission("tiktokSortingAnalytics",
   const replacements = { from: range.from, to: range.to, limit, sorterId, ...showExtra };
 
   try {
-    const rows = await sequelize.query(`
+    const rows = await reportsDb.query(`
       SELECT
         ss.tiktokShowId AS showId,
         ss.importId,
@@ -2077,7 +1932,7 @@ router.get("/sorting-shipments", auth, checkPermission("tiktokSortingAnalytics",
         ${showClause}
       ORDER BY ss.closedAt DESC
       LIMIT :limit
-    `, { replacements, type: sequelize.QueryTypes.SELECT });
+    `, { replacements, type: reportsDb.QueryTypes.SELECT });
 
     return res.json(rows.map(r => ({
       showId: Number(r.showId || 0),
@@ -2103,14 +1958,14 @@ router.get("/sorting-shipments", auth, checkPermission("tiktokSortingAnalytics",
 
 // GET /tiktok/analytics/sorting-pace
 // Avg shipments closed per hour per show (for the Overview pace chart)
-router.get("/sorting-pace", auth, checkPermission("tiktokSortingAnalytics", "view"), async (req, res) => {
+router.get("/sorting-pace", auth, checkPermission("tiktokSortingAnalytics", "view"), freshSummary, async (req, res) => {
   const range = parseDateRange(req.query);
   if (!range) return res.status(400).json({ error: "Invalid date range" });
   const { clause: showClause, extra: showExtra } = sortingShowFilter(req.query.showId);
   const replacements = { from: range.from, to: range.to, ...showExtra };
 
   try {
-    const rows = await sequelize.query(`
+    const rows = await reportsDb.query(`
       SELECT
         hourly.tiktokShowId AS showId,
         ts.name AS showName,
@@ -2131,10 +1986,10 @@ router.get("/sorting-pace", auth, checkPermission("tiktokSortingAnalytics", "vie
       JOIN ${TABLES.shows} ts ON ts.id = hourly.tiktokShowId
       GROUP BY hourly.tiktokShowId, ts.name
       ORDER BY hourly.tiktokShowId ASC
-    `, { replacements, type: sequelize.QueryTypes.SELECT });
+    `, { replacements, type: reportsDb.QueryTypes.SELECT });
 
     // Also fetch avg scan gap per show in same range
-    const scanGapRows = await sequelize.query(`
+    const scanGapRows = await reportsDb.query(`
       SELECT
         st.tiktokShowId,
         AVG(st.avgSecondsBetweenScans) AS avgScanGapSeconds
@@ -2147,7 +2002,7 @@ router.get("/sorting-pace", auth, checkPermission("tiktokSortingAnalytics", "vie
         AND ss.closedAt >= :from AND ss.closedAt < :to
         ${showClause}
       GROUP BY st.tiktokShowId
-    `, { replacements, type: sequelize.QueryTypes.SELECT });
+    `, { replacements, type: reportsDb.QueryTypes.SELECT });
 
     const gapByShow = Object.fromEntries(scanGapRows.map(r => [Number(r.tiktokShowId), r.avgScanGapSeconds != null ? Math.round(Number(r.avgScanGapSeconds) * 10) / 10 : null]));
 
@@ -2167,14 +2022,14 @@ router.get("/sorting-pace", auth, checkPermission("tiktokSortingAnalytics", "vie
 
 // GET /tiktok/analytics/sorting-by-size
 // Avg handling time grouped by number of line items in shipment
-router.get("/sorting-by-size", auth, checkPermission("tiktokSortingAnalytics", "view"), async (req, res) => {
+router.get("/sorting-by-size", auth, checkPermission("tiktokSortingAnalytics", "view"), freshSummary, async (req, res) => {
   const range = parseDateRange(req.query);
   if (!range) return res.status(400).json({ error: "Invalid date range" });
   const { clause: showClause, extra: showExtra } = sortingShowFilter(req.query.showId);
   const replacements = { from: range.from, to: range.to, ...showExtra };
 
   try {
-    const rows = await sequelize.query(`
+    const rows = await reportsDb.query(`
       SELECT
         ss.lineCount,
         COUNT(*)                              AS shipmentCount,
@@ -2193,7 +2048,7 @@ router.get("/sorting-by-size", auth, checkPermission("tiktokSortingAnalytics", "
         ${showClause}
       GROUP BY ss.lineCount
       ORDER BY ss.lineCount ASC
-    `, { replacements, type: sequelize.QueryTypes.SELECT });
+    `, { replacements, type: reportsDb.QueryTypes.SELECT });
 
     return res.json(rows.map(r => ({
       lineCount: Number(r.lineCount),
@@ -2276,14 +2131,14 @@ function computeShowDuration(sortedCloseTs) {
 }
 
 // GET /tiktok/analytics/sorting-throughput
-router.get("/sorting-throughput", auth, checkPermission("tiktokSortingAnalytics", "view"), async (req, res) => {
+router.get("/sorting-throughput", auth, checkPermission("tiktokSortingAnalytics", "view"), freshSummary, async (req, res) => {
   const range = parseDateRange(req.query);
   if (!range) return res.status(400).json({ error: "Invalid date range" });
   const showIdFilter = req.query.showId ? Number(req.query.showId) : null;
 
   try {
     // 1. Pull all shipments in range with their close time, sorter, and handling time
-    const shipmentRows = await sequelize.query(`
+    const shipmentRows = await reportsDb.query(`
       SELECT
         ss.tiktokShowId,
         ss.importId,
@@ -2305,11 +2160,11 @@ router.get("/sorting-throughput", auth, checkPermission("tiktokSortingAnalytics"
         ${showIdFilter ? "AND ss.tiktokShowId = :showId" : ""}
     `, {
       replacements: { from: range.from, to: range.to, ...(showIdFilter ? { showId: showIdFilter } : {}) },
-      type: sequelize.QueryTypes.SELECT,
+      type: reportsDb.QueryTypes.SELECT,
     });
 
     // 2. Pull all scan timestamps for the same range (for show-level duration)
-    const scanRows = await sequelize.query(`
+    const scanRows = await reportsDb.query(`
       SELECT tss.tiktokShowId, tss.createdAt
       FROM ${TABLES.shipmentScans} tss
       WHERE tss.shipmentId IS NOT NULL AND tss.shipmentId <> ''
@@ -2318,7 +2173,7 @@ router.get("/sorting-throughput", auth, checkPermission("tiktokSortingAnalytics"
       ORDER BY tss.tiktokShowId, tss.createdAt ASC
     `, {
       replacements: { from: range.from, to: range.to, ...(showIdFilter ? { showId: showIdFilter } : {}) },
-      type: sequelize.QueryTypes.SELECT,
+      type: reportsDb.QueryTypes.SELECT,
     });
 
     // ── Orders / hour per sorter ──────────────────────────────────────────────
