@@ -12,19 +12,7 @@ const customerServiceOverdueCron = require("./cron/customerServiceOverdue");
 const tiktokAnalyticsSummaryCron = require("./cron/tiktokAnalyticsSummary");
 const tiktokAnalyticsSummary = require("./Services/TikTokAnalyticsSummary");
 const { aggregateSalesSummary } = require("./cron/salesSummary");
-const lmSyncWorker = require("./Services/LmSyncWorker");
-const { refreshExpiringTokens } = require("./cron/lmTokenRefresh");
-const { runInventorySync } = require("./cron/lmInventorySync");
 const path = require("path");
-
-// Capture raw body for TikTok webhook signature verification BEFORE json parsing
-app.use('/listing-management/webhook', express.raw({ type: 'application/json', limit: '5mb' }), (req, res, next) => {
-  if (Buffer.isBuffer(req.body)) {
-    req.rawBody = req.body.toString('utf8');
-    try { req.body = JSON.parse(req.rawBody); } catch { req.body = {}; }
-  }
-  next();
-});
 
 app.use(express.json({ limit: '5mb' }));
 
@@ -176,15 +164,6 @@ app.use("/sku-merge", skuMergeRouter);
 const checklistRouter = require("./routes/Checklist");
 app.use("/api/checklist", checklistRouter);
 
-const listingManagementRouter = require("./routes/ListingManagement");
-app.use("/listing-management", listingManagementRouter);
-
-const listingManagementAuthRouter = require("./routes/ListingManagementAuth");
-app.use("/listing-management/auth", listingManagementAuthRouter);
-
-const listingManagementWebhookRouter = require("./routes/ListingManagementWebhook");
-app.use("/listing-management/webhook", listingManagementWebhookRouter);
-
 const lunchModeRouter = require("./routes/lunchMode");
 app.use("/lunch-mode", lunchModeRouter);
 
@@ -292,12 +271,6 @@ sequelize
 
     // Run sales summary aggregation once on startup, then nightly at 2AM
     aggregateSalesSummary();
-
-    // Listing Management: sync worker + token refresh + auto-sync
-    lmSyncWorker.start();
-    setInterval(refreshExpiringTokens, 60 * 60 * 1000); // every hour
-    refreshExpiringTokens(); // run once on startup
-    setInterval(runInventorySync, 5 * 60 * 1000); // every 5 minutes
 
     startServer();
   })
