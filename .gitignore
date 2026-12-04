@@ -23,6 +23,8 @@ Thumbs.db
 # Build outputs
 dist/
 build/
+# Purchasing release documents live in a folder named build; keep them in git.
+!docs/purchasing/build/
 out/
 .next/
 
