@@ -124,28 +124,89 @@ Why `SHOW_ROUTINE`:
 
 ### 5. Create the service in Easypanel
 
-1. In your project: **+ Service → App**. Name it `inventoz-db-backup`.
-2. **Source: GitHub**, this repository, the branch you deploy.
-3. **Build: Dockerfile**, build path `/ops/db-backup`.
-4. **Environment**: add the variables below.
-5. No domain and no port are needed. Click **Deploy**.
+Before you start, the backup code must be on GitHub: push the `purchasing/phase0` branch first. Until that branch is
+merged into `production`, the code exists only there. Creating this service does not touch the backend or the
+frontend. Easypanel's labels can differ slightly between versions.
 
-| Variable | Value |
+**5a. Create the service**
+
+1. Open Easypanel and click the **project where the Inventoz backend runs**. Using the same project and server
+   matters: RDS already lets this server connect.
+2. Click **+ Service** (top right) → **App**.
+3. Name: `inventoz-db-backup` → **Create**.
+
+**5b. Where the code is (Source)**
+
+1. In the new service, open **Source** and pick the **GitHub** tab. Don't use the tab called "Dockerfile": it is for
+   pasting a file by hand.
+2. Fill in:
+   - **Owner**: the same GitHub account as the backend.
+   - **Repository**: the Inventoz repository.
+   - **Branch**: `purchasing/phase0`. After the branch is merged, you can change this to `production`.
+   - **Build Path**: `/ops/db-backup`.
+3. Click **Save**.
+
+**5c. How to build it (Build)**
+
+1. On the same page, in the **Build** section, choose **Dockerfile**.
+2. **File**: `Dockerfile`. It is read from inside the build path, so this means `ops/db-backup/Dockerfile`.
+3. Click **Save**.
+
+**5d. Settings (Environment)**
+
+1. Open **Environment**.
+2. Paste this block into the box. Then type each value after its `=`:
+   - one setting per line;
+   - no quotes;
+   - no spaces around `=`.
+3. Click **Save**.
+
+```text
+BACKUP_DB_HOST=
+BACKUP_DB_PORT=3306
+BACKUP_DB_USER=inventoz_backup
+BACKUP_DB_PASSWORD=
+BACKUP_DATABASES=inventory,listing_mgmt
+BACKUP_PUBLIC_KEY_B64=
+BACKUP_KEY_FINGERPRINT=
+BACKUP_S3_BUCKET=
+BACKUP_S3_REGION=
+AWS_ACCESS_KEY_ID=
+AWS_SECRET_ACCESS_KEY=
+BACKUP_TIME=03:15
+BACKUP_TIMEZONE=America/New_York
+```
+
+| Setting | Where the value comes from |
 | --- | --- |
-| `BACKUP_DB_HOST` | the RDS endpoint (same as the backend's database host) |
-| `BACKUP_DB_PORT` | `3306` |
-| `BACKUP_DB_USER` | `inventoz_backup` |
-| `BACKUP_DB_PASSWORD` | the password from step 4 |
-| `BACKUP_DATABASES` | `inventory,listing_mgmt` |
-| `BACKUP_PUBLIC_KEY_B64` | the line copied in step 1.8 |
-| `BACKUP_KEY_FINGERPRINT` | the 40-character fingerprint from step 1.7 |
-| `BACKUP_S3_BUCKET` | the bucket name |
-| `BACKUP_S3_REGION` | e.g. `us-east-1` |
-| `AWS_ACCESS_KEY_ID` | from step 3 |
-| `AWS_SECRET_ACCESS_KEY` | from step 3 |
-| `BACKUP_TIME` | `03:15` (optional; 24-hour) |
-| `BACKUP_TIMEZONE` | `America/New_York` (optional) |
-| `BACKUP_DB_SSL_MODE` | leave unset (encrypted connection required) |
+| `BACKUP_DB_HOST` | The RDS endpoint. Copy it from the backend service's Environment (its database host setting). |
+| `BACKUP_DB_PASSWORD` | The password you generated in step 4 for `inventoz_backup`. |
+| `BACKUP_DATABASES` | Leave as is, unless LM's `LM_DB_SCHEMA` (LM api → Environment) says something other than `listing_mgmt`; then use that name. |
+| `BACKUP_PUBLIC_KEY_B64` | The long single line copied to the clipboard in step 1.8. Paste it as one line. |
+| `BACKUP_KEY_FINGERPRINT` | The fingerprint from step 1.7. Spaces are fine. |
+| `BACKUP_S3_BUCKET` | The bucket name from step 2. |
+| `BACKUP_S3_REGION` | The bucket's region, for example `us-east-1`. |
+| `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY` | The access key from step 3. |
+| `BACKUP_TIME`, `BACKUP_TIMEZONE` | When it runs each night (24-hour clock). Leave as is unless you want another time. |
+
+Don't add `BACKUP_DB_SSL_MODE`. Without it, the connection to the database is always encrypted.
+
+**5e. No web address (Domains)**
+
+Open **Domains**. If Easypanel added a default address, delete it: this service has no web page. Leaving it does no
+harm; it would only show an error page.
+
+**5f. Deploy**
+
+1. Optional: under **Deployments**, turn **Auto Deploy** off, so the service only changes when you click Deploy.
+2. Under **Advanced**, keep **Replicas** at 1. Two copies would make two backups each night.
+3. Click **Deploy** (top right). The first build takes 2 to 5 minutes, because it downloads MySQL 8.4.8 and Node.
+4. Open **Logs**. Within a minute you should see two lines:
+   - `settings: {...}`: the host, user, databases and bucket. The password and keys are never printed.
+   - `waiting for 03:15 America/New_York (first run: today)`, or `tomorrow` if it is already past 03:15.
+5. If the log lists a setting instead (for example `BACKUP_S3_BUCKET is not set`), fix it in **Environment**, click
+   **Save**, then **Deploy** again. Until the settings are complete, the service keeps restarting and shows the
+   same list.
 
 ### 6. First run
 
@@ -153,6 +214,22 @@ Why `SHOW_ROUTINE`:
    The check dumps nothing; it writes `inventoz-db/status/check.json`.
 2. Then run `node /app/backup.js --once`. It prints one `saved …` line per database.
 3. In S3, open `inventoz-db/` and confirm today's files are there, plus `status/latest.json` with `"ok": true`.
+
+A good `--check` prints `public key ok`, `tools`, `database ok`, `privileges ok` and `S3 ok`. If it prints
+`FAILED: …` instead:
+
+| Message contains | What to fix |
+| --- | --- |
+| `database login failed: … Can't connect` | RDS isn't letting this server in. Check the RDS security group allows the Easypanel server on port 3306, the same rule the backend uses. |
+| `database login failed: … Access denied` | Wrong `BACKUP_DB_USER` or `BACKUP_DB_PASSWORD`, or step 4 wasn't run. |
+| `cannot see: listing_mgmt` | The grant for `listing_mgmt` in step 4 is missing, or LM's database has another name (`LM_DB_SCHEMA`). |
+| `can't read stored procedures` | Run the `GRANT SHOW_ROUTINE` line from step 4. |
+| `fingerprint is …, not the expected …` | A different key was exported, or the fingerprint has a typo. Redo steps 1.5 to 1.8. |
+| `holds a private key` | The secret key file was pasted. Use `inventoz-backups-public.asc` (step 1.5). |
+| `S3 refused the upload: AccessDenied` | The IAM policy's bucket name doesn't match `BACKUP_S3_BUCKET`, or the policy isn't attached to the user. |
+| `InvalidAccessKeyId` or `SignatureDoesNotMatch` | `AWS_ACCESS_KEY_ID` or `AWS_SECRET_ACCESS_KEY` was mistyped. |
+| `AuthorizationHeaderMalformed` or `PermanentRedirect` | `BACKUP_S3_REGION` isn't the bucket's region. |
+| `NoSuchBucket` | `BACKUP_S3_BUCKET` is mistyped. |
 
 ## Every month: prove a backup restores (about 20 minutes)
 
