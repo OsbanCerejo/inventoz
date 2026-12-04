@@ -128,7 +128,7 @@ const runDaemon = async (config) => {
   ["SIGTERM", "SIGINT"].forEach((s) =>
     process.on(s, () => {
       stopping = true;
-      log(`${s}: stopping after the current step`);
+      log(`${s}: stopping now (a backup still running, if any, is not saved; the next one runs at the usual time)`);
       process.exit(0);
     })
   );

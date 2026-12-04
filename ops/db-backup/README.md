@@ -149,7 +149,9 @@ frontend. Easypanel's labels can differ slightly between versions.
 **5c. How to build it (Build)**
 
 1. On the same page, in the **Build** section, choose **Dockerfile**.
-2. **File**: `Dockerfile`. It is read from inside the build path, so this means `ops/db-backup/Dockerfile`.
+2. **File**: exactly `Dockerfile`, with a lowercase f. The server treats `DockerFile` as a different name, and the
+   build fails with `open DockerFile: no such file or directory`. The file is read from inside the build path, so
+   this means `ops/db-backup/Dockerfile`.
 3. Click **Save**.
 
 **5d. Settings (Environment)**
@@ -207,6 +209,14 @@ harm; it would only show an error page.
 5. If the log lists a setting instead (for example `BACKUP_S3_BUCKET is not set`), fix it in **Environment**, click
    **Save**, then **Deploy** again. Until the settings are complete, the service keeps restarting and shows the
    same list.
+6. If Logs only says `Waiting for service … to start`, the build failed. Open the newest entry under **Deployments**
+   to read why.
+
+> **Never share a failed build log in full.** When a build fails, Easypanel prints every Environment value in its last
+> line (`Command failed … --build-arg 'BACKUP_DB_PASSWORD=…' …`), including the password and the AWS secret key.
+> Share only the lines above `Command failed`. If a full log was shared, replace the database password (`ALTER USER`)
+> and the AWS access key (deactivate, delete, create a new one), then update Environment. The values are not stored
+> in the image: the Dockerfile declares no build arguments.
 
 ### 6. First run
 
