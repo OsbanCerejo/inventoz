@@ -1,5 +1,5 @@
 import { BrowserRouter as Router, Route, Routes } from "react-router-dom";
-import { useEffect, useMemo, useRef, useState } from "react";
+import { Suspense, lazy, useEffect, useMemo, useRef, useState } from "react";
 import axios from "axios";
 import Home from "./pages/Home";
 import Products from "./pages/Products";
@@ -51,6 +51,14 @@ import RoleBasedHome from "./components/RoleBasedHome";
 import { useAuth } from "./context/AuthContext";
 import { CircularProgress, Box, Alert, Button, Collapse, Stack } from "@mui/material";
 import { getServerUrl, getApiUrl } from "./config/api";
+
+// Purchasing (separate from the Invoice Tracker; addendum §24). Loaded only when opened. Hidden from the menu
+// until its areas are enabled; the server enforces access on every request.
+const PurchasingSection = lazy(() => import("./purchasing/PurchasingSection"));
+// The UI kit gallery exists only on the development server (`vite`, mode "development"). Gated on the build
+// MODE, not DEV: DEV follows NODE_ENV, so a build run with an unexpected NODE_ENV would otherwise include it.
+const PurchasingUiKitPreview =
+  import.meta.env.MODE === "development" ? lazy(() => import("./purchasing/UiKitPreview")) : null;
 
 const FRONTEND_BUILD_ID = import.meta.env.VITE_APP_BUILD_ID || "development";
 const UPDATE_DISMISS_KEY = "dismissed_update_build_id";
@@ -493,6 +501,26 @@ function AppContent() {
                 </ProtectedRoute>
               }
             />
+            <Route
+              path="/purchasing/*"
+              element={
+                <ProtectedRoute>
+                  <Suspense fallback={<Box display="flex" justifyContent="center" py={8}><CircularProgress /></Box>}>
+                    <PurchasingSection />
+                  </Suspense>
+                </ProtectedRoute>
+              }
+            />
+            {PurchasingUiKitPreview && (
+              <Route
+                path="/purchasing-ui-kit"
+                element={
+                  <Suspense fallback={null}>
+                    <PurchasingUiKitPreview />
+                  </Suspense>
+                }
+              />
+            )}
             <Route
               path="/brands"
               element={

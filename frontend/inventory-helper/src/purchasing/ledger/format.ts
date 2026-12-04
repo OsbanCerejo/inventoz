@@ -1,0 +1,115 @@
+// Words and status chips for ledger values.
+import type { Status } from "../ui";
+import type { AgingKey, DueBucket, HoldReason, InvoiceStatus, TransactionStatus, TransactionType } from "./types";
+
+export const invoiceStatus: Record<InvoiceStatus, Status> = {
+  not_scheduled: { tone: "neutral", label: "No schedule yet" },
+  no_balance: { tone: "neutral", label: "Nothing owed" },
+  unpaid: { tone: "warn", label: "Unpaid" },
+  partially_paid: { tone: "info", label: "Partly paid" },
+  paid: { tone: "ok", label: "Paid" },
+};
+
+export const INVOICE_VIEWS: Array<{ value: string; label: string }> = [
+  { value: "", label: "All" },
+  { value: "unpaid", label: "Unpaid" },
+  { value: "partially_paid", label: "Partly paid" },
+  { value: "overdue", label: "Overdue" },
+  { value: "paid", label: "Paid" },
+  { value: "not_scheduled", label: "No schedule yet" },
+];
+
+export const BUCKET_LABELS: Record<DueBucket, string> = {
+  overdue: "Overdue",
+  today: "Due today",
+  d7: "Next 7 days",
+  d30: "8 to 30 days",
+  later: "Later",
+  nodate: "No due date yet",
+};
+export const BUCKETS: DueBucket[] = ["overdue", "today", "d7", "d30", "later", "nodate"];
+
+export const bucketStatus: Record<DueBucket, Status> = {
+  overdue: { tone: "bad", label: "Overdue" },
+  today: { tone: "warn", label: "Due today" },
+  d7: { tone: "warn", label: "Due this week" },
+  d30: { tone: "info", label: "Due this month" },
+  later: { tone: "neutral", label: "Due later" },
+  nodate: { tone: "neutral", label: "No due date" },
+};
+
+export const AGING_LABELS: Record<AgingKey, string> = {
+  current: "Current",
+  a30: "1–30 days",
+  a60: "31–60 days",
+  a90: "61–90 days",
+  a90p: "Over 90 days",
+  nodate: "No due date",
+};
+
+export const TYPE_LABELS: Record<TransactionType, string> = {
+  payment: "Payment",
+  credit_memo: "Credit",
+  refund: "Refund received",
+  legacy_settlement: "Earlier payment (Invoice Tracker)",
+};
+
+export const transactionStatus: Record<TransactionStatus, Status> = {
+  posted: { tone: "ok", label: "Posted" },
+  failed: { tone: "bad", label: "Failed" },
+  reversed: { tone: "neutral", label: "Reversed" },
+};
+
+export const METHODS: Array<{ value: string; label: string }> = [
+  { value: "ach", label: "ACH" },
+  { value: "wire", label: "Wire" },
+  { value: "check", label: "Check" },
+  { value: "card", label: "Card" },
+  { value: "zelle", label: "Zelle" },
+  { value: "cash", label: "Cash" },
+  { value: "other", label: "Other" },
+];
+export const methodLabel = (m: string | null): string => (m ? METHODS.find((x) => x.value === m)?.label ?? m : "—");
+
+export const HOLD_REASONS: Array<{ value: HoldReason; label: string }> = [
+  { value: "missing", label: "Goods missing" },
+  { value: "damaged", label: "Goods damaged" },
+  { value: "price", label: "Price difference" },
+  { value: "disputed_total", label: "Total disputed" },
+  { value: "pending_credit", label: "Waiting for a credit" },
+  { value: "pending_approval", label: "Waiting for approval" },
+  { value: "other", label: "Other" },
+];
+export const holdReasonLabel = (r: string): string => HOLD_REASONS.find((x) => x.value === r)?.label ?? r;
+
+/** Credit categories seeded by the ledger migration (creditCategories). */
+export const CREDIT_CATEGORIES: Array<{ value: string; label: string }> = [
+  { value: "rebate", label: "Rebate" },
+  { value: "allowance", label: "Allowance" },
+  { value: "damaged_goods", label: "Damaged goods" },
+  { value: "shortage", label: "Shortage" },
+  { value: "pricing_error", label: "Pricing error" },
+  { value: "freight", label: "Freight" },
+  { value: "returns", label: "Returns" },
+  { value: "goodwill", label: "Goodwill" },
+  { value: "other", label: "Other" },
+];
+export const categoryLabel = (c: string | null): string => (c ? CREDIT_CATEGORIES.find((x) => x.value === c)?.label ?? c : "—");
+
+export const TERMS_SOURCE: Record<string, string> = {
+  vendor_default: "the vendor's terms",
+  invoice_override: "terms set for this invoice",
+  legacy_due_date: "the Invoice Tracker due date",
+  none: "no terms on file",
+};
+
+export const STATEMENT_KINDS: Record<string, string> = {
+  invoice: "Invoice",
+  payment: "Payment",
+  payment_failed: "Payment failed",
+  payment_reversed: "Payment reversed",
+  credit: "Credit",
+  credit_reversed: "Credit reversed",
+  refund_received: "Refund received",
+  legacy_settlement: "Earlier payment",
+};

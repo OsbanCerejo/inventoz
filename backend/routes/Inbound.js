@@ -1,12 +1,11 @@
 const express = require("express");
 const router = express.Router();
-const { Inbound, Products, Logs, sequelize } = require("../models");
+const { Inbound, Products, Logs } = require("../models");
 const Sequelize = require("sequelize");
 const Op = Sequelize.Op;
 const StockUpdateService = require("../Services/StockUpdateService");
 const { auth } = require('../middleware/auth');
 const { checkPermission } = require('../middleware/permissions');
-const PricingService = require("../Services/PricingService");
 
 router.post("/", auth, checkPermission('inbound', 'create'), async (req, res) => {
   try {
@@ -34,112 +33,26 @@ router.post("/", auth, checkPermission('inbound', 'create'), async (req, res) =>
       ? (inboundItem.vendorName || inboundItem.vendor || null)
       : null;
 
-    const createResult = await sequelize.transaction(async (transaction) => {
-      const product = await Products.findOne({
-        where: { sku },
-        transaction,
-        lock: transaction.LOCK.UPDATE,
-      });
-
-      if (!product) {
-        const error = new Error("Product not found");
-        error.statusCode = 404;
-        throw error;
-      }
-
-      const inboundDefaults = {
-        sku,
-        quantity: String(parsedQuantity),
-        date: parsedDate,
-        batch: inboundItem.batch,
-        compositeSku,
-        vendorInvoiceNumber,
-        vendorName,
-      };
-
-      const [found, created] = await Inbound.findOrCreate({
-        where: { compositeSku },
-        defaults: inboundDefaults,
-        transaction,
-      });
-
-      if (!created) {
-        return { created: false, found };
-      }
-
-      const currentProductQuantity = Number.parseInt(product.quantity, 10) || 0;
-      const newQuantity = currentProductQuantity + parsedQuantity;
-      await product.update({ quantity: newQuantity }, { transaction });
-
-      return { created: true, found, newQuantity };
+    // R1.2 (addendum §15): stock, the Inbound record, the vendor price and average, and the log are one
+    // transaction in the Purchasing receiving service. Before, the price, average and log were written
+    // after the commit and a failure there was swallowed. Responses are unchanged. A price only an admin
+    // can send, and one the old code refused (no invoice number or vendor, not a number), is still skipped
+    // while the inbound goes ahead, as before. A duplicate compositeSku changes nothing and is logged.
+    // eslint-disable-next-line global-require
+    const { receiving } = require("../modules/purchasing");
+    const createResult = await receiving.receiveManualInbound({
+      item: inboundItem,
+      sku,
+      compositeSku,
+      quantity: parsedQuantity,
+      date: parsedDate,
+      batch: inboundItem.batch,
+      vendorInvoiceNumber,
+      vendorName,
+      price: isAdmin ? inboundItem.price : null,
+      priceNotes: inboundItem.priceNotes,
+      actor: req.user,
     });
-
-    // Only create a vendor price entry when a brand-new inbound record was created.
-    // If the record already existed (duplicate compositeSku), skip pricing to avoid
-    // double-counting entries in the weighted average calculation.
-    if (createResult.created) {
-      try {
-        await PricingService.createPriceFromInbound(
-          {
-            sku,
-            vendorInvoiceNumber,
-            vendorName,
-            price: isAdmin ? inboundItem.price : null,
-            quantity: parsedQuantity,
-            inboundCompositeSku: compositeSku,
-            notes: inboundItem.priceNotes,
-          },
-          req.user
-        );
-      } catch (pricingError) {
-        console.error("Error creating vendor price from inbound:", pricingError);
-        // Do not fail the inbound operation if pricing fails
-      }
-
-      try {
-        await Logs.create({
-          type: "inbound",
-          action: "create",
-          entityType: "inbound",
-          entityId: compositeSku,
-          changes: null,
-          previousState: null,
-          newState: {
-            ...inboundItem,
-            quantity: parsedQuantity,
-            vendorInvoiceNumber,
-            vendorName,
-          },
-          userId: req.user ? String(req.user.id) : null,
-          metaData: {
-            source: "inbound_post",
-            createdWithPricing: true,
-            stockUpdated: true,
-          },
-        });
-      } catch (logError) {
-        console.error("Failed to create inbound log:", logError);
-      }
-    } else {
-      try {
-        await Logs.create({
-          type: "inbound",
-          action: "create",
-          entityType: "inbound",
-          entityId: compositeSku,
-          changes: null,
-          previousState: createResult.found,
-          newState: inboundItem,
-          userId: req.user ? String(req.user.id) : null,
-          metaData: {
-            source: "inbound_post",
-            note: "Duplicate compositeSku, inbound record already existed",
-          },
-        });
-      } catch (logError) {
-        console.error("Failed to create inbound duplicate log:", logError);
-      }
-    }
 
     res.json(createResult.created ? "Created New" : "Already Exists");
   } catch (error) {

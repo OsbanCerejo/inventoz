@@ -266,6 +266,19 @@ const emptyForm = {
   items: [] as InvoiceItem[],
 };
 
+// Inbound submit idempotency keys (used by inboundSelectedRows): invoice id + selected row ids → the key of
+// the attempt whose outcome is still unknown. Module level, so it survives the dialog closing and reopening.
+const pendingInboundSubmitKeys = new Map<string, string>();
+const newInboundSubmitKey = () => {
+  const bytes = new Uint8Array(16);
+  if (typeof crypto !== "undefined" && typeof crypto.getRandomValues === "function") {
+    crypto.getRandomValues(bytes);
+  } else {
+    for (let i = 0; i < bytes.length; i += 1) bytes[i] = Math.floor(Math.random() * 256);
+  }
+  return `inbound-${Array.from(bytes, (b) => b.toString(16).padStart(2, "0")).join("")}`;
+};
+
 function InvoiceTracker() {
   const { token, hasPermission } = useAuth();
   const [loading, setLoading] = useState(true);
@@ -1461,17 +1474,28 @@ function InvoiceTracker() {
 
   const inboundSelectedRows = async (rowIds: number[]) => {
     if (!token || !form.id || rowIds.length === 0) return;
+    // Idempotency key (R1.2): one per submit of these rows, reused when the employee retries after an
+    // unknown outcome (no answer or a server error), so a receipt that did commit is replayed, not repeated.
+    // Sent as body.requestId, which the server treats like an Idempotency-Key header; the header itself
+    // would need the API's CORS allowedHeaders to list it.
+    const submitSignature = `${form.id}:${[...rowIds].sort((a, b) => a - b).join(",")}`;
+    const requestId = pendingInboundSubmitKeys.get(submitSignature) || newInboundSubmitKey();
+    pendingInboundSubmitKeys.set(submitSignature, requestId);
     try {
       setInboundSubmitting(true);
       const response = await axios.post<InboundReviewResponse>(
         getApiUrl(`invoice-tracker/${form.id}/inbound-submit`),
-        { rowIds },
+        { rowIds, requestId },
         { headers: { Authorization: `Bearer ${token}` } }
       );
+      pendingInboundSubmitKeys.delete(submitSignature);
       applyInboundReviewPayload(response.data);
       toast.success(response.data.message || "Inbound completed");
       await loadInvoices();
     } catch (error: any) {
+      // A 4xx is a definite answer and nothing was received: the next attempt gets a new key.
+      const status = error?.response?.status;
+      if (status && status < 500) pendingInboundSubmitKeys.delete(submitSignature);
       console.error("Failed to inbound selected rows:", error);
       toast.error(error?.response?.data?.error || "Failed to inbound selected rows");
     } finally {

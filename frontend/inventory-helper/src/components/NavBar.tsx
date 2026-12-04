@@ -1,14 +1,18 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState, type CSSProperties } from "react";
 import { useNavigate, Link, useLocation } from "react-router-dom";
 import { useAuth } from "../context/AuthContext";
 import { People as PeopleIcon } from '@mui/icons-material';
+import { usePurchasingMenu } from "../purchasing/menu";
 
 function NavBar() {
   const [isOpen, setIsOpen] = useState(false);
   const [activeDropdown, setActiveDropdown] = useState<"analytics" | "tools" | "user" | null>(null);
   const navigate = useNavigate();
   const location = useLocation();
-  const { user, logout, hasMenuAccess, isLoading, isAuthenticated } = useAuth();
+  const { user, logout, hasMenuAccess, isLoading, isAuthenticated, permissions } = useAuth();
+  // Purchasing and Vendors show only when the server says an area is open for this user (checked after sign-in
+  // and when the window regains focus; any failure hides them).
+  const purchasingMenu = usePurchasingMenu(isAuthenticated, permissions);
   const analyticsRef = useRef<HTMLLIElement | null>(null);
   const toolsRef = useRef<HTMLLIElement | null>(null);
   const userRef = useRef<HTMLDivElement | null>(null);
@@ -129,7 +133,7 @@ function NavBar() {
     textDecoration: "none",
     transition: "color 0.15s ease, border-color 0.15s ease",
   };
-  const dropdownCardStyle = {
+  const dropdownCardStyle: CSSProperties = {
     position: "absolute",
     top: "100%",
     zIndex: 1300,
@@ -252,6 +256,36 @@ function NavBar() {
                 </li>
               );
             })}
+            {purchasingMenu.purchasing && (
+              <li className="nav-item">
+                <Link
+                  className="nav-link"
+                  to="/purchasing"
+                  style={{
+                    ...navLinkBase,
+                    color: isPathActive("/purchasing") && !isPathActive("/purchasing/vendors") ? "#0f172a" : "#334155",
+                    borderBottomColor: isPathActive("/purchasing") && !isPathActive("/purchasing/vendors") ? "#0f172a" : "transparent",
+                  }}
+                >
+                  Purchasing
+                </Link>
+              </li>
+            )}
+            {purchasingMenu.vendors && (
+              <li className="nav-item">
+                <Link
+                  className="nav-link"
+                  to="/purchasing/vendors"
+                  style={{
+                    ...navLinkBase,
+                    color: isPathActive("/purchasing/vendors") ? "#0f172a" : "#334155",
+                    borderBottomColor: isPathActive("/purchasing/vendors") ? "#0f172a" : "transparent",
+                  }}
+                >
+                  Vendors
+                </Link>
+              </li>
+            )}
             {visibleAnalyticsItems.length > 0 && (
               <li className="nav-item dropdown" style={{ position: "relative" }} ref={analyticsRef}>
                 <button

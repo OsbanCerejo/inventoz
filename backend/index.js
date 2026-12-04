@@ -3,8 +3,12 @@ const app = express();
 app.set('trust proxy', true);
 const cors = require("cors");
 require("dotenv").config();
+// Must run before any cron file, mailer or marketplace client is loaded. Does nothing unless an
+// INVENTOZ_* switch is set (local development, tests, restore rehearsal). See core/runtime/sideEffectGuard.js.
+require("./core/runtime/sideEffectGuard").install();
 const { Sequelize } = require("sequelize");
 const db = require("./models");
+const schemaGuard = require("./core/schema/schemaGuard");
 const stockUpdateCron = require("./cron/stockUpdate");
 const orderProcessingCron = require("./cron/orderProcessing");
 const invoiceTrackerPaymentReminderCron = require("./cron/invoiceTrackerPaymentReminders");
@@ -59,7 +63,8 @@ const corsOptions = {
   },
   credentials: true,
   methods: ['GET', 'POST', 'PUT', 'DELETE', 'OPTIONS', 'PATCH'],
-  allowedHeaders: ['Content-Type', 'Authorization', 'X-Requested-With', 'Accept', 'Origin'],
+  // Idempotency-Key: Purchasing commands and receipts replay instead of running twice when retried.
+  allowedHeaders: ['Content-Type', 'Authorization', 'X-Requested-With', 'Accept', 'Origin', 'Idempotency-Key'],
   optionsSuccessStatus: 204,
 };
 
@@ -167,8 +172,23 @@ app.use("/api/checklist", checklistRouter);
 const lunchModeRouter = require("./routes/lunchMode");
 app.use("/lunch-mode", lunchModeRouter);
 
+// Purchasing (new section, separate from the Invoice Tracker). Every route checks the schema guard,
+// its feature flag and the user's permission on the server. All areas start off.
+const purchasing = require("./modules/purchasing");
+app.use("/api/purchasing", purchasing.router);
+
+// Count what fetches /uploads (folder, referring site, kind of client, status; no IPs or user ids) so the
+// owner can see 14 days of use before /uploads stops being public (R1.1). Never affects a request.
+// UPLOADS_ACCESS_COUNTS=off turns it off. Reading the counts: docs/purchasing/runbooks/uploads-access.md.
+if (process.env.UPLOADS_ACCESS_COUNTS !== 'off') {
+  const uploadsAccess = require("./core/uploadsAccess").createUploadsAccessCounter({ sequelize: db.sequelize }).start();
+  app.use('/uploads', uploadsAccess.middleware);
+}
+
 // Serve uploaded files
-app.use('/uploads', express.static(path.join(__dirname, 'uploads')));
+// dotfiles 'ignore' also hides dot-directories (Express's default checks only the last path segment), so
+// Purchasing's private documents under uploads/.purchasing-private are never public. R1.1 closes /uploads.
+app.use('/uploads', express.static(path.join(__dirname, 'uploads'), { dotfiles: 'ignore' }));
 app.use(express.static(path.join(__dirname, 'public', 'hba-site')));
 app.get('/', (req, res) => {
   res.sendFile(path.join(__dirname, 'public', 'hba-site', 'index.html'));
@@ -252,10 +272,13 @@ sequelize
   .authenticate()
   .then(() => {
     console.log("Connection to Database has been established successfully.");
-    return db.sequelize.sync();
+    // The schema guard replaces sequelize.sync(): it never creates or alters tables. Migrations are
+    // applied by the owner as an explicit step (docs/purchasing/runbooks/migrations.md). Legacy
+    // features run either way; Purchasing routes answer 503 while the schema is not current.
+    return schemaGuard.check(db.sequelize, { models: db });
   })
-  .then(() => {
-    console.log("Database synchronized successfully.");
+  .then((schemaReport) => {
+    console.log(`Schema guard: ${schemaGuard.describe(schemaReport)}`);
     // Initialize cron jobs
     console.log("Initializing cron jobs...");
     // stockUpdateCron;
@@ -263,6 +286,14 @@ sequelize
     // invoiceTrackerPaymentReminderCron;
     customerServiceOverdueCron;
     tiktokAnalyticsSummaryCron;
+
+    // Channel-independent notifications (core/notifications). Off unless explicitly switched on, and never
+    // in an environment where INVENTOZ_JOBS or INVENTOZ_SIDE_EFFECTS is off. Existing reminder emails are
+    // unaffected either way.
+    if (require("./core/runtime/sideEffectGuard").status().jobs && process.env.NOTIFICATIONS_WORKER === "on") {
+      require("./core/notifications").createNotificationService({ sequelize: db.sequelize }).startWorker();
+      console.log("Notifications worker started");
+    }
 
     // Bring the TikTok analytics summary tables up to date (builds them on the first start after
     // the migration). Waits 2 minutes so it does not overlap the startup sales summary; opening an

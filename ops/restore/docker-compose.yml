@@ -1,0 +1,101 @@
+# Inventoz restore rehearsal (R0.2). Local only. Run through restore.js, never by hand against production.
+#
+# Isolation:
+# - "isolated" is an internal Docker network: no route to the internet, to the host or to any other network.
+#   The database and the app live only there, so the restored app can't reach marketplaces, email, LM or AWS
+#   even if a setting pointed at them.
+# - No ports are published to the host. Everything is checked from the "tools" container on the same network.
+# - No production configuration is mounted: the app gets only the variables below, with generated secrets.
+# - The "deps" service is the only one with network access. It installs npm packages from the lockfile into
+#   a volume, before the restored data exists, and never runs alongside the app.
+
+name: inventoz-restore
+
+networks:
+  isolated:
+    internal: true
+  setup: {}
+
+volumes:
+  restore-db: {}
+  restore-node-modules: {}
+
+x-app-env: &app-env
+  NODE_ENV: production
+  DATABASE_URL: mysql://root:${RESTORE_DB_ROOT_PASSWORD:?run restore.js, which writes .env}@db:3306/inventory
+  DB_HOST: db
+  DB_NAME: inventory
+  DB_USERNAME: root
+  DB_PASSWORD: ${RESTORE_DB_ROOT_PASSWORD}
+  JWT_SECRET: ${RESTORE_JWT_SECRET:?run restore.js}
+  JWT_REFRESH_SECRET: ${RESTORE_JWT_REFRESH_SECRET:?run restore.js}
+  INVENTOZ_SIDE_EFFECTS: "off"
+  APP_BUILD_ID: restore-rehearsal
+  PORT: "3000"
+
+services:
+  db:
+    # Same version as production (the Nov 30 dump header: server version 8.4.8).
+    # lower_case_table_names=1 like production: every table in the production backup is lower case
+    # ("users", "invoicetrackerinvoiceitems") while the code says "Users", "invoiceTrackerInvoiceItems".
+    # Restored into a case-sensitive server (the Linux default, and a new RDS instance's default) the app
+    # can't find its tables (first rehearsal, Dec 4). MySQL 8 fixes this setting when the data directory is
+    # created; it can't be changed later, so a recovery target must be created with it.
+    image: mysql:8.4.8
+    networks: [isolated]
+    environment:
+      MYSQL_ROOT_PASSWORD: ${RESTORE_DB_ROOT_PASSWORD}
+      MYSQL_DATABASE: inventory
+    command:
+      - --lower-case-table-names=1
+      - --max-allowed-packet=256M
+      - --innodb-buffer-pool-size=2G
+      - --disable-log-bin
+    volumes:
+      - restore-db:/var/lib/mysql
+    healthcheck:
+      # Over TCP on purpose: during first-time setup the image runs a temporary server on the socket only,
+      # which would answer a socket ping before the real server accepts network connections.
+      test: ["CMD-SHELL", "mysqladmin ping --protocol=tcp -h127.0.0.1 -uroot -p\"$$MYSQL_ROOT_PASSWORD\" --silent"]
+      interval: 5s
+      timeout: 5s
+      retries: 60
+
+  deps:
+    image: node:24-bookworm-slim
+    profiles: [setup]
+    networks: [setup]
+    working_dir: /build
+    volumes:
+      - ../../backend/package.json:/build/package.json:ro
+      - ../../backend/package-lock.json:/build/package-lock.json:ro
+      - restore-node-modules:/build/node_modules
+    command: ["npm", "ci", "--omit=dev", "--no-audit", "--no-fund"]
+
+  app:
+    image: node:24-bookworm-slim
+    profiles: [app]
+    networks: [isolated]
+    depends_on:
+      db:
+        condition: service_healthy
+    working_dir: /app/backend
+    environment: *app-env
+    volumes:
+      - ../..:/app:ro
+      - restore-node-modules:/app/backend/node_modules
+    command: ["node", "/app/ops/restore/app-start.js"]
+
+  tools:
+    image: node:24-bookworm-slim
+    profiles: [tools]
+    networks: [isolated]
+    working_dir: /app/ops/restore
+    environment:
+      <<: *app-env
+      APP_URL: http://app:3000
+    volumes:
+      - ../..:/app:ro
+      - restore-node-modules:/app/backend/node_modules
+      - ./out:/out
+    entrypoint: ["node"]

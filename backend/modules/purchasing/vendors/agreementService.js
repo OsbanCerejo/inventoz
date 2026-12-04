@@ -1,0 +1,367 @@
+"use strict";
+
+// Effective-dated vendor agreements (terms, credit facilities, ...) and credit confirmations.
+//
+// Agreements are never edited in place. A new terms or credit agreement supersedes the newest one of the same
+// kind: that row gets effectiveTo = the day before the new effectiveFrom and status "superseded"; nothing else on
+// it changes. A superseded row still governs the dates up to its effectiveTo, so "effective on date D" is:
+//   status IN ('active','superseded') AND effectiveFrom <= D AND (effectiveTo IS NULL OR effectiveTo >= D)
+// (cancelled rows never count). A future-dated agreement can be cancelled; its predecessor is then restored.
+
+const { httpError, withTransaction, recordEvent } = require("../shared/db");
+const { toDecimal } = require("../shared/money");
+const v = require("./validate");
+const { validateTerms } = require("./terms");
+const { lockVendor, requireVendor, assertNotMerged, iso, parseJson } = require("./common");
+
+const KINDS = ["terms", "credit_facility", "rebate", "pricing", "other"];
+const SUPERSEDING_KINDS = new Set(["terms", "credit_facility"]);
+
+const conflict = (message, code, details) => Object.assign(httpError(409, message, code), { details });
+
+/** "YYYY-MM-DD" from a string or a Date (a Date is read as its UTC calendar day). */
+const dayOf = (value, field = "onDate") => {
+  if (value instanceof Date) {
+    if (Number.isNaN(value.getTime())) throw v.bad(field, `${field} is not a valid date.`, "invalid_date");
+    return value.toISOString().slice(0, 10);
+  }
+  return v.date(value, field, { required: true });
+};
+
+const createAgreementService = ({ sequelize }) => {
+  const q = (sql, replacements, transaction) => sequelize.query(sql, { replacements, transaction });
+
+  const serialize = (r) => ({
+    id: r.id,
+    vendorId: r.vendorId,
+    kind: r.kind,
+    effectiveFrom: r.effectiveFrom,
+    effectiveTo: r.effectiveTo,
+    terms: r.kind === "terms" ? parseJson(r.termsJson) : null,
+    creditLimitCents: v.centsFromDb(r.creditLimit),
+    exposureBasis: r.exposureBasis,
+    creditLimitAction: r.creditLimitAction,
+    reviewOn: r.reviewOn,
+    expiresOn: r.expiresOn,
+    conditions: r.conditions,
+    documentId: r.documentId,
+    supersedesId: r.supersedesId,
+    status: r.status,
+    createdBy: r.createdBy,
+    createdAt: iso(r.createdAt),
+    updatedAt: iso(r.updatedAt),
+  });
+
+  const today = async (transaction) => (await q("SELECT DATE_FORMAT(CURDATE(), '%Y-%m-%d') AS d", {}, transaction))[0][0].d;
+
+  const checkDocument = async (vendorId, documentId, transaction) => {
+    if (!documentId) return null;
+    const [rows] = await q(
+      "SELECT id FROM purchasingDocuments WHERE id = :documentId AND vendorId = :vendorId AND deletedAt IS NULL",
+      { documentId, vendorId },
+      transaction
+    );
+    if (!rows.length) throw v.bad("documentId", "documentId must be a document of this vendor.", "invalid_document");
+    return documentId;
+  };
+
+  const list = async (vendorId, { kind } = {}) => {
+    await requireVendor(sequelize, vendorId);
+    if (kind) v.oneOf(kind, "kind", KINDS);
+    const [rows] = await q(
+      `SELECT * FROM vendorAgreements WHERE vendorId = :vendorId ${kind ? "AND kind = :kind" : ""} ORDER BY kind, effectiveFrom DESC, id DESC`,
+      { vendorId, kind }
+    );
+    const d = await today();
+    return rows.map((r) => ({
+      ...serialize(r),
+      effectiveToday: r.status !== "cancelled" && r.effectiveFrom <= d && (!r.effectiveTo || r.effectiveTo >= d),
+    }));
+  };
+
+  const parseCreate = (body) => {
+    const allowed = new Set(["kind", "effectiveFrom", "termsJson", "creditLimitCents", "exposureBasis", "creditLimitAction", "reviewOn", "expiresOn", "conditions", "documentId", "requestId"]);
+    Object.keys(body || {}).forEach((k) => {
+      if (!allowed.has(k)) throw v.bad(k, k === "effectiveTo" ? "effectiveTo is set automatically when a newer agreement starts." : `Unknown field: ${k}.`, "unknown_field");
+    });
+    const kind = v.oneOf(body.kind, "kind", KINDS, { required: true });
+    const out = {
+      kind,
+      effectiveFrom: v.date(body.effectiveFrom, "effectiveFrom", { required: true }),
+      reviewOn: v.date(body.reviewOn, "reviewOn"),
+      expiresOn: v.date(body.expiresOn, "expiresOn"),
+      conditions: v.text(body.conditions, "conditions", { max: 10000 }),
+      documentId: body.documentId === null || body.documentId === undefined ? null : v.integer(body.documentId, "documentId", { min: 1 }),
+      termsJson: null,
+      creditLimit: null,
+      exposureBasis: null,
+      creditLimitAction: null,
+    };
+    if (out.expiresOn && out.expiresOn < out.effectiveFrom) throw v.bad("expiresOn", "expiresOn can't be before effectiveFrom.", "invalid_date");
+    const creditFields = ["creditLimitCents", "exposureBasis", "creditLimitAction"];
+    if (kind === "terms") {
+      if (body.termsJson === undefined || body.termsJson === null) throw v.bad("termsJson", "termsJson is required for a terms agreement.", "invalid_terms");
+      out.termsJson = validateTerms(body.termsJson);
+      creditFields.forEach((k) => {
+        if (body[k] !== undefined && body[k] !== null) throw v.bad(k, `${k} belongs on a credit_facility agreement.`);
+      });
+    } else if (kind === "credit_facility") {
+      if (body.termsJson !== undefined && body.termsJson !== null) throw v.bad("termsJson", "termsJson belongs on a terms agreement.");
+      out.creditLimitCents = v.cents(body.creditLimitCents, "creditLimitCents", { required: true });
+      out.creditLimit = toDecimal(out.creditLimitCents);
+      out.exposureBasis = v.oneOf(body.exposureBasis ?? "net", "exposureBasis", ["net", "gross"]);
+      out.creditLimitAction = v.oneOf(body.creditLimitAction ?? "warn", "creditLimitAction", ["warn", "require_reason"]);
+    } else {
+      if (body.termsJson !== undefined && body.termsJson !== null) throw v.bad("termsJson", "termsJson belongs on a terms agreement.");
+      creditFields.forEach((k) => {
+        if (body[k] !== undefined && body[k] !== null) throw v.bad(k, `${k} belongs on a credit_facility agreement.`);
+      });
+    }
+    return out;
+  };
+
+  /** Records a new agreement. Terms and credit agreements supersede the newest one of the same kind. */
+  const create = (vendorId, body = {}, actor) => {
+    const input = parseCreate(body);
+    return withTransaction(sequelize, async (transaction) => {
+      const vendor = await lockVendor(sequelize, vendorId, transaction);
+      assertNotMerged(vendor);
+      await checkDocument(vendor.id, input.documentId, transaction);
+      let previous = null;
+      if (SUPERSEDING_KINDS.has(input.kind)) {
+        const [rows] = await q(
+          `SELECT * FROM vendorAgreements WHERE vendorId = :vendorId AND kind = :kind AND status IN ('active','superseded')
+            ORDER BY effectiveFrom DESC, id DESC LIMIT 1 FOR UPDATE`,
+          { vendorId: vendor.id, kind: input.kind },
+          transaction
+        );
+        previous = rows[0] || null;
+        if (previous && previous.effectiveFrom >= input.effectiveFrom) {
+          throw conflict(
+            `A ${input.kind.replace("_", " ")} agreement already starts on ${previous.effectiveFrom}. A new one must start later (cancel a future agreement first if it is wrong).`,
+            "agreement_date_conflict",
+            { latest: serialize(previous) }
+          );
+        }
+      }
+      const [agreementId] = await q(
+        `INSERT INTO vendorAgreements (vendorId, kind, effectiveFrom, termsJson, creditLimit, exposureBasis, creditLimitAction, reviewOn, expiresOn,
+                                       conditions, documentId, supersedesId, status, createdBy, createdAt, updatedAt)
+         VALUES (:vendorId, :kind, :effectiveFrom, :termsJson, :creditLimit, :exposureBasis, :creditLimitAction, :reviewOn, :expiresOn,
+                 :conditions, :documentId, :supersedesId, 'active', :userId, NOW(), NOW())`,
+        {
+          ...input,
+          termsJson: input.termsJson ? JSON.stringify(input.termsJson) : null,
+          vendorId: vendor.id,
+          supersedesId: previous ? previous.id : null,
+          userId: actor?.id || null,
+        },
+        transaction
+      );
+      if (previous) {
+        const effectiveTo = v.addDays(input.effectiveFrom, -1);
+        await q(
+          "UPDATE vendorAgreements SET effectiveTo = :effectiveTo, status = 'superseded', updatedAt = NOW() WHERE id = :id",
+          { effectiveTo, id: previous.id },
+          transaction
+        );
+        await recordEvent(sequelize, transaction, {
+          userId: actor?.id,
+          action: "vendor.agreement_superseded",
+          entityType: "vendor_agreement",
+          entityId: previous.id,
+          vendorId: vendor.id,
+          before: { status: previous.status, effectiveTo: previous.effectiveTo },
+          after: { status: "superseded", effectiveTo, supersededById: agreementId },
+        });
+      }
+      const [[row]] = await q("SELECT * FROM vendorAgreements WHERE id = :agreementId", { agreementId }, transaction);
+      const agreement = serialize(row);
+      await recordEvent(sequelize, transaction, {
+        userId: actor?.id,
+        action: "vendor.agreement_created",
+        entityType: "vendor_agreement",
+        entityId: agreementId,
+        vendorId: vendor.id,
+        after: agreement,
+      });
+      return { agreement };
+    });
+  };
+
+  /** Cancels an agreement that has not started yet; the agreement it superseded governs again. */
+  const cancel = (vendorId, agreementId, { reason: why } = {}, actor) => {
+    const reasonText = v.reason(why);
+    return withTransaction(sequelize, async (transaction) => {
+      const vendor = await lockVendor(sequelize, vendorId, transaction);
+      assertNotMerged(vendor);
+      const [rows] = await q("SELECT * FROM vendorAgreements WHERE id = :agreementId AND vendorId = :vendorId FOR UPDATE", { agreementId, vendorId: vendor.id }, transaction);
+      if (!rows.length) throw httpError(404, "Agreement not found.", "agreement_not_found");
+      const row = rows[0];
+      const d = await today(transaction);
+      if (row.status !== "active") throw conflict("Only an active agreement can be cancelled.", "agreement_not_active");
+      if (row.effectiveFrom <= d) {
+        throw conflict("This agreement has already started. Record a new agreement instead of cancelling it.", "agreement_started");
+      }
+      await q("UPDATE vendorAgreements SET status = 'cancelled', updatedAt = NOW() WHERE id = :id", { id: row.id }, transaction);
+      let restored = null;
+      if (row.supersedesId) {
+        const [prevRows] = await q("SELECT * FROM vendorAgreements WHERE id = :id FOR UPDATE", { id: row.supersedesId }, transaction);
+        const prev = prevRows[0];
+        if (prev && prev.status === "superseded" && prev.effectiveTo === v.addDays(row.effectiveFrom, -1)) {
+          await q("UPDATE vendorAgreements SET status = 'active', effectiveTo = NULL, updatedAt = NOW() WHERE id = :id", { id: prev.id }, transaction);
+          restored = prev.id;
+          await recordEvent(sequelize, transaction, {
+            userId: actor?.id,
+            action: "vendor.agreement_restored",
+            entityType: "vendor_agreement",
+            entityId: prev.id,
+            vendorId: vendor.id,
+            before: { status: prev.status, effectiveTo: prev.effectiveTo },
+            after: { status: "active", effectiveTo: null },
+            reason: reasonText,
+          });
+        }
+      }
+      await recordEvent(sequelize, transaction, {
+        userId: actor?.id,
+        action: "vendor.agreement_cancelled",
+        entityType: "vendor_agreement",
+        entityId: row.id,
+        vendorId: vendor.id,
+        before: { status: row.status },
+        after: { status: "cancelled", restoredAgreementId: restored },
+        reason: reasonText,
+      });
+      const [[fresh]] = await q("SELECT * FROM vendorAgreements WHERE id = :id", { id: row.id }, transaction);
+      return { agreement: serialize(fresh), restoredAgreementId: restored };
+    });
+  };
+
+  const effectiveRow = async (vendorId, kind, onDate, transaction) => {
+    const [rows] = await q(
+      `SELECT * FROM vendorAgreements
+        WHERE vendorId = :vendorId AND kind = :kind AND status IN ('active','superseded')
+          AND effectiveFrom <= :onDate AND (effectiveTo IS NULL OR effectiveTo >= :onDate)
+        ORDER BY effectiveFrom DESC, id DESC LIMIT 1`,
+      { vendorId, kind, onDate },
+      transaction
+    );
+    return rows[0] || null;
+  };
+
+  /**
+   * The vendor's payment terms in force on `onDate` ("YYYY-MM-DD"), or null when none.
+   * Returns { agreementId, vendorId, effectiveFrom, effectiveTo, status, terms }.
+   */
+  const getEffectiveTerms = async (vendorId, onDate, { transaction } = {}) => {
+    const row = await effectiveRow(Number(vendorId), "terms", dayOf(onDate), transaction);
+    if (!row) return null;
+    return {
+      agreementId: row.id,
+      vendorId: row.vendorId,
+      effectiveFrom: row.effectiveFrom,
+      effectiveTo: row.effectiveTo,
+      status: row.status,
+      terms: parseJson(row.termsJson),
+    };
+  };
+
+  /**
+   * The credit facility in force on `onDate`, or null (none, or expired: expiresOn before onDate).
+   * Returns { agreementId, vendorId, creditLimitCents, exposureBasis, creditLimitAction, effectiveFrom, effectiveTo, reviewOn, expiresOn, conditions }.
+   */
+  const getCreditFacility = async (vendorId, onDate, { transaction } = {}) => {
+    const day = dayOf(onDate);
+    const row = await effectiveRow(Number(vendorId), "credit_facility", day, transaction);
+    if (!row || (row.expiresOn && row.expiresOn < day)) return null;
+    return {
+      agreementId: row.id,
+      vendorId: row.vendorId,
+      creditLimitCents: v.centsFromDb(row.creditLimit),
+      exposureBasis: row.exposureBasis,
+      creditLimitAction: row.creditLimitAction,
+      effectiveFrom: row.effectiveFrom,
+      effectiveTo: row.effectiveTo,
+      reviewOn: row.reviewOn,
+      expiresOn: row.expiresOn,
+      conditions: row.conditions,
+      reviewDue: Boolean(row.reviewOn && row.reviewOn <= day),
+    };
+  };
+
+  // ---- credit confirmations: what the vendor last said is available ----
+  const serializeConfirmation = (r, asOf) => ({
+    id: r.id,
+    vendorId: r.vendorId,
+    availableCreditCents: v.centsFromDb(r.availableCredit),
+    confirmedOn: r.confirmedOn,
+    source: r.source,
+    notes: r.notes,
+    documentId: r.documentId,
+    createdBy: r.createdBy,
+    createdAt: iso(r.createdAt),
+    ageDays: asOf ? Math.round((Date.parse(`${asOf}T00:00:00Z`) - Date.parse(`${r.confirmedOn}T00:00:00Z`)) / 86400000) : null,
+  });
+
+  const addConfirmation = (vendorId, body = {}, actor) => {
+    const allowed = new Set(["availableCreditCents", "confirmedOn", "source", "notes", "documentId", "requestId"]);
+    Object.keys(body).forEach((k) => {
+      if (!allowed.has(k)) throw v.bad(k, `Unknown field: ${k}.`, "unknown_field");
+    });
+    const input = {
+      availableCreditCents: v.cents(body.availableCreditCents, "availableCreditCents", { required: true, allowNegative: true }),
+      confirmedOn: v.date(body.confirmedOn, "confirmedOn", { required: true }),
+      source: v.text(body.source, "source", { max: 160 }),
+      notes: v.text(body.notes, "notes", { max: 5000 }),
+      documentId: body.documentId === null || body.documentId === undefined ? null : v.integer(body.documentId, "documentId", { min: 1 }),
+    };
+    return withTransaction(sequelize, async (transaction) => {
+      const vendor = await lockVendor(sequelize, vendorId, transaction);
+      assertNotMerged(vendor);
+      const d = await today(transaction);
+      if (input.confirmedOn > d) throw v.bad("confirmedOn", "confirmedOn can't be in the future.", "invalid_date");
+      await checkDocument(vendor.id, input.documentId, transaction);
+      const [id] = await q(
+        `INSERT INTO vendorCreditConfirmations (vendorId, availableCredit, confirmedOn, source, notes, documentId, createdBy, createdAt)
+         VALUES (:vendorId, :availableCredit, :confirmedOn, :source, :notes, :documentId, :userId, NOW())`,
+        { ...input, availableCredit: toDecimal(input.availableCreditCents), vendorId: vendor.id, userId: actor?.id || null },
+        transaction
+      );
+      const [[row]] = await q("SELECT * FROM vendorCreditConfirmations WHERE id = :id", { id }, transaction);
+      const confirmation = serializeConfirmation(row, d);
+      await recordEvent(sequelize, transaction, {
+        userId: actor?.id,
+        action: "vendor.credit_confirmed",
+        entityType: "vendor_credit_confirmation",
+        entityId: id,
+        vendorId: vendor.id,
+        after: { availableCreditCents: confirmation.availableCreditCents, confirmedOn: confirmation.confirmedOn, source: confirmation.source },
+      });
+      return { confirmation };
+    });
+  };
+
+  /** The latest confirmation on or before `asOf` (default today), with its age in days, or null. */
+  const getLastCreditConfirmation = async (vendorId, { asOf, transaction } = {}) => {
+    const day = asOf ? dayOf(asOf, "asOf") : await today(transaction);
+    const [rows] = await q(
+      "SELECT * FROM vendorCreditConfirmations WHERE vendorId = :vendorId AND confirmedOn <= :day ORDER BY confirmedOn DESC, id DESC LIMIT 1",
+      { vendorId: Number(vendorId), day },
+      transaction
+    );
+    return rows[0] ? serializeConfirmation(rows[0], day) : null;
+  };
+
+  const listConfirmations = async (vendorId) => {
+    await requireVendor(sequelize, vendorId);
+    const d = await today();
+    const [rows] = await q("SELECT * FROM vendorCreditConfirmations WHERE vendorId = :vendorId ORDER BY confirmedOn DESC, id DESC", { vendorId });
+    const items = rows.map((r) => serializeConfirmation(r, d));
+    return { items, latest: items[0] || null };
+  };
+
+  return { list, create, cancel, getEffectiveTerms, getCreditFacility, addConfirmation, listConfirmations, getLastCreditConfirmation, KINDS };
+};
+
+module.exports = { createAgreementService, KINDS };

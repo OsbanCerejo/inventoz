@@ -11,13 +11,10 @@ const {
   InvoiceTrackerVendor,
   InvoiceTrackerInboundBatch,
   InvoiceTrackerInboundRow,
-  Inbound,
-  Logs,
   Products,
   User,
   sequelize,
 } = require("../models");
-const PricingService = require("../Services/PricingService");
 const {
   sendReminderForInvoice,
 } = require("../Services/InvoiceTrackerPaymentReminderService");
@@ -887,98 +884,6 @@ const buildInboundReviewResponse = async (invoiceId, transaction = null) => {
     invoice: serialized,
     rows: serialized.inboundRows,
     summary: serialized.inboundSummary,
-  };
-};
-
-const createInvoiceInboundRecord = async ({
-  invoice,
-  row,
-  actor,
-  transaction,
-}) => {
-  const actualQty = Number(row.actualQty || 0);
-  const compositeSku = `INVTRACK-${invoice.id}-${row.id}`;
-
-  if (actualQty <= 0) {
-    return {
-      compositeSku: null,
-      created: false,
-      inboundedQty: 0,
-    };
-  }
-
-  const product = await Products.findOne({
-    where: { sku: row.sku },
-    transaction,
-    lock: transaction.LOCK.UPDATE,
-  });
-  if (!product) {
-    const error = new Error(`Product not found for SKU ${row.sku}`);
-    error.status = 400;
-    throw error;
-  }
-
-  const [foundInbound, created] = await Inbound.findOrCreate({
-    where: { compositeSku },
-    defaults: {
-      sku: row.sku,
-      quantity: String(actualQty),
-      date: invoice.receivedDate,
-      batch: null,
-      vendorInvoiceNumber: invoice.invoiceNumber,
-      vendorName: invoice.vendorName,
-      compositeSku,
-    },
-    transaction,
-  });
-
-  if (!created) {
-    const error = new Error(`This invoice row was already inbounded (${row.sku})`);
-    error.status = 409;
-    throw error;
-  }
-
-  if (!invoice.skipQuantityOnInbound) {
-    const currentQuantity = Number(product.quantity || 0);
-    await product.update({ quantity: currentQuantity + actualQty }, { transaction });
-  }
-
-  return {
-    compositeSku,
-    created: true,
-    inboundRecord: foundInbound,
-    inboundedQty: actualQty,
-    pricingPayload: {
-      sku: row.sku,
-      vendorInvoiceNumber: invoice.invoiceNumber,
-      vendorName: invoice.vendorName,
-      price: row.unitPrice,
-      quantity: actualQty,
-      inboundCompositeSku: compositeSku,
-      notes: `Created from Invoice Tracker invoice ${invoice.invoiceNumber}`,
-    },
-    logPayload: {
-      timestamp: new Date(),
-      type: "invoice_tracker_inbound",
-      action: "create",
-      entityType: "inbound",
-      entityId: compositeSku,
-      changes: null,
-      previousState: null,
-      newState: {
-        sku: row.sku,
-        quantity: actualQty,
-        date: invoice.receivedDate,
-        vendorName: invoice.vendorName,
-        vendorInvoiceNumber: invoice.invoiceNumber,
-      },
-      userId: actor?.id ? String(actor.id) : null,
-      metaData: {
-        source: "invoice_tracker",
-        invoiceId: invoice.id,
-        invoiceInboundRowId: row.id,
-      },
-    },
   };
 };
 
@@ -2114,8 +2019,13 @@ router.post("/:id/inbound-rows/resolve-all", auth, checkPermission("invoiceTrack
   }
 });
 
+// R1.2 (addendum §15): the receipt is one transaction in the Purchasing receiving service: batch, Inbound
+// records, stock, row status, vendor price and average, activity log and inbound status commit together.
+// A failure anywhere rolls everything back and the employee gets an error; before R1.2 the price, average
+// and log were written after the commit and could be lost behind a success message (invoice 288).
+// Request, response and eligibility rules are unchanged. An Idempotency-Key header (or body.requestId)
+// makes a retried submit return the first result instead of running twice.
 router.post("/:id/inbound-submit", auth, checkPermission("invoiceTracker", "edit"), async (req, res) => {
-  const transaction = await sequelize.transaction();
   try {
     const id = Number(req.params.id);
     const rowIds = Array.isArray(req.body?.rowIds)
@@ -2123,118 +2033,23 @@ router.post("/:id/inbound-submit", auth, checkPermission("invoiceTracker", "edit
       : [];
 
     if (!Number.isInteger(id) || id <= 0) {
-      await transaction.rollback();
       return res.status(400).json({ error: "Invalid invoice id" });
     }
     if (!rowIds.length) {
-      await transaction.rollback();
       return res.status(400).json({ error: "Select at least one resolved row to inbound" });
     }
 
-    const invoice = await InvoiceTrackerInvoice.findOne({
-      where: { id, isArchived: false },
-      transaction,
-      lock: transaction.LOCK.UPDATE,
-    });
-    if (!invoice) {
-      await transaction.rollback();
-      return res.status(404).json({ error: "Invoice not found" });
-    }
+    // eslint-disable-next-line global-require
+    const { receiving } = require("../modules/purchasing");
+    const requestId = String(req.get("Idempotency-Key") || req.body?.requestId || "").trim() || undefined;
+    const result = await receiving.submitInboundRows({ invoiceId: id, rowIds, actor: req.user, requestId });
 
-    await ensureInboundEligibility(invoice, transaction);
-
-    const rows = await InvoiceTrackerInboundRow.findAll({
-      where: {
-        invoiceId: invoice.id,
-        id: { [Op.in]: rowIds },
-      },
-      transaction,
-      lock: transaction.LOCK.UPDATE,
-    });
-
-    if (rows.length !== rowIds.length) {
-      await transaction.rollback();
-      return res.status(404).json({ error: "One or more selected rows could not be found" });
-    }
-
-    for (const row of rows) {
-      if (row.resolutionStatus !== "resolved") {
-        await transaction.rollback();
-        return res.status(400).json({ error: `Row ${row.sku} must be resolved before inbounding` });
-      }
-    }
-
-    const batch = await InvoiceTrackerInboundBatch.create(
-      {
-        invoiceId: invoice.id,
-        rowCount: rows.length,
-        submittedBy: req.user?.id || null,
-        submittedAt: new Date(),
-      },
-      { transaction }
-    );
-
-    const postCommitPricingPayloads = [];
-    const postCommitLogPayloads = [];
-
-    for (const row of rows) {
-      // eslint-disable-next-line no-await-in-loop
-      const result = await createInvoiceInboundRecord({
-        invoice,
-        row,
-        actor: req.user,
-        transaction,
-      });
-
-      // eslint-disable-next-line no-await-in-loop
-      await row.update(
-        {
-          batchId: batch.id,
-          resolutionStatus: "inbounded",
-          inboundedQty: Number(row.actualQty || 0),
-          inboundCompositeSku: result.compositeSku,
-          inboundedBy: req.user?.id || null,
-          inboundedAt: new Date(),
-        },
-        { transaction }
-      );
-
-      if (result.pricingPayload) {
-        postCommitPricingPayloads.push(result.pricingPayload);
-      }
-      if (result.logPayload) {
-        postCommitLogPayloads.push(result.logPayload);
-      }
-    }
-
-    await recomputeInvoiceInboundStatus(invoice.id, transaction, req.user?.id || null);
-    const payload = await buildInboundReviewResponse(invoice.id, transaction);
-    await transaction.commit();
-
-    for (const pricingPayload of postCommitPricingPayloads) {
-      try {
-        // eslint-disable-next-line no-await-in-loop
-        await PricingService.createPriceFromInbound(pricingPayload, req.user);
-      } catch (pricingError) {
-        console.error("Invoice inbound pricing creation failed:", pricingError);
-      }
-    }
-
-    for (const logPayload of postCommitLogPayloads) {
-      try {
-        // eslint-disable-next-line no-await-in-loop
-        await Logs.create(logPayload);
-      } catch (logError) {
-        console.error("Invoice inbound log creation failed:", logError);
-      }
-    }
-
+    const payload = await buildInboundReviewResponse(id);
     return res.json({
       ...payload,
-      message: rows.length === 1 ? "Row inbounded successfully" : "Selected rows inbounded successfully",
+      message: result.rowCount === 1 ? "Row inbounded successfully" : "Selected rows inbounded successfully",
     });
   } catch (error) {
-    await transaction.rollback();
     console.error("Error inbounding invoice rows:", error);
     return res.status(error.status || 500).json({ error: error.message || "Failed to inbound selected rows" });
   }

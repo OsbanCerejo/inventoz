@@ -1,0 +1,949 @@
+"use strict";
+
+// Reads (BalanceService / PurchasingQuery): invoice summaries, vendor balances, the dashboard, aging, statements
+// and the control checks. Every money figure is a sum over obligation and application rows; nothing here
+// writes. The legacy status projection (addendum §24.5) is computed for display only and never written.
+
+const { toDecimal } = require("../shared/money");
+const { httpError } = require("../shared/db");
+const { todayNY, addDays, daysBetween, isDate } = require("./dates");
+const termsLib = require("./terms");
+const vendorTerms = require("./vendorTerms");
+const {
+  cents,
+  json,
+  sum,
+  select,
+  byDue,
+  holdAllocation,
+  bucketOf,
+  BUCKETS,
+  agingOf,
+  AGING,
+  emptyBuckets,
+  invoiceTotals,
+  OBLIGATION_COLUMNS,
+  shapeObligation,
+  HOLD_COLUMNS,
+  shapeHold,
+  TXN_COLUMNS,
+  txnColumns,
+  shapeTransaction,
+} = require("./core");
+
+const WARN_PERCENT = 80;
+const vendorCode = (v) => v.vendorCode || `V${String(v.id).padStart(5, "0")}`;
+const groupBy = (list, key) => {
+  const m = new Map();
+  list.forEach((x) => {
+    const k = x[key];
+    if (!m.has(k)) m.set(k, []);
+    m.get(k).push(x);
+  });
+  return m;
+};
+
+/** The Invoice Tracker's legacy payment fields as the ledger would project them (display only). */
+const projectLegacy = ({ obligationCents, appliedCents, openCents, earliestOpenDue, lastAppliedOn }) => {
+  if (openCents <= 0) {
+    return { paymentStatus: "paid", paymentDate: lastAppliedOn || null, paymentDueBy: null, partialPaymentAmountCents: null, noBalance: obligationCents === 0 };
+  }
+  if (appliedCents > 0) {
+    return { paymentStatus: "partial", paymentDate: null, paymentDueBy: earliestOpenDue || null, partialPaymentAmountCents: appliedCents };
+  }
+  if (earliestOpenDue) return { paymentStatus: "credit", paymentDate: null, paymentDueBy: earliestOpenDue, partialPaymentAmountCents: null };
+  return { paymentStatus: "unpaid", paymentDate: null, paymentDueBy: null, partialPaymentAmountCents: null };
+};
+
+const compareLegacy = (projection, inv) => {
+  const legacy = {
+    paymentStatus: inv.paymentStatus,
+    paymentDate: inv.paymentDate || null,
+    paymentDueBy: inv.paymentDueBy || null,
+    partialPaymentAmountCents: inv.partialPaymentAmount === null || inv.partialPaymentAmount === undefined ? null : cents(inv.partialPaymentAmount),
+  };
+  const differences = Object.keys(legacy).filter((k) => (projection[k] ?? null) !== (legacy[k] ?? null));
+  return { invoiceTracker: legacy, differences };
+};
+
+const createLedgerQueries = ({ sequelize, today = () => todayNY() }) => {
+  const q = (sql, replacements, transaction) => select(sequelize, sql, replacements, transaction);
+  const dateOr = (value, fallback, label) => {
+    if (value === undefined || value === null || value === "") return fallback;
+    if (!isDate(value)) throw httpError(400, `${label} must be a date like 2026-12-04.`, "bad_date");
+    return value;
+  };
+
+  // ---------- current state ----------
+
+  /**
+   * Scheduled invoices (those with captured terms), their active lines with open amounts from rows, active
+   * holds, applied amounts by transaction type and current Invoice Tracker totals.
+   */
+  const loadState = async ({ vendorId = null, invoiceIds = null, transaction = null } = {}) => {
+    if (invoiceIds && !invoiceIds.length) return { invoices: [], rows: [], holds: [], byType: new Map(), totals: new Map() };
+    const f = (alias) =>
+      [vendorId ? `${alias}.vendorId = :vendorId` : null, invoiceIds ? `${alias}.invoiceId IN (:invoiceIds)` : null].filter(Boolean);
+    const where = (parts) => (parts.length ? `AND ${parts.join(" AND ")}` : "");
+    const r = { vendorId, invoiceIds };
+    const invoices = await q(
+      `SELECT i.id, i.vendorId, i.vendorName, i.invoiceNumber, i.isArchived, i.paymentStatus, i.partialPaymentAmount,
+              i.isMigrated, i.balanceConfirmedAt IS NOT NULL AS balanceConfirmed,
+              DATE_FORMAT(i.orderDate, '%Y-%m-%d') AS orderDate, DATE_FORMAT(i.receivedDate, '%Y-%m-%d') AS receivedDate,
+              DATE_FORMAT(i.paymentDueBy, '%Y-%m-%d') AS paymentDueBy, DATE_FORMAT(i.paymentDate, '%Y-%m-%d') AS paymentDate,
+              it.termsJson, it.source AS termsSource, it.agreementId
+         FROM invoiceTrackerInvoices i JOIN invoiceTerms it ON it.invoiceId = i.id
+        WHERE 1 = 1 ${vendorId ? "AND i.vendorId = :vendorId" : ""} ${invoiceIds ? "AND i.id IN (:invoiceIds)" : ""}
+        ORDER BY i.id`,
+      r,
+      transaction
+    );
+    const obligations = await q(
+      `SELECT ${OBLIGATION_COLUMNS} FROM invoiceObligations o WHERE o.status = 'active' ${where(f("o"))} ORDER BY o.id`,
+      r,
+      transaction
+    );
+    const applied = await q(
+      `SELECT a.obligationId, SUM(a.amount) AS s FROM vendorApplications a WHERE a.status = 'active' ${where(f("a"))} GROUP BY a.obligationId`,
+      r,
+      transaction
+    );
+    const holds = await q(`SELECT ${HOLD_COLUMNS} FROM paymentHolds h WHERE h.status = 'active' ${where(f("h"))} ORDER BY h.id`, r, transaction);
+    const types = await q(
+      `SELECT a.invoiceId, t.type, SUM(a.amount) AS s, DATE_FORMAT(MAX(a.appliedOn), '%Y-%m-%d') AS lastOn
+         FROM vendorApplications a JOIN vendorTransactions t ON t.id = a.transactionId
+        WHERE a.status = 'active' ${where(f("a"))} GROUP BY a.invoiceId, t.type`,
+      r,
+      transaction
+    );
+    const appliedBy = new Map(applied.map((a) => [a.obligationId, cents(a.s)]));
+    const byType = new Map();
+    types.forEach((t) => {
+      if (!byType.has(t.invoiceId)) byType.set(t.invoiceId, { payment: 0, credit_memo: 0, legacy_settlement: 0, lastOn: null });
+      const e = byType.get(t.invoiceId);
+      e[t.type] = (e[t.type] || 0) + cents(t.s);
+      if (!e.lastOn || t.lastOn > e.lastOn) e.lastOn = t.lastOn;
+    });
+    const ids = invoices.map((i) => i.id);
+    const totals = await invoiceTotals(sequelize, vendorId || invoiceIds ? ids : null, transaction);
+    return {
+      invoices: invoices.map((i) => ({ ...i, terms: json(i.termsJson) })),
+      rows: obligations.map((o) => shapeObligation(o, appliedBy.get(o.id))),
+      holds: holds.map(shapeHold),
+      byType,
+      totals,
+    };
+  };
+
+  /** Engine-equivalent invoice summary from loaded state. */
+  const summarize = (inv, rows, holds, typeSums, totalCents, asOf) => {
+    const sorted = [...rows].sort(byDue);
+    const t = typeSums || { payment: 0, credit_memo: 0, legacy_settlement: 0, lastOn: null };
+    const obligationCents = sum(sorted, (r) => r.amountCents);
+    const appliedCents = t.payment + t.credit_memo + t.legacy_settlement;
+    const openCents = obligationCents - appliedCents;
+    const ha = holdAllocation(sorted, holds);
+    const openRows = sorted.filter((r) => r.openCents > 0);
+    const overdueCents = sum(openRows.filter((r) => bucketOf(asOf, r.dueDate) === "overdue"), (r) => r.openCents);
+    let status = "partially_paid";
+    if (obligationCents === 0) status = "no_balance";
+    else if (appliedCents === 0) status = "unpaid";
+    else if (openCents === 0) status = "paid";
+    const earliestOpenDue = openRows.filter((r) => r.dueDate).map((r) => r.dueDate).sort()[0] || null;
+    const projection = projectLegacy({ obligationCents, appliedCents, openCents, earliestOpenDue, lastAppliedOn: t.lastOn });
+    const next = openRows[0] || null;
+    return {
+      invoiceId: inv.id,
+      vendorId: inv.vendorId,
+      vendorName: inv.vendorName,
+      invoiceNumber: inv.invoiceNumber,
+      orderDate: inv.orderDate,
+      receivedDate: inv.receivedDate,
+      isArchived: Boolean(inv.isArchived),
+      // Migrated open balances show as unconfirmed until someone confirms them (addendum §16, R2.1).
+      migrated: Boolean(inv.isMigrated),
+      balanceUnconfirmed: Boolean(inv.isMigrated) && !inv.balanceConfirmed,
+      scheduled: true,
+      termsSource: inv.termsSource,
+      terms: inv.terms,
+      termsLabel: termsLib.describeTerms(inv.terms),
+      totalCents,
+      scheduledCents: obligationCents,
+      needsResync: totalCents !== obligationCents,
+      appliedCents,
+      appliedByType: { paymentCents: t.payment, creditCents: t.credit_memo, legacySettlementCents: t.legacy_settlement },
+      openCents,
+      heldCents: ha.total,
+      payableNowCents: openCents - ha.total,
+      overdueCents,
+      status,
+      nextDue: next ? { obligationId: next.id, dueDate: next.dueDate, openCents: next.openCents, dueNote: termsLib.dueNote(inv.terms, next) } : null,
+      obligations: sorted.map((r) => ({ ...r, heldCents: ha.byObligation.get(r.id) || 0, bucket: bucketOf(asOf, r.dueDate), dueNote: termsLib.dueNote(inv.terms, r) })),
+      holds,
+      legacyProjection: { ...projection, ...compareLegacy(projection, inv), writtenToInvoiceTracker: false },
+    };
+  };
+
+  const summaries = (state, asOf) => {
+    const rowsBy = groupBy(state.rows, "invoiceId");
+    const holdsBy = groupBy(state.holds, "invoiceId");
+    return state.invoices.map((inv) =>
+      summarize(inv, rowsBy.get(inv.id) || [], holdsBy.get(inv.id) || [], state.byType.get(inv.id), state.totals.get(inv.id) || 0, asOf)
+    );
+  };
+
+  /** Every open line with its derived facts (the one row set every total is summed from). */
+  const openRowsOf = (state, asOf) => {
+    const holdsBy = groupBy(state.holds, "invoiceId");
+    const rowsBy = groupBy(state.rows, "invoiceId");
+    const invBy = new Map(state.invoices.map((i) => [i.id, i]));
+    const out = [];
+    rowsBy.forEach((rows, invoiceId) => {
+      const ha = holdAllocation(rows, holdsBy.get(invoiceId) || []);
+      rows.forEach((r) => {
+        if (r.openCents <= 0) return;
+        const held = ha.byObligation.get(r.id) || 0;
+        out.push({
+          ...r,
+          invoice: invBy.get(invoiceId) || { id: invoiceId, vendorId: r.vendorId },
+          heldCents: held,
+          payableCents: r.openCents - held,
+          bucket: bucketOf(asOf, r.dueDate),
+          aging: agingOf(asOf, r.dueDate),
+          daysLate: r.dueDate ? Math.max(0, daysBetween(r.dueDate, asOf)) : 0,
+        });
+      });
+    });
+    return out.sort((a, b) => a.invoiceId - b.invoiceId || byDue(a, b));
+  };
+
+  /** Unapplied credits and advances per vendor, from rows (posted payments and credit memos only). */
+  const freeAmounts = async ({ vendorId = null, transaction = null } = {}) => {
+    const rows = await q(
+      `SELECT t.vendorId, t.type, SUM(t.amount - COALESCE(a.s, 0) - COALESCE(r.s, 0)) AS free
+         FROM vendorTransactions t
+         LEFT JOIN (SELECT transactionId, SUM(amount) AS s FROM vendorApplications WHERE status = 'active' GROUP BY transactionId) a ON a.transactionId = t.id
+         LEFT JOIN (SELECT refundOfId, SUM(amount) AS s FROM vendorTransactions WHERE type = 'refund' AND status = 'posted' GROUP BY refundOfId) r ON r.refundOfId = t.id
+        WHERE t.status = 'posted' AND t.type IN ('payment', 'credit_memo') ${vendorId ? "AND t.vendorId = :vendorId" : ""}
+        GROUP BY t.vendorId, t.type`,
+      { vendorId },
+      transaction
+    );
+    const m = new Map();
+    rows.forEach((r) => {
+      if (!m.has(r.vendorId)) m.set(r.vendorId, { creditsCents: 0, advancesCents: 0 });
+      m.get(r.vendorId)[r.type === "credit_memo" ? "creditsCents" : "advancesCents"] += cents(r.free);
+    });
+    return m;
+  };
+
+  const vendorRows = async (vendorIds, transaction) => {
+    if (!vendorIds.length) return new Map();
+    const rows = await q("SELECT id, vendorCode, name, status FROM invoiceTrackerVendors WHERE id IN (:ids)", { ids: vendorIds }, transaction);
+    return new Map(rows.map((v) => [v.id, v]));
+  };
+
+  /** Engine-equivalent vendor summary. */
+  const vendorSummary = (vendor, openRows, free, facility, confirmation, asOf) => {
+    const outstanding = sum(openRows, (r) => r.openCents);
+    const buckets = emptyBuckets(BUCKETS);
+    openRows.forEach((r) => {
+      buckets[r.bucket] += r.openCents;
+    });
+    const creditsCents = free ? free.creditsCents : 0;
+    const advancesCents = free ? free.advancesCents : 0;
+    const netCents = outstanding - creditsCents - advancesCents;
+    const basis = facility ? facility.exposureBasis : "net";
+    const exposureCents = basis === "gross" ? outstanding : Math.max(0, netCents);
+    const limit = facility && facility.creditLimitCents ? facility.creditLimitCents : null;
+    const dated = openRows.filter((r) => r.dueDate).sort(byDue);
+    const pick = (r) => (r ? { invoiceId: r.invoiceId, invoiceNumber: r.invoice.invoiceNumber, obligationId: r.id, dueDate: r.dueDate, openCents: r.openCents } : null);
+    return {
+      vendorId: vendor.id,
+      vendorCode: vendorCode(vendor),
+      vendorName: vendor.name,
+      asOf,
+      outstandingCents: outstanding,
+      overdueCents: buckets.overdue,
+      buckets,
+      heldCents: sum(openRows, (r) => r.heldCents),
+      payableNowCents: outstanding - sum(openRows, (r) => r.heldCents),
+      creditsCents,
+      advancesCents,
+      netCents,
+      exposureBasis: basis,
+      exposureCents,
+      creditLimitCents: limit,
+      creditLimitAction: facility ? facility.creditLimitAction : null,
+      creditReviewDue: facility ? facility.reviewDue : false,
+      utilizationPct: limit ? Math.round((exposureCents / limit) * 1000) / 10 : null,
+      availableCents: limit ? limit - exposureCents : null,
+      warn: limit ? exposureCents >= (limit * WARN_PERCENT) / 100 : false,
+      over: limit ? exposureCents > limit : false,
+      lastConfirmedCredit: confirmation || null,
+      nextDue: pick(dated.filter((r) => r.bucket !== "overdue")[0]),
+      oldestOverdue: pick(dated.filter((r) => r.bucket === "overdue")[0]),
+      openInvoices: new Set(openRows.map((r) => r.invoiceId)).size,
+    };
+  };
+
+  // ---------- public reads ----------
+
+  const invoiceSummary = async (invoiceId, { asOf, transaction } = {}) => {
+    const id = Number(invoiceId);
+    const d = dateOr(asOf, today(), "asOf");
+    const [inv] = await q(
+      `SELECT id, vendorId, vendorName, invoiceNumber, isArchived, DATE_FORMAT(orderDate, '%Y-%m-%d') AS orderDate,
+              DATE_FORMAT(receivedDate, '%Y-%m-%d') AS receivedDate, paymentStatus FROM invoiceTrackerInvoices WHERE id = :id`,
+      { id },
+      transaction
+    );
+    if (!inv) throw httpError(404, "Invoice not found.", "invoice_not_found");
+    const state = await loadState({ invoiceIds: [id], transaction });
+    if (!state.invoices.length) {
+      const totalCents = (await invoiceTotals(sequelize, [id], transaction)).get(id) || 0;
+      return {
+        invoiceId: id,
+        vendorId: inv.vendorId,
+        vendorName: inv.vendorName,
+        invoiceNumber: inv.invoiceNumber,
+        orderDate: inv.orderDate,
+        isArchived: Boolean(inv.isArchived),
+        scheduled: false,
+        totalCents,
+        status: "not_scheduled",
+        legacyProjection: null,
+        invoiceTrackerPaymentStatus: inv.paymentStatus,
+      };
+    }
+    return summaries(state, d)[0];
+  };
+
+  /** Summaries of every scheduled invoice (optionally one vendor's), in invoice id order. */
+  const invoiceSummaries = async ({ asOf, vendorId = null, transaction } = {}) => {
+    const d = dateOr(asOf, today(), "asOf");
+    const state = await loadState({ vendorId: vendorId ? Number(vendorId) : null, transaction });
+    return summaries(state, d);
+  };
+
+  const vendorBalance = async (vendorId, { asOf, transaction } = {}) => {
+    const id = Number(vendorId);
+    const d = dateOr(asOf, today(), "asOf");
+    const vendor = (await vendorRows([id], transaction)).get(id);
+    if (!vendor) throw httpError(404, "Vendor not found.", "vendor_not_found");
+    const state = await loadState({ vendorId: id, transaction });
+    const rows = openRowsOf(state, d);
+    const free = (await freeAmounts({ vendorId: id, transaction })).get(id);
+    const facility = await vendorTerms.getCreditFacility(sequelize, id, d, { transaction });
+    const confirmation = await vendorTerms.getLastCreditConfirmation(sequelize, id, d, { transaction });
+    return vendorSummary(vendor, rows, free, facility, confirmation, d);
+  };
+
+  const dashboard = async ({ today: day, paidDays = 30, transaction } = {}) => {
+    const d = dateOr(day, today(), "today");
+    const days = Number(paidDays);
+    if (!Number.isInteger(days) || days < 1 || days > 3660) throw httpError(400, "paidDays must be 1 to 3660.", "bad_days");
+    const state = await loadState({ transaction });
+    const rows = openRowsOf(state, d);
+    const free = await freeAmounts({ transaction });
+    const since = addDays(d, -days);
+    const [paid] = await q(
+      `SELECT COALESCE(SUM(amount), 0) AS s, COUNT(*) AS n FROM vendorTransactions
+        WHERE type = 'payment' AND status = 'posted' AND transactionDate > :since AND transactionDate <= :d`,
+      { since, d },
+      transaction
+    );
+    const vendorIds = [...new Set([...rows.map((r) => r.vendorId), ...free.keys(), ...state.invoices.map((i) => i.vendorId)])].sort((a, b) => a - b);
+    const vendors = await vendorRows(vendorIds, transaction);
+    const facilities = await vendorTerms.getCreditFacilities(sequelize, d, { transaction });
+    const confirmations = await vendorTerms.latestConfirmations(sequelize, vendorIds, d, { transaction });
+    const rowsBy = groupBy(rows, "vendorId");
+    const vs = vendorIds
+      .filter((id) => vendors.has(id))
+      .map((id) => vendorSummary(vendors.get(id), rowsBy.get(id) || [], free.get(id), facilities.get(id), confirmations.get(id), d));
+    const buckets = emptyBuckets(BUCKETS);
+    rows.forEach((r) => {
+      buckets[r.bucket] += r.openCents;
+    });
+    const outstandingCents = sum(rows, (r) => r.openCents);
+    const heldCents = sum(rows, (r) => r.heldCents);
+    const overdueHeldCents = sum(rows.filter((r) => r.bucket === "overdue"), (r) => r.heldCents);
+    const creditsCents = sum(vs, (v) => v.creditsCents);
+    const advancesCents = sum(vs, (v) => v.advancesCents);
+    return {
+      today: d,
+      outstandingCents,
+      buckets,
+      heldCents,
+      payableNowCents: outstandingCents - heldCents,
+      overdueHeldCents,
+      overduePayableCents: buckets.overdue - overdueHeldCents,
+      next7DaysCents: buckets.overdue + buckets.today + buckets.d7,
+      creditsCents,
+      advancesCents,
+      netCents: outstandingCents - creditsCents - advancesCents,
+      paidCents: cents(paid.s),
+      paidCount: Number(paid.n),
+      paidSince: since,
+      paidDays: days,
+      openInvoices: new Set(rows.map((r) => r.invoiceId)).size,
+      vendors: vs,
+    };
+  };
+
+  /**
+   * Aging as of a date, replayed from dated records: an invoice counts from its order date; schedule lines
+   * from the business date of the change that created them until the change that replaced them; a split line
+   * owes its original amount until the split date; an application counts from its appliedOn, and a reversal
+   * only from the date it happened. Records dated after asOf are ignored.
+   */
+  const aging = async ({ asOf, vendorId = null, transaction } = {}) => {
+    const d = dateOr(asOf, today(), "asOf");
+    const vid = vendorId ? Number(vendorId) : null;
+    const invoices = await q(
+      `SELECT i.id, i.vendorId, i.invoiceNumber, DATE_FORMAT(i.orderDate, '%Y-%m-%d') AS orderDate
+         FROM invoiceTrackerInvoices i JOIN invoiceTerms it ON it.invoiceId = i.id
+        WHERE i.orderDate <= :d ${vid ? "AND i.vendorId = :vid" : ""}`,
+      { d, vid },
+      transaction
+    );
+    const invBy = new Map(invoices.map((i) => [i.id, i]));
+    const lines = await q(
+      `SELECT o.id, o.invoiceId, o.vendorId, o.seq, DATE_FORMAT(o.dueDate, '%Y-%m-%d') AS dueDate, o.amount, o.originalAmount, o.status,
+              DATE_FORMAT(o.supersededAt, '%Y-%m-%d') AS supersededOn
+         FROM invoiceObligations o ${vid ? "WHERE o.vendorId = :vid" : ""}`,
+      { vid },
+      transaction
+    );
+    const events = await q(
+      `SELECT invoiceId, afterJson FROM purchasingEvents WHERE action = 'schedule.changed' ${vid ? "AND vendorId = :vid" : ""} ORDER BY id`,
+      { vid },
+      transaction
+    );
+    const apps = await q(
+      `SELECT obligationId, amount, status, DATE_FORMAT(appliedOn, '%Y-%m-%d') AS appliedOn, DATE_FORMAT(reversedOn, '%Y-%m-%d') AS reversedOn
+         FROM vendorApplications WHERE appliedOn <= :d ${vid ? "AND vendorId = :vid" : ""}`,
+      { d, vid },
+      transaction
+    );
+    // Effective periods of every line, from the schedule events (written in the same transaction as the change).
+    const from = new Map();
+    const to = new Map();
+    const splits = new Map();
+    const never = new Set();
+    const eventsBy = groupBy(events.map((e) => ({ invoiceId: e.invoiceId, after: json(e.afterJson) })), "invoiceId");
+    eventsBy.forEach((list, invoiceId) => {
+      const inv = invBy.get(invoiceId);
+      if (!inv) return;
+      list.forEach(({ after }) => {
+        const start = after.cause === "capture" || after.cause === "override" ? inv.orderDate : after.effectiveOn;
+        (after.created || []).forEach((id) => from.set(id, start));
+        (after.superseded || []).forEach((id) => {
+          if (after.cause === "override") never.add(id);
+          else to.set(id, start);
+        });
+        (after.split || []).forEach((s) => {
+          if (!splits.has(s.id)) splits.set(s.id, []);
+          splits.get(s.id).push({ on: start, toCents: s.toCents });
+        });
+      });
+    });
+    const appsBy = groupBy(apps, "obligationId");
+    const keys = AGING;
+    const byVendor = new Map();
+    const totals = emptyBuckets(keys);
+    const rows = [];
+    lines.forEach((o) => {
+      const inv = invBy.get(o.invoiceId);
+      if (!inv || never.has(o.id)) return;
+      const start = from.has(o.id) ? from.get(o.id) : inv.orderDate;
+      const end = to.has(o.id) ? to.get(o.id) : o.status === "superseded" ? o.supersededOn : null;
+      if (start > d || (end && end <= d)) return;
+      let amount = cents(o.originalAmount === null ? o.amount : o.originalAmount);
+      (splits.get(o.id) || []).forEach((s) => {
+        if (s.on <= d) amount = s.toCents;
+      });
+      const applied = sum(
+        (appsBy.get(o.id) || []).filter((a) => a.status === "active" || (a.reversedOn && a.reversedOn > d)),
+        (a) => cents(a.amount)
+      );
+      const open = amount - applied;
+      if (open <= 0) return;
+      const key = agingOf(d, o.dueDate);
+      if (!byVendor.has(inv.vendorId)) byVendor.set(inv.vendorId, emptyBuckets(keys));
+      byVendor.get(inv.vendorId)[key] += open;
+      totals[key] += open;
+      rows.push({ obligationId: o.id, invoiceId: o.invoiceId, invoiceNumber: inv.invoiceNumber, vendorId: inv.vendorId, dueDate: o.dueDate, openCents: open, aging: key });
+    });
+    const vendors = await vendorRows([...byVendor.keys()], transaction);
+    return {
+      asOf: d,
+      keys,
+      vendors: [...byVendor.entries()]
+        .sort((a, b) => a[0] - b[0])
+        .map(([id, b]) => ({
+          vendorId: id,
+          vendorCode: vendors.get(id) ? vendorCode(vendors.get(id)) : null,
+          vendorName: vendors.get(id)?.name || null,
+          buckets: b,
+          totalCents: sum(keys, (k) => b[k]),
+        })),
+      totals,
+      totalCents: sum(keys, (k) => totals[k]),
+      rows,
+    };
+  };
+
+  /** Statement lines for vendors: invoices add (their scheduled amount), money sent and credits subtract,
+   *  refunds and failed or reversed payments add back. Ends at net exposure. */
+  const statementLines = async (vendorIds, transaction) => {
+    if (!vendorIds.length) return new Map();
+    const invs = await q(
+      `SELECT i.id, i.vendorId, i.invoiceNumber, DATE_FORMAT(i.orderDate, '%Y-%m-%d') AS orderDate, COALESCE(SUM(o.amount), 0) AS scheduled
+         FROM invoiceTrackerInvoices i JOIN invoiceTerms it ON it.invoiceId = i.id
+         LEFT JOIN invoiceObligations o ON o.invoiceId = i.id AND o.status = 'active'
+        WHERE i.vendorId IN (:ids) GROUP BY i.id ORDER BY i.id`,
+      { ids: vendorIds },
+      transaction
+    );
+    const txns = await q(`SELECT ${TXN_COLUMNS} FROM vendorTransactions WHERE vendorId IN (:ids) ORDER BY id`, { ids: vendorIds }, transaction);
+    const lines = new Map(vendorIds.map((id) => [id, []]));
+    invs.forEach((i) =>
+      lines.get(i.vendorId).push({ date: i.orderDate, kind: "invoice", reference: i.invoiceNumber, invoiceId: i.id, amountCents: cents(i.scheduled) })
+    );
+    const totalsSeen = new Map(txns.map((t) => [t.id, t]));
+    txns.forEach((r) => {
+      const t = shapeTransaction(r, 0, 0);
+      const l = lines.get(t.vendorId);
+      const base = { transactionId: t.id, reference: t.number };
+      if (t.type === "payment") {
+        l.push({ ...base, date: t.date, kind: "payment", amountCents: -t.amountCents });
+        if (t.status === "failed") l.push({ ...base, date: t.failedOn, kind: "payment_failed", amountCents: t.amountCents });
+        if (t.status === "reversed") l.push({ ...base, date: t.reversedOn, kind: "payment_reversed", amountCents: t.amountCents });
+      } else if (t.type === "credit_memo") {
+        l.push({ ...base, date: t.date, kind: "credit", categoryCode: t.categoryCode, amountCents: -t.amountCents });
+        if (t.status !== "posted") l.push({ ...base, date: t.reversedOn || t.date, kind: "credit_reversed", amountCents: t.amountCents });
+      } else if (t.type === "refund") {
+        l.push({ ...base, date: t.date, kind: "refund_received", refundOf: totalsSeen.get(t.refundOfId)?.number || null, amountCents: t.amountCents });
+      } else if (t.type === "legacy_settlement") {
+        l.push({ ...base, date: t.date, kind: "legacy_settlement", amountCents: -t.amountCents });
+      }
+    });
+    lines.forEach((l) => l.sort((a, b) => (a.date < b.date ? -1 : a.date > b.date ? 1 : 0)));
+    return lines;
+  };
+
+  const statement = async (vendorId, { from, to, transaction } = {}) => {
+    const id = Number(vendorId);
+    const vendor = (await vendorRows([id], transaction)).get(id);
+    if (!vendor) throw httpError(404, "Vendor not found.", "vendor_not_found");
+    const f = from ? dateOr(from, null, "from") : null;
+    const t = to ? dateOr(to, null, "to") : null;
+    const all = (await statementLines([id], transaction)).get(id);
+    const opening = sum(all.filter((l) => f && l.date < f), (l) => l.amountCents);
+    let balance = opening;
+    const lines = all
+      .filter((l) => (!f || l.date >= f) && (!t || l.date <= t))
+      .map((l) => {
+        balance += l.amountCents;
+        return { ...l, balanceCents: balance };
+      });
+    return { vendorId: id, vendorCode: vendorCode(vendor), vendorName: vendor.name, from: f, to: t, openingBalanceCents: opening, lines, closingBalanceCents: balance };
+  };
+
+  // ---------- controls ----------
+
+  /**
+   * The reference engine's 10 control checks, on the database, plus an as-of replay check. Invoices whose
+   * current Invoice Tracker total differs from their schedule (the Invoice Tracker still owns lines) are
+   * listed in needsResync; that is not an invariant failure (syncInvoiceTotal fixes it).
+   */
+  const controls = async ({ today: day, transaction } = {}) => {
+    const d = dateOr(day, today(), "today");
+    const checks = [];
+    const chk = (key, name, ok, detail) => checks.push({ key, name, ok: Boolean(ok), detail });
+    const money = (c) => `$${toDecimal(c)}`;
+    const dash = await dashboard({ today: d, transaction });
+    const state = await loadState({ transaction });
+    const rows = openRowsOf(state, d);
+
+    const vOut = sum(dash.vendors, (v) => v.outstandingCents);
+    chk(1, "Outstanding by vendor adds up to the dashboard total", vOut === dash.outstandingCents, `${money(vOut)} = ${money(dash.outstandingCents)}`);
+    const bsum = sum(BUCKETS, (k) => dash.buckets[k]);
+    chk(2, "Due-date buckets do not overlap and add up to the total", bsum === dash.outstandingCents, `${money(bsum)} = ${money(dash.outstandingCents)}`);
+    const agingCurrent = emptyBuckets(AGING);
+    rows.forEach((r) => {
+      agingCurrent[r.aging] += r.openCents;
+    });
+    const agTotal = sum(AGING, (k) => agingCurrent[k]);
+    chk(3, "Aging report total equals the dashboard total", agTotal === dash.outstandingCents, `${money(agTotal)} = ${money(dash.outstandingCents)}`);
+
+    // 4: per-invoice open from a separate aggregate (obligation total minus every active application of the invoice).
+    const inv = await q(
+      `SELECT COALESCE(SUM(x.ob), 0) - COALESCE((SELECT SUM(a.amount) FROM vendorApplications a
+                JOIN invoiceTerms it2 ON it2.invoiceId = a.invoiceId WHERE a.status = 'active'), 0) AS open
+         FROM (SELECT o.invoiceId, SUM(o.amount) AS ob FROM invoiceObligations o JOIN invoiceTerms it ON it.invoiceId = o.invoiceId
+                WHERE o.status = 'active' GROUP BY o.invoiceId) x`,
+      {},
+      transaction
+    );
+    const invOpen = cents(inv[0].open);
+    chk(4, "Invoice list open total equals the dashboard total", invOpen === dash.outstandingCents, `${money(invOpen)} = ${money(dash.outstandingCents)}`);
+
+    const badObl = await q(
+      `SELECT o.id FROM invoiceObligations o
+         LEFT JOIN (SELECT obligationId, SUM(amount) AS s FROM vendorApplications WHERE status = 'active' GROUP BY obligationId) a ON a.obligationId = o.id
+        WHERE o.appliedAmount <> COALESCE(a.s, 0)`,
+      {},
+      transaction
+    );
+    const badTxn = await q(
+      `SELECT t.id FROM vendorTransactions t
+         LEFT JOIN (SELECT transactionId, SUM(amount) AS s FROM vendorApplications WHERE status = 'active' GROUP BY transactionId) a ON a.transactionId = t.id
+         LEFT JOIN (SELECT refundOfId, SUM(amount) AS s FROM vendorTransactions WHERE type = 'refund' AND status = 'posted' GROUP BY refundOfId) r ON r.refundOfId = t.id
+        WHERE t.appliedAmount <> COALESCE(a.s, 0) OR t.refundedAmount <> COALESCE(r.s, 0)`,
+      {},
+      transaction
+    );
+    const [[counts]] = await sequelize.query(
+      "SELECT (SELECT COUNT(*) FROM vendorTransactions) AS t, (SELECT COUNT(*) FROM invoiceObligations) AS o",
+      { transaction }
+    );
+    chk(
+      5,
+      "Stored applied counters equal the sum of their application rows",
+      !badObl.length && !badTxn.length,
+      badObl.length || badTxn.length
+        ? [...badTxn.map((r) => `transaction ${r.id}`), ...badObl.map((r) => `obligation ${r.id}`)].join(", ")
+        : `${counts.t} transactions, ${counts.o} obligation rows`
+    );
+
+    const overTxn = await q(
+      `SELECT t.id FROM vendorTransactions t
+         LEFT JOIN (SELECT transactionId, SUM(amount) AS s FROM vendorApplications WHERE status = 'active' GROUP BY transactionId) a ON a.transactionId = t.id
+         LEFT JOIN (SELECT refundOfId, SUM(amount) AS s FROM vendorTransactions WHERE type = 'refund' AND status = 'posted' GROUP BY refundOfId) r ON r.refundOfId = t.id
+        WHERE COALESCE(a.s, 0) + COALESCE(r.s, 0) > t.amount`,
+      {},
+      transaction
+    );
+    const overObl = await q(
+      `SELECT o.id FROM invoiceObligations o
+         JOIN (SELECT obligationId, SUM(amount) AS s FROM vendorApplications WHERE status = 'active' GROUP BY obligationId) a ON a.obligationId = o.id
+        WHERE a.s > o.amount OR o.status <> 'active'`,
+      {},
+      transaction
+    );
+    chk(
+      6,
+      "No payment or credit is used beyond its amount; no obligation is over-settled",
+      !overTxn.length && !overObl.length,
+      overTxn.length || overObl.length ? [...overTxn.map((r) => `transaction ${r.id}`), ...overObl.map((r) => `obligation ${r.id}`)].join(", ") : "all within limits"
+    );
+
+    const cross = await q(
+      `SELECT a.id FROM vendorApplications a
+         JOIN vendorTransactions t ON t.id = a.transactionId
+         JOIN invoiceObligations o ON o.id = a.obligationId
+         JOIN invoiceTrackerInvoices i ON i.id = a.invoiceId
+        WHERE t.vendorId <> a.vendorId OR o.vendorId <> a.vendorId OR i.vendorId IS NULL OR i.vendorId <> a.vendorId OR o.invoiceId <> a.invoiceId`,
+      {},
+      transaction
+    );
+    chk(7, "No application crosses vendors", !cross.length, `${cross.length} found`);
+
+    // 8: each schedule adds up to the total it was last scheduled for (every schedule change keeps the sum).
+    const events = await q("SELECT invoiceId, afterJson FROM purchasingEvents WHERE action = 'schedule.changed' ORDER BY id", {}, transaction);
+    const lastTotal = new Map();
+    events.forEach((e) => {
+      const after = json(e.afterJson);
+      if (after && Number.isSafeInteger(after.totalCents)) lastTotal.set(e.invoiceId, after.totalCents);
+    });
+    const schedSums = await q(
+      `SELECT it.invoiceId, i.invoiceNumber, i.vendorId, COALESCE(SUM(o.amount), 0) AS s
+         FROM invoiceTerms it JOIN invoiceTrackerInvoices i ON i.id = it.invoiceId
+         LEFT JOIN invoiceObligations o ON o.invoiceId = it.invoiceId AND o.status = 'active'
+        GROUP BY it.invoiceId, i.invoiceNumber, i.vendorId`,
+      {},
+      transaction
+    );
+    const badSched = schedSums.filter((s) => cents(s.s) !== lastTotal.get(s.invoiceId));
+    chk(
+      8,
+      "Each invoice's active schedule adds up to the total it was scheduled for",
+      !badSched.length,
+      badSched.length ? badSched.map((s) => s.invoiceNumber).join(", ") : `${schedSums.length} invoices`
+    );
+    const totals = await invoiceTotals(sequelize, null, transaction);
+    const needsResync = schedSums
+      .map((s) => ({ invoiceId: s.invoiceId, invoiceNumber: s.invoiceNumber, vendorId: s.vendorId, totalCents: totals.get(s.invoiceId) || 0, scheduledCents: cents(s.s) }))
+      .filter((s) => s.totalCents !== s.scheduledCents)
+      .map((s) => ({ ...s, differenceCents: s.totalCents - s.scheduledCents }));
+
+    const vendorIds = dash.vendors.map((v) => v.vendorId);
+    const stmts = await statementLines(vendorIds, transaction);
+    const badStmt = dash.vendors.filter((v) => sum(stmts.get(v.vendorId) || [], (l) => l.amountCents) !== v.netCents);
+    chk(
+      9,
+      "Each vendor statement ends at net exposure",
+      !badStmt.length,
+      badStmt.length ? badStmt.map((v) => v.vendorCode).join(", ") : `${vendorIds.length} vendors`
+    );
+
+    const revActive = await q(
+      `SELECT DISTINCT t.id, t.number FROM vendorTransactions t JOIN vendorApplications a ON a.transactionId = t.id AND a.status = 'active'
+        WHERE t.status <> 'posted' OR t.type = 'refund'`,
+      {},
+      transaction
+    );
+    chk(10, "Failed or reversed transactions hold no active applications", !revActive.length, revActive.map((t) => t.number).join(", ") || "none");
+
+    const replay = await aging({ asOf: d, transaction });
+    const [future] = await q(
+      `SELECT (SELECT COUNT(*) FROM vendorApplications WHERE appliedOn > :d OR reversedOn > :d)
+            + (SELECT COUNT(*) FROM invoiceTrackerInvoices i JOIN invoiceTerms it ON it.invoiceId = i.id WHERE i.orderDate > :d) AS n`,
+      { d },
+      transaction
+    );
+    chk(
+      11,
+      "Aging replayed from dated records equals the current outstanding",
+      replay.totalCents === dash.outstandingCents,
+      `${money(replay.totalCents)} = ${money(dash.outstandingCents)}${Number(future.n) ? `; ${future.n} records are dated after ${d}` : ""}`
+    );
+
+    return { today: d, ok: checks.every((c) => c.ok), checks, needsResync };
+  };
+
+  // ---------- lists ----------
+
+  const STATUSES = ["not_scheduled", "no_balance", "unpaid", "partially_paid", "paid"];
+
+  /** Invoice Tracker invoices with ledger figures. Filters: vendorId, status, q, archived, overdue; paging. */
+  const listInvoices = async (filters = {}, { transaction } = {}) => {
+    const d = dateOr(filters.asOf, today(), "asOf");
+    const page = Math.max(1, Number(filters.page) || 1);
+    const pageSize = Math.min(200, Math.max(1, Number(filters.pageSize) || 50));
+    if (filters.status && !STATUSES.includes(filters.status)) throw httpError(400, `status must be one of: ${STATUSES.join(", ")}.`, "bad_status");
+    const archived = filters.archived || "include";
+    if (!["include", "exclude", "only"].includes(archived)) throw httpError(400, "archived must be include, exclude or only.", "bad_filter");
+    const where = ["1 = 1"];
+    const r = {};
+    if (filters.vendorId) {
+      where.push("i.vendorId = :vendorId");
+      r.vendorId = Number(filters.vendorId);
+    }
+    if (filters.q) {
+      where.push("(i.invoiceNumber LIKE :q OR i.vendorName LIKE :q)");
+      r.q = `%${String(filters.q).replace(/[\\%_]/g, (c) => `\\${c}`)}%`;
+    }
+    if (archived === "exclude") where.push("i.isArchived = 0");
+    if (archived === "only") where.push("i.isArchived = 1");
+    const base = await q(
+      `SELECT i.id, i.vendorId, i.vendorName, i.invoiceNumber, i.isArchived, i.paymentStatus, i.shipmentStatus, i.inboundStatus,
+              DATE_FORMAT(i.orderDate, '%Y-%m-%d') AS orderDate, DATE_FORMAT(i.receivedDate, '%Y-%m-%d') AS receivedDate,
+              DATE_FORMAT(i.paymentDueBy, '%Y-%m-%d') AS paymentDueBy, it.invoiceId IS NOT NULL AS scheduled
+         FROM invoiceTrackerInvoices i LEFT JOIN invoiceTerms it ON it.invoiceId = i.id
+        WHERE ${where.join(" AND ")}`,
+      r,
+      transaction
+    );
+    const ids = base.map((b) => b.id);
+    const state = await loadState({ invoiceIds: ids.length ? ids : [], transaction });
+    const sums = new Map(summaries(state, d).map((s) => [s.invoiceId, s]));
+    const totals = await invoiceTotals(sequelize, ids, transaction);
+    let items = base.map((b) => {
+      const s = sums.get(b.id);
+      return {
+        invoiceId: b.id,
+        vendorId: b.vendorId,
+        vendorName: b.vendorName,
+        invoiceNumber: b.invoiceNumber,
+        orderDate: b.orderDate,
+        receivedDate: b.receivedDate,
+        isArchived: Boolean(b.isArchived),
+        shipmentStatus: b.shipmentStatus,
+        inboundStatus: b.inboundStatus,
+        invoiceTrackerPaymentStatus: b.paymentStatus,
+        invoiceTrackerDueBy: b.paymentDueBy,
+        scheduled: Boolean(s),
+        totalCents: totals.get(b.id) || 0,
+        scheduledCents: s ? s.scheduledCents : null,
+        needsResync: s ? s.needsResync : false,
+        appliedCents: s ? s.appliedCents : 0,
+        openCents: s ? s.openCents : null,
+        heldCents: s ? s.heldCents : 0,
+        payableNowCents: s ? s.payableNowCents : null,
+        overdueCents: s ? s.overdueCents : 0,
+        nextDueDate: s && s.nextDue ? s.nextDue.dueDate : null,
+        status: s ? s.status : "not_scheduled",
+        projectedPaymentStatus: s ? s.legacyProjection.paymentStatus : null,
+        balanceUnconfirmed: s ? s.balanceUnconfirmed : false,
+      };
+    });
+    if (filters.status) items = items.filter((i) => i.status === filters.status);
+    if (String(filters.overdue) === "true") items = items.filter((i) => i.overdueCents > 0);
+    const sort = filters.sort || "orderDate";
+    const dir = filters.direction === "asc" ? 1 : -1;
+    const keyOf = {
+      orderDate: (i) => i.orderDate,
+      dueDate: (i) => i.nextDueDate || "9999-12-31",
+      open: (i) => i.openCents || 0,
+      invoiceNumber: (i) => i.invoiceNumber,
+      vendor: (i) => i.vendorName,
+    }[sort];
+    if (!keyOf) throw httpError(400, "sort must be orderDate, dueDate, open, invoiceNumber or vendor.", "bad_sort");
+    items.sort((a, b) => {
+      const x = keyOf(a);
+      const y = keyOf(b);
+      if (x === y) return (a.invoiceId - b.invoiceId) * dir;
+      return (x < y ? -1 : 1) * dir;
+    });
+    return {
+      asOf: d,
+      page,
+      pageSize,
+      total: items.length,
+      totals: { openCents: sum(items, (i) => i.openCents || 0), heldCents: sum(items, (i) => i.heldCents), overdueCents: sum(items, (i) => i.overdueCents) },
+      items: items.slice((page - 1) * pageSize, page * pageSize),
+    };
+  };
+
+  /** One invoice: summary, every schedule version, applications, holds, terms, items. */
+  const invoiceDetail = async (invoiceId, { asOf, includeUnitPrices = false, transaction } = {}) => {
+    const id = Number(invoiceId);
+    const summary = await invoiceSummary(id, { asOf, transaction });
+    const all = await q(`SELECT ${OBLIGATION_COLUMNS} FROM invoiceObligations o WHERE o.invoiceId = :id ORDER BY o.scheduleVersion, o.seq`, { id }, transaction);
+    const apps = await q(
+      `SELECT a.id, a.transactionId, t.number, t.type, a.obligationId, a.amount, a.status, DATE_FORMAT(a.appliedOn, '%Y-%m-%d') AS appliedOn,
+              DATE_FORMAT(a.reversedOn, '%Y-%m-%d') AS reversedOn, a.reversalMode, a.reversalReason
+         FROM vendorApplications a JOIN vendorTransactions t ON t.id = a.transactionId WHERE a.invoiceId = :id ORDER BY a.id`,
+      { id },
+      transaction
+    );
+    const holds = await q(`SELECT ${HOLD_COLUMNS} FROM paymentHolds WHERE invoiceId = :id ORDER BY id`, { id }, transaction);
+    const items = await q(
+      "SELECT sku, itemName, quantity, unitPrice FROM invoiceTrackerInvoiceItems WHERE invoiceId = :id ORDER BY id",
+      { id },
+      transaction
+    );
+    return {
+      ...summary,
+      scheduleHistory: all.map((o) => shapeObligation(o, 0)).map(({ appliedCents, openCents, ...o }) => o),
+      applications: apps.map((a) => ({
+        id: a.id,
+        transactionId: a.transactionId,
+        transactionNumber: a.number,
+        transactionType: a.type,
+        obligationId: a.obligationId,
+        amountCents: cents(a.amount),
+        status: a.status,
+        appliedOn: a.appliedOn,
+        reversedOn: a.reversedOn,
+        reversalMode: a.reversalMode,
+        reversalReason: a.reversalReason,
+      })),
+      allHolds: holds.map(shapeHold),
+      items: items.map((i) => ({
+        sku: i.sku,
+        itemName: i.itemName,
+        quantity: i.quantity,
+        ...(includeUnitPrices ? { unitPriceCents: cents(i.unitPrice), lineTotalCents: cents(i.unitPrice) * i.quantity } : {}),
+      })),
+    };
+  };
+
+  /** Payments, credits, refunds and legacy settlements with figures from rows. */
+  const listTransactions = async (filters = {}, { transaction } = {}) => {
+    const page = Math.max(1, Number(filters.page) || 1);
+    const pageSize = Math.min(500, Math.max(1, Number(filters.pageSize) || 50));
+    const where = ["1 = 1"];
+    const r = {};
+    if (filters.vendorId) {
+      where.push("t.vendorId = :vendorId");
+      r.vendorId = Number(filters.vendorId);
+    }
+    if (filters.type) {
+      const types = String(filters.type).split(",");
+      if (types.some((t) => !["payment", "credit_memo", "refund", "legacy_settlement"].includes(t))) throw httpError(400, "Unknown type.", "bad_type");
+      where.push("t.type IN (:types)");
+      r.types = types;
+    }
+    if (filters.status) {
+      where.push("t.status = :status");
+      r.status = String(filters.status);
+    }
+    if (filters.from) {
+      where.push("t.transactionDate >= :from");
+      r.from = dateOr(filters.from, null, "from");
+    }
+    if (filters.to) {
+      where.push("t.transactionDate <= :to");
+      r.to = dateOr(filters.to, null, "to");
+    }
+    const [{ n }] = await q(`SELECT COUNT(*) AS n FROM vendorTransactions t WHERE ${where.join(" AND ")}`, r, transaction);
+    const rows = await q(
+      `SELECT ${txnColumns("t")},
+              v.name AS vendorName, COALESCE(a.s, 0) AS appliedSum, COALESCE(rf.s, 0) AS refundedSum
+         FROM vendorTransactions t JOIN invoiceTrackerVendors v ON v.id = t.vendorId
+         LEFT JOIN (SELECT transactionId, SUM(amount) AS s FROM vendorApplications WHERE status = 'active' GROUP BY transactionId) a ON a.transactionId = t.id
+         LEFT JOIN (SELECT refundOfId, SUM(amount) AS s FROM vendorTransactions WHERE type = 'refund' AND status = 'posted' GROUP BY refundOfId) rf ON rf.refundOfId = t.id
+        WHERE ${where.join(" AND ")}
+        ORDER BY t.transactionDate DESC, t.id DESC
+        LIMIT :limit OFFSET :offset`,
+      { ...r, limit: pageSize, offset: (page - 1) * pageSize },
+      transaction
+    );
+    return {
+      page,
+      pageSize,
+      total: Number(n),
+      items: rows.map((row) => ({ ...shapeTransaction(row, cents(row.appliedSum), cents(row.refundedSum)), vendorName: row.vendorName })),
+    };
+  };
+
+  /** One transaction with its applications and links. */
+  const transactionDetail = async (transactionId, { transaction } = {}) => {
+    const id = Number(transactionId);
+    const [row] = await q(`SELECT ${TXN_COLUMNS} FROM vendorTransactions WHERE id = :id`, { id }, transaction);
+    if (!row) throw httpError(404, "Transaction not found.", "transaction_not_found");
+    const apps = await q(
+      `SELECT a.id, a.obligationId, a.invoiceId, i.invoiceNumber, a.amount, a.status, DATE_FORMAT(a.appliedOn, '%Y-%m-%d') AS appliedOn,
+              DATE_FORMAT(a.reversedOn, '%Y-%m-%d') AS reversedOn, a.reversalMode, a.reversalReason
+         FROM vendorApplications a JOIN invoiceTrackerInvoices i ON i.id = a.invoiceId WHERE a.transactionId = :id ORDER BY a.id`,
+      { id },
+      transaction
+    );
+    const [refunds] = await sequelize.query(
+      "SELECT COALESCE(SUM(amount), 0) AS s FROM vendorTransactions WHERE refundOfId = :id AND type = 'refund' AND status = 'posted'",
+      { replacements: { id }, transaction }
+    );
+    const links = await q("SELECT targetType, targetId, amount, note FROM vendorTransactionLinks WHERE transactionId = :id ORDER BY id", { id }, transaction);
+    const [vendor] = await q("SELECT name FROM invoiceTrackerVendors WHERE id = :vendorId", { vendorId: row.vendorId }, transaction);
+    const applied = sum(apps.filter((a) => a.status === "active"), (a) => cents(a.amount));
+    return {
+      ...shapeTransaction(row, applied, cents(refunds[0].s)),
+      vendorName: vendor ? vendor.name : null,
+      applications: apps.map((a) => ({ ...a, amountCents: cents(a.amount), amount: undefined })),
+      links: links.map((l) => ({ targetType: l.targetType, targetId: l.targetId, amountCents: l.amount === null ? null : cents(l.amount), note: l.note })),
+    };
+  };
+
+  return {
+    today,
+    loadState,
+    openRowsOf,
+    invoiceSummary,
+    invoiceSummaries,
+    invoiceDetail,
+    vendorBalance,
+    dashboard,
+    aging,
+    statement,
+    controls,
+    listInvoices,
+    listTransactions,
+    transactionDetail,
+  };
+};
+
+module.exports = { createLedgerQueries, projectLegacy };

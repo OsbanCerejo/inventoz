@@ -1,0 +1,251 @@
+// Invoices: every Invoice Tracker invoice with what the ledger says about it (paid, open, on hold, next due).
+// Invoices are still entered in the Invoice Tracker; schedules, payments and holds are recorded here.
+import { useCallback, useEffect, useMemo, useState } from "react";
+import { Link as RouterLink, useNavigate, useSearchParams } from "react-router-dom";
+import { Box, Button, Link, Typography } from "@mui/material";
+import PaymentsIcon from "@mui/icons-material/Payments";
+import { DataTable, FilterBar, KpiRow, KpiTile, StatusChip, formatCents, tokens, type Column } from "../ui";
+import { usePurchasingAccess } from "../context";
+import { useLoad } from "../shared/useLoad";
+import { ErrorState } from "../shared/states";
+import { SectionHeader } from "../shared/Panel";
+import { SelectField } from "../shared/fields";
+import { Pager } from "../shared/Pager";
+import { formatDate } from "../shared/dates";
+import { vendorApi } from "../vendors/vendorApi";
+import { ledgerApi } from "./ledgerApi";
+import { INVOICE_VIEWS, invoiceStatus } from "./format";
+import { VendorPicker, type VendorOption } from "./VendorPicker";
+import { PaymentDrawer } from "./drawers/PaymentDrawer";
+import { NotMovedBanner } from "./LedgerNotice";
+import type { InvoiceListItem } from "./types";
+
+const SORTS = [
+  { value: "orderDate.desc", label: "Newest orders first" },
+  { value: "dueDate.asc", label: "Due soonest first" },
+  { value: "open.desc", label: "Most open first" },
+  { value: "invoiceNumber.asc", label: "Invoice number" },
+  { value: "vendor.asc", label: "Vendor, A to Z" },
+];
+const PAGE_SIZE = 50;
+
+export default function InvoiceList() {
+  const access = usePurchasingAccess();
+  const navigate = useNavigate();
+  const [params, setParams] = useSearchParams();
+  const view = INVOICE_VIEWS.some((v) => v.value === params.get("view")) ? (params.get("view") as string) : "";
+  const q = params.get("q") ?? "";
+  const vendorId = Number(params.get("vendorId")) || null;
+  const archived = (["include", "only"].includes(params.get("archived") ?? "") ? params.get("archived") : "exclude") as "include" | "exclude" | "only";
+  const sort = SORTS.some((s) => s.value === params.get("sort")) ? (params.get("sort") as string) : "orderDate.desc";
+  const page = Math.max(1, Number(params.get("page")) || 1);
+  const [search, setSearch] = useState(q);
+  const [vendor, setVendor] = useState<VendorOption | null>(null);
+  const [paying, setPaying] = useState(false);
+
+  const setParam = useCallback(
+    (changes: Record<string, string>) => {
+      setParams(
+        (prev) => {
+          const next = new URLSearchParams(prev);
+          Object.entries(changes).forEach(([k, v]) => (v ? next.set(k, v) : next.delete(k)));
+          if (!("page" in changes)) next.delete("page");
+          return next;
+        },
+        { replace: true }
+      );
+    },
+    [setParams]
+  );
+  useEffect(() => {
+    if (search === q) return undefined;
+    const t = window.setTimeout(() => setParam({ q: search.trim() }), 300);
+    return () => window.clearTimeout(t);
+  }, [search, q, setParam]);
+
+  // A vendor in the address (from a vendor page) is shown by name.
+  useEffect(() => {
+    if (!vendorId) {
+      setVendor(null);
+      return undefined;
+    }
+    if (vendor?.id === vendorId) return undefined;
+    let alive = true;
+    if (access.read("vendors")) {
+      vendorApi.get(vendorId).then(
+        (v) => alive && setVendor({ id: v.id, name: v.name, vendorCode: v.vendorCode }),
+        () => alive && setVendor({ id: vendorId, name: `Vendor ${vendorId}`, vendorCode: "" })
+      );
+    } else setVendor({ id: vendorId, name: `Vendor ${vendorId}`, vendorCode: "" });
+    return () => {
+      alive = false;
+    };
+  }, [vendorId, vendor?.id, access]);
+
+  const [sortKey, direction] = sort.split(".") as [string, "asc" | "desc"];
+  const loader = useCallback(
+    () =>
+      ledgerApi.invoices({
+        status: view && view !== "overdue" ? view : undefined,
+        overdue: view === "overdue" ? "true" : undefined,
+        q: q || undefined,
+        vendorId: vendorId ?? undefined,
+        archived,
+        sort: sortKey,
+        direction,
+        page,
+        pageSize: PAGE_SIZE,
+      }),
+    [view, q, vendorId, archived, sortKey, direction, page]
+  );
+  const list = useLoad(loader);
+  const data = list.data;
+  const canPay = access.write("payments") && access.can("payments", "record");
+
+  const columns: Column<InvoiceListItem>[] = useMemo(
+    () => [
+      {
+        key: "inv",
+        label: "Invoice",
+        render: (i) => (
+          <Box sx={{ minWidth: 110 }}>
+            <Link component={RouterLink} to={`/purchasing/invoices/${i.invoiceId}`} underline="hover" sx={{ fontWeight: 600 }} onClick={(e) => e.stopPropagation()}>
+              {i.invoiceNumber}
+            </Link>
+            <Typography variant="caption" sx={{ display: "block", color: tokens.color.muted }}>
+              Ordered {formatDate(i.orderDate)}
+            </Typography>
+          </Box>
+        ),
+      },
+      { key: "vendor", label: "Vendor", render: (i) => <Box sx={{ minWidth: 120 }}>{i.vendorName ?? "—"}</Box> },
+      { key: "total", label: "Total", align: "right", render: (i) => formatCents(i.totalCents) },
+      { key: "paid", label: "Paid", align: "right", render: (i) => (i.scheduled ? formatCents(i.appliedCents) : "—") },
+      {
+        key: "open",
+        label: "Open",
+        align: "right",
+        render: (i) =>
+          i.openCents === null ? (
+            "—"
+          ) : (
+            <Box>
+              <Box sx={{ fontWeight: 600 }}>{formatCents(i.openCents)}</Box>
+              {i.heldCents > 0 && (
+                <Typography variant="caption" sx={{ color: tokens.tone.warn.fg, display: "block", whiteSpace: "nowrap" }}>
+                  {formatCents(i.heldCents)} on hold
+                </Typography>
+              )}
+            </Box>
+          ),
+      },
+      {
+        key: "due",
+        label: "Next due",
+        render: (i) => (
+          <Box sx={{ whiteSpace: "nowrap" }}>
+            {i.nextDueDate ? formatDate(i.nextDueDate) : "—"}
+            {i.overdueCents > 0 && (
+              <Typography variant="caption" sx={{ display: "block", color: tokens.tone.bad.fg }}>
+                {formatCents(i.overdueCents)} overdue
+              </Typography>
+            )}
+          </Box>
+        ),
+      },
+      {
+        key: "status",
+        label: "Status",
+        render: (i) => (
+          <Box sx={{ display: "flex", gap: 0.5, flexWrap: "wrap" }}>
+            <StatusChip {...invoiceStatus[i.status]} />
+            {i.needsResync && <StatusChip tone="warn" label="Total changed" title="The Invoice Tracker total differs from the schedule" />}
+            {i.balanceUnconfirmed && <StatusChip tone="neutral" label="Balance unconfirmed" />}
+            {i.isArchived && <StatusChip tone="neutral" label="Archived" />}
+          </Box>
+        ),
+      },
+    ],
+    []
+  );
+
+  return (
+    <Box>
+      <SectionHeader
+        title="Invoices"
+        description="Invoices are entered in the Invoice Tracker. Here you see what is paid, open, on hold and due, from the ledger."
+        actions={
+          canPay && (
+            <Button variant="contained" startIcon={<PaymentsIcon />} onClick={() => setPaying(true)}>
+              Record payment
+            </Button>
+          )
+        }
+      />
+      {canPay && <NotMovedBanner writeType="payments.record" />}
+      {data && (
+        <Box sx={{ mb: 2 }}>
+          <KpiRow>
+            <KpiTile label="Open" value={formatCents(data.totals.openCents)} note={`${data.total} ${data.total === 1 ? "invoice" : "invoices"} in this view`} />
+            <KpiTile label="Overdue" value={formatCents(data.totals.overdueCents)} tone={data.totals.overdueCents > 0 ? "bad" : undefined} note={`As of ${formatDate(data.asOf)}`} />
+            <KpiTile label="On hold" value={formatCents(data.totals.heldCents)} tone={data.totals.heldCents > 0 ? "warn" : undefined} note="Kept from being paid" />
+          </KpiRow>
+        </Box>
+      )}
+      <FilterBar
+        views={INVOICE_VIEWS.map((v) => ({ key: v.value || "all", label: v.label }))}
+        view={view || "all"}
+        onViewChange={(key) => setParam({ view: key === "all" ? "" : key })}
+        search={search}
+        onSearchChange={setSearch}
+        searchPlaceholder="Search invoice number or vendor"
+      />
+      <Box sx={{ display: "flex", flexWrap: "wrap", gap: 1.5, mt: 1.5, mb: 1.5 }}>
+        <Box sx={{ width: { xs: "100%", sm: 280 } }}>
+          <VendorPicker
+            value={vendor}
+            onChange={(v) => {
+              setVendor(v);
+              setParam({ vendorId: v ? String(v.id) : "" });
+            }}
+            label="Vendor"
+            includeInactive
+          />
+        </Box>
+        <Box sx={{ width: { xs: "100%", sm: 190 } }}>
+          <SelectField
+            label="Archived"
+            value={archived}
+            onChange={(v) => setParam({ archived: v === "exclude" ? "" : v })}
+            options={[
+              { value: "exclude", label: "Hide archived" },
+              { value: "include", label: "Include archived" },
+              { value: "only", label: "Only archived" },
+            ]}
+          />
+        </Box>
+        <Box sx={{ width: { xs: "100%", sm: 200 } }}>
+          <SelectField label="Sort" value={sort} onChange={(v) => setParam({ sort: v === "orderDate.desc" ? "" : v })} options={SORTS} />
+        </Box>
+      </Box>
+      {list.error && !data ? (
+        <ErrorState error={list.error} onRetry={list.reload} title="The invoice list could not be loaded." />
+      ) : (
+        <>
+          {list.error && <ErrorState error={list.error} onRetry={list.reload} title="The list could not be refreshed." />}
+          <DataTable
+            caption="Invoices"
+            rows={data?.items ?? []}
+            columns={columns}
+            rowKey={(i) => i.invoiceId}
+            loading={list.loading && !data}
+            onRowClick={(i) => navigate(`/purchasing/invoices/${i.invoiceId}`)}
+            empty={q || vendorId || view ? "No invoices match. Clear the search or pick another view." : "No invoices yet. Invoices entered in the Invoice Tracker appear here."}
+          />
+          {data && <Pager page={data.page} pageSize={data.pageSize} total={data.total} onPage={(p) => setParam({ page: p > 1 ? String(p) : "" })} />}
+        </>
+      )}
+      <PaymentDrawer open={paying} preset={vendor ? { vendor } : null} onClose={() => setPaying(false)} onSaved={() => list.reload()} />
+    </Box>
+  );
+}

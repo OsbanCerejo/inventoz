@@ -1,0 +1,94 @@
+// Calls to the ledger routes under /api/purchasing (invoices, payments, credits, refunds, holds, balances,
+// dashboard, reports, exports). Every write carries a request id (Idempotency-Key) made once per form.
+import axios from "axios";
+import { get, post, purchasingUrl, qs, withKey } from "../http";
+import type {
+  AgingReport,
+  Allocation,
+  Controls,
+  Dashboard,
+  Hold,
+  InvoiceDetail,
+  InvoiceList,
+  Statement,
+  Transaction,
+  TransactionDetail,
+  TransactionList,
+  VendorBalance,
+} from "./types";
+import type { Terms } from "../vendors/types";
+
+export interface InvoiceQuery {
+  vendorId?: number | string;
+  status?: string;
+  q?: string;
+  archived?: "include" | "exclude" | "only";
+  overdue?: "true";
+  sort?: string;
+  direction?: "asc" | "desc";
+  page?: number;
+  pageSize?: number;
+  asOf?: string;
+}
+
+export interface PaymentQuery {
+  vendorId?: number | string;
+  type?: string;
+  status?: string;
+  from?: string;
+  to?: string;
+  page?: number;
+  pageSize?: number;
+}
+
+type Body = Record<string, unknown>;
+
+export const ledgerApi = {
+  invoices: (query: InvoiceQuery) => get<InvoiceList>(`/invoices${qs({ ...query })}`),
+  invoice: (id: number) => get<InvoiceDetail>(`/invoices/${id}`),
+  captureTerms: (id: number, key: string, override?: Terms) => post<Body>(`/invoices/${id}/terms`, override ? { override } : {}, withKey(key)),
+  reschedule: (id: number, key: string, body: { reason: string; rows: Array<{ amountCents: number; dueDate: string }> }) =>
+    post<Body>(`/invoices/${id}/schedule`, body, withKey(key)),
+  syncTotal: (id: number, key: string) => post<{ invoiceId: number; changed: boolean; totalCents?: number; reason?: string }>(`/invoices/${id}/sync-total`, {}, withKey(key)),
+  syncBasisDate: (id: number, key: string) => post<Body>(`/invoices/${id}/basis-date`, {}, withKey(key)),
+
+  payments: (query: PaymentQuery) => get<TransactionList>(`/payments${qs({ ...query })}`),
+  payment: (id: number) => get<TransactionDetail>(`/payments/${id}`),
+  recordPayment: (key: string, body: { vendorId: number; amountCents: number; date?: string; method: string; reference?: string; note?: string; allocations?: Allocation[] }) =>
+    post<{ transaction: Transaction; applications: unknown[] }>("/payments", body, withKey(key)),
+  allocate: (id: number, key: string, body: { date?: string; allocations: Allocation[] }) => post<Body>(`/payments/${id}/allocations`, body, withKey(key)),
+  reverse: (id: number, key: string, body: { mode: "failed" | "reversed"; reason: string; date?: string }) =>
+    post<{ transaction: Transaction }>(`/payments/${id}/reverse`, body, withKey(key)),
+  unapply: (applicationId: number, key: string, body: { mode: "effective_today" | "correct_history"; reason: string }) =>
+    post<Body>(`/applications/${applicationId}/reverse`, body, withKey(key)),
+  recordCredit: (
+    key: string,
+    body: { vendorId: number; amountCents: number; date?: string; categoryCode: string; memoNumber?: string; reference?: string; note?: string; allocations?: Allocation[] }
+  ) => post<{ transaction: Transaction }>("/credits", body, withKey(key)),
+  recordRefund: (key: string, body: { refundOfId: number; amountCents: number; date?: string; method: string; reference?: string; note?: string }) =>
+    post<{ transaction: Transaction }>("/refunds", body, withKey(key)),
+  placeHold: (key: string, body: { invoiceId: number; obligationId?: number; amountCents?: number; reason: string; notes?: string }) =>
+    post<{ hold: Hold }>("/holds", body, withKey(key)),
+  releaseHold: (id: number, key: string, body: { reason: string }) => post<{ hold: Hold }>(`/holds/${id}/release`, body, withKey(key)),
+
+  vendorBalance: (vendorId: number) => get<VendorBalance>(`/balances/vendors/${vendorId}`),
+  statement: (vendorId: number, from?: string, to?: string) => get<Statement>(`/statements/vendors/${vendorId}${qs({ from, to })}`),
+  dashboard: () => get<Dashboard>("/dashboard"),
+  aging: (asOf?: string, vendorId?: number | string) => get<AgingReport>(`/reports/aging${qs({ asOf, vendorId })}`),
+  controls: () => get<Controls>("/reports/controls"),
+  /** CSV exports need the sign-in header, so they are fetched as a file and saved from memory. */
+  exportCsv: async (name: "payments" | "open-obligations" | "aging", params: Record<string, string | undefined> = {}): Promise<Blob> => {
+    try {
+      return (await axios.get<Blob>(purchasingUrl(`/exports/${name}${qs(params)}`), { responseType: "blob" })).data;
+    } catch (error) {
+      if (axios.isAxiosError(error) && error.response && error.response.data instanceof Blob) {
+        try {
+          error.response.data = JSON.parse(await error.response.data.text());
+        } catch {
+          error.response.data = {};
+        }
+      }
+      throw error;
+    }
+  },
+};

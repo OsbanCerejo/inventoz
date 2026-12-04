@@ -4,7 +4,8 @@
   "description": "",
   "main": "index.js",
   "scripts": {
-    "test": "echo \"Error: no test specified\" && exit 1",
+    "test": "node --test --test-concurrency=1 \"test/**/*.test.js\"",
+    "schema:baseline": "node scripts/db/export-baseline-schema.js",
     "start": "node start.js",
     "dev": "nodemon index.js",
     "create-admin": "node scripts/createAdmin.js",

@@ -1,0 +1,81 @@
+// Calls behind the Settings page: the owner's switches for each Purchasing area (admin only on the server), the
+// users list for named audiences, and a read-only check of whether bank details can work on this server.
+import axios from "axios";
+import { getApiUrl } from "../../config/api";
+import { get, put, toApiError } from "../http";
+import { vendorApi } from "../vendors/vendorApi";
+
+export type Mode = "off" | "read" | "write";
+export type Audience = "admins" | "named" | "permitted";
+export type Owner = "legacy_route" | "service" | "none";
+
+export interface Flag {
+  area: string;
+  mode: Mode;
+  audience: Audience;
+  namedUserIds: number[];
+  updatedBy: number | null;
+  updatedAt: string | null;
+  /** The last recorded change with its reason, when the server reports it (not yet: see the hand-off notes). */
+  lastChange?: { reason: string | null; userId: number | null; at: string | null } | null;
+}
+
+export interface AuthorityRow {
+  writeType: string;
+  owner: Owner;
+  stage: string | null;
+  approvalRef: string | null;
+  firstNewRecordAt: string | null;
+  changedBy: number | null;
+  changedAt: string | null;
+}
+
+export interface SettingsFlags {
+  flags: Record<string, Flag>;
+  writeAuthority: Record<string, AuthorityRow>;
+  environment: { enabled: boolean; writes: boolean; encryption?: { available: boolean } };
+}
+
+export interface AppUser {
+  id: number;
+  name: string;
+  username: string;
+  email: string;
+  role: string;
+  isActive: boolean;
+}
+
+export interface FlagChange {
+  mode: Mode;
+  audience: Audience;
+  namedUserIds?: number[];
+  reason: string;
+}
+
+/** Whether vendor bank details can be read and saved here: "missing" when the server has no encryption key. */
+export type KeyState = "available" | "missing" | "unknown";
+
+export const settingsApi = {
+  flags: () => get<SettingsFlags>("/settings/flags"),
+  setFlag: (area: string, change: FlagChange) =>
+    put<{ area: string; before: Omit<Flag, "area" | "updatedBy" | "updatedAt">; after: Omit<Flag, "area" | "updatedBy" | "updatedAt"> }>(
+      `/settings/flags/${encodeURIComponent(area)}`,
+      change
+    ),
+  users: async (): Promise<AppUser[]> => (await axios.get<AppUser[]>(getApiUrl("/api/users"))).data,
+  /**
+   * The server only says the key is missing when a bank-details request is made (503 encryption_unavailable), and
+   * only while Vendors and bank details are on for this user. Reads one vendor's masked list; nothing is revealed
+   * or recorded. "unknown" when there is no vendor to ask about or the answer says nothing about the key.
+   */
+  bankingKey: async (): Promise<KeyState> => {
+    const list = await vendorApi.list({ status: "all", pageSize: 1 });
+    if (!list.items.length) return "unknown";
+    try {
+      await vendorApi.bankAccounts(list.items[0].id);
+      return "available";
+    } catch (error) {
+      return toApiError(error).code === "encryption_unavailable" ? "missing" : "unknown";
+    }
+  },
+};
