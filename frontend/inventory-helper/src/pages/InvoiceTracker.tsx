@@ -143,6 +143,8 @@ type Invoice = {
   paymentFieldsEditable?: boolean;
   purchasingInvoiceUrl?: string | null;
   ledgerPayments?: LedgerPayment[];
+  totalChangeAwaitingDecision?: number | null;
+  keptNotOwed?: number;
   invoiceAttachmentAvailable?: boolean;
   invoiceAttachmentOriginalName?: string | null;
   invoiceAttachmentMimeType?: string | null;
@@ -276,6 +278,10 @@ const emptyForm = {
   paymentFieldsEditable: true,
   purchasingInvoiceUrl: "",
   ledgerPayments: [] as LedgerPayment[],
+  // Items added later (decision R2-5): a changed total waiting for a decision in Purchasing, and any amount kept
+  // out of what is owed there.
+  totalChangeAwaitingDecision: null as number | null,
+  keptNotOwed: 0,
   invoiceAttachmentAvailable: false,
   invoiceAttachmentOriginalName: "",
   invoiceAttachmentMimeType: "",
@@ -612,6 +618,9 @@ function InvoiceTracker() {
     paymentFieldsEditable: detail.paymentsInPurchasing ? Boolean(detail.paymentFieldsEditable) : true,
     purchasingInvoiceUrl: detail.purchasingInvoiceUrl || "",
     ledgerPayments: Array.isArray(detail.ledgerPayments) ? detail.ledgerPayments : [],
+    totalChangeAwaitingDecision:
+      detail.totalChangeAwaitingDecision === null || detail.totalChangeAwaitingDecision === undefined ? null : Number(detail.totalChangeAwaitingDecision),
+    keptNotOwed: Number(detail.keptNotOwed || 0),
     invoiceAttachmentAvailable: !!detail.invoiceAttachmentAvailable,
     invoiceAttachmentOriginalName: detail.invoiceAttachmentOriginalName || "",
     invoiceAttachmentMimeType: detail.invoiceAttachmentMimeType || "",
@@ -2291,6 +2300,18 @@ function InvoiceTracker() {
                             Payments are recorded in Purchasing. Add Payment and Mark Paid save there. To cancel a payment, open it
                             in Purchasing: someone allowed to reverse payments cancels it there, with a reason.
                           </Alert>
+                        )}
+                        {form.paymentsInPurchasing && form.totalChangeAwaitingDecision !== null && (
+                          <Alert severity="warning" sx={{ mb: 1.5, py: 0, "& .MuiAlert-message": { fontSize: 12 } }}>
+                            The total changed by {form.totalChangeAwaitingDecision < 0 ? "−" : "+"}$
+                            {Math.abs(form.totalChangeAwaitingDecision).toFixed(2)} (items added later), and what&apos;s owed hasn&apos;t changed. Someone
+                            with Purchasing access decides whether it should; until then nothing changes here.
+                          </Alert>
+                        )}
+                        {form.paymentsInPurchasing && form.keptNotOwed !== 0 && (
+                          <Typography sx={{ mb: 1, fontSize: 12, color: "text.secondary" }}>
+                            ${form.keptNotOwed.toFixed(2)} of this invoice&apos;s total isn&apos;t owed (decided in Purchasing, with the reason there).
+                          </Typography>
                         )}
 
                         {markPaidOpen && (

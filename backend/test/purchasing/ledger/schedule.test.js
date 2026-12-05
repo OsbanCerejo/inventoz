@@ -307,7 +307,8 @@ test("an Invoice Tracker item change shows in needsResync (not a failed control)
 
   const c = await ledger.query.controls();
   assert.deepEqual(c.checks.filter((x) => !x.ok), []);
-  assert.deepEqual(c.needsResync, [{ invoiceId: inv, invoiceNumber: c.needsResync[0].invoiceNumber, vendorId: v, totalCents: 7000, scheduledCents: 10000, differenceCents: -3000 }]);
+  // keptCents (decision R2-5): what was already decided isn't owed; the difference is total − kept − scheduled.
+  assert.deepEqual(c.needsResync, [{ invoiceId: inv, invoiceNumber: c.needsResync[0].invoiceNumber, vendorId: v, totalCents: 7000, keptCents: 0, scheduledCents: 10000, differenceCents: -3000 }]);
   assert.equal((await ledger.query.invoiceSummary(inv)).needsResync, true);
 
   const r = await ledger.syncInvoiceTotal({ requestId: rid("sync"), invoiceId: inv }, ADMIN);

@@ -17,6 +17,14 @@ export const formatDate = (iso: string | null | undefined): string => {
   return `${MONTHS[Number(m[2]) - 1]} ${Number(m[3])}, ${m[1]}`;
 };
 
+/** The local date of an ISO timestamp: "2026-12-05T03:16:00Z" in New York → "Dec 4, 2026" (formatDate would say Dec 5). */
+export const formatLocalDate = (iso: string | null | undefined): string => {
+  if (!iso) return "—";
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return iso;
+  return `${MONTHS[d.getMonth()]} ${d.getDate()}, ${d.getFullYear()}`;
+};
+
 /** An ISO timestamp in local time: "Dec 4, 2026, 3:05 PM". */
 export const formatDateTime = (iso: string | null | undefined): string => {
   if (!iso) return "—";

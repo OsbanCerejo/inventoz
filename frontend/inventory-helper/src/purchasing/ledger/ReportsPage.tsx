@@ -120,7 +120,7 @@ function ControlsPanel() {
           </Box>
           {c.needsResync.length > 0 && (
             <Alert severity="info" sx={{ mt: 1.5 }}>
-              {c.needsResync.length} {c.needsResync.length === 1 ? "invoice's" : "invoices'"} total changed in the Invoice Tracker. Open the invoice to update its schedule.
+              {c.needsResync.length} {c.needsResync.length === 1 ? "invoice's" : "invoices'"} total changed in the Invoice Tracker. Open the invoice to decide whether the difference is owed.
             </Alert>
           )}
         </>

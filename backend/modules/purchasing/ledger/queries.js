@@ -22,6 +22,7 @@ const {
   AGING,
   emptyBuckets,
   invoiceTotals,
+  keptTotals,
   OBLIGATION_COLUMNS,
   shapeObligation,
   HOLD_COLUMNS,
@@ -72,7 +73,7 @@ const createLedgerQueries = ({ sequelize, today = () => todayNY() }) => {
    * holds, applied amounts by transaction type and current Invoice Tracker totals.
    */
   const loadState = async ({ vendorId = null, invoiceIds = null, transaction = null } = {}) => {
-    if (invoiceIds && !invoiceIds.length) return { invoices: [], rows: [], holds: [], byType: new Map(), totals: new Map(), moved: false };
+    if (invoiceIds && !invoiceIds.length) return { invoices: [], rows: [], holds: [], byType: new Map(), totals: new Map(), kept: new Map(), moved: false };
     const f = (alias) =>
       [vendorId ? `${alias}.vendorId = :vendorId` : null, invoiceIds ? `${alias}.invoiceId IN (:invoiceIds)` : null].filter(Boolean);
     const where = (parts) => (parts.length ? `AND ${parts.join(" AND ")}` : "");
@@ -117,6 +118,7 @@ const createLedgerQueries = ({ sequelize, today = () => todayNY() }) => {
     });
     const ids = invoices.map((i) => i.id);
     const totals = await invoiceTotals(sequelize, vendorId || invoiceIds ? ids : null, transaction);
+    const kept = await keptTotals(sequelize, vendorId || invoiceIds ? ids : null, transaction);
     const [authority] = await q("SELECT owner FROM purchasingAuthority WHERE writeType = 'invoice.payment_status_fields'", {}, transaction);
     return {
       moved: Boolean(authority && authority.owner === "service"),
@@ -125,11 +127,12 @@ const createLedgerQueries = ({ sequelize, today = () => todayNY() }) => {
       holds: holds.map(shapeHold),
       byType,
       totals,
+      kept,
     };
   };
 
   /** Engine-equivalent invoice summary from loaded state. */
-  const summarize = (inv, rows, holds, typeSums, totalCents, asOf, moved = false) => {
+  const summarize = (inv, rows, holds, typeSums, totalCents, asOf, moved = false, keptCents = 0) => {
     const sorted = [...rows].sort(byDue);
     const t = typeSums || { payment: 0, credit_memo: 0, legacy_settlement: 0, lastOn: null };
     const obligationCents = sum(sorted, (r) => r.amountCents);
@@ -162,7 +165,9 @@ const createLedgerQueries = ({ sequelize, today = () => todayNY() }) => {
       termsLabel: termsLib.describeTerms(inv.terms),
       totalCents,
       scheduledCents: obligationCents,
-      needsResync: totalCents !== obligationCents,
+      // Differences someone decided to keep out of what is owed (decision R2-5); the schedule follows total − kept.
+      keptCents,
+      needsResync: totalCents - keptCents !== obligationCents,
       appliedCents,
       appliedByType: { paymentCents: t.payment, creditCents: t.credit_memo, legacySettlementCents: t.legacy_settlement },
       openCents,
@@ -184,7 +189,7 @@ const createLedgerQueries = ({ sequelize, today = () => todayNY() }) => {
     const rowsBy = groupBy(state.rows, "invoiceId");
     const holdsBy = groupBy(state.holds, "invoiceId");
     return state.invoices.map((inv) =>
-      summarize(inv, rowsBy.get(inv.id) || [], holdsBy.get(inv.id) || [], state.byType.get(inv.id), state.totals.get(inv.id) || 0, asOf, state.moved)
+      summarize(inv, rowsBy.get(inv.id) || [], holdsBy.get(inv.id) || [], state.byType.get(inv.id), state.totals.get(inv.id) || 0, asOf, state.moved, state.kept.get(inv.id) || 0)
     );
   };
 
@@ -672,10 +677,18 @@ const createLedgerQueries = ({ sequelize, today = () => todayNY() }) => {
       badSched.length ? badSched.map((s) => s.invoiceNumber).join(", ") : `${schedSums.length} invoices`
     );
     const totals = await invoiceTotals(sequelize, null, transaction);
+    const keptBy = await keptTotals(sequelize, null, transaction);
     const needsResync = schedSums
-      .map((s) => ({ invoiceId: s.invoiceId, invoiceNumber: s.invoiceNumber, vendorId: s.vendorId, totalCents: totals.get(s.invoiceId) || 0, scheduledCents: cents(s.s) }))
-      .filter((s) => s.totalCents !== s.scheduledCents)
-      .map((s) => ({ ...s, differenceCents: s.totalCents - s.scheduledCents }));
+      .map((s) => ({
+        invoiceId: s.invoiceId,
+        invoiceNumber: s.invoiceNumber,
+        vendorId: s.vendorId,
+        totalCents: totals.get(s.invoiceId) || 0,
+        keptCents: keptBy.get(s.invoiceId) || 0,
+        scheduledCents: cents(s.s),
+      }))
+      .filter((s) => s.totalCents - s.keptCents !== s.scheduledCents)
+      .map((s) => ({ ...s, differenceCents: s.totalCents - s.keptCents - s.scheduledCents }));
 
     const vendorIds = dash.vendors.map((v) => v.vendorId);
     const stmts = await statementLines(vendorIds, transaction);
@@ -839,10 +852,22 @@ const createLedgerQueries = ({ sequelize, today = () => todayNY() }) => {
     );
     const holds = await q(`SELECT ${HOLD_COLUMNS} FROM paymentHolds WHERE invoiceId = :id ORDER BY id`, { id }, transaction);
     const items = await q(
-      "SELECT sku, itemName, quantity, unitPrice FROM invoiceTrackerInvoiceItems WHERE invoiceId = :id ORDER BY id",
+      `SELECT sku, itemName, quantity, unitPrice, addedRetroactively, retroactivelyAddedAt FROM invoiceTrackerInvoiceItems
+        WHERE invoiceId = :id ORDER BY id`,
       { id },
       transaction
     );
+    let kept = [];
+    if (summary.scheduled) {
+      kept = await q(
+        `SELECT k.id, k.amount, k.invoiceTotal, k.scheduledTotal, k.reason, k.status, k.createdAt, k.cancelledAt, k.cancelReason,
+                COALESCE(c.name, c.username) AS createdByName, COALESCE(x.name, x.username) AS cancelledByName
+           FROM invoiceKeptDifferences k LEFT JOIN Users c ON c.id = k.createdBy LEFT JOIN Users x ON x.id = k.cancelledBy
+          WHERE k.invoiceId = :id ORDER BY k.id`,
+        { id },
+        transaction
+      );
+    }
     return {
       ...summary,
       scheduleHistory: all.map((o) => shapeObligation(o, 0)).map(({ appliedCents, openCents, ...o }) => o),
@@ -860,10 +885,27 @@ const createLedgerQueries = ({ sequelize, today = () => todayNY() }) => {
         reversalReason: a.reversalReason,
       })),
       allHolds: holds.map(shapeHold),
+      // Decisions on a changed total (R2-5): differences kept out of what is owed, active and cancelled.
+      keptDifferences: kept.map((k) => ({
+        id: k.id,
+        amountCents: cents(k.amount),
+        invoiceTotalCents: cents(k.invoiceTotal),
+        scheduledCents: cents(k.scheduledTotal),
+        reason: k.reason,
+        status: k.status,
+        createdAt: k.createdAt,
+        createdByName: k.createdByName || null,
+        cancelledAt: k.cancelledAt,
+        cancelReason: k.cancelReason,
+        cancelledByName: k.cancelledByName || null,
+      })),
       items: items.map((i) => ({
         sku: i.sku,
         itemName: i.itemName,
         quantity: i.quantity,
+        // Added later with the Invoice Tracker's retroactive items button (after the invoice was received).
+        addedLater: Boolean(i.addedRetroactively),
+        addedLaterAt: i.addedRetroactively ? i.retroactivelyAddedAt : null,
         ...(includeUnitPrices ? { unitPriceCents: cents(i.unitPrice), lineTotalCents: cents(i.unitPrice) * i.quantity } : {}),
       })),
     };

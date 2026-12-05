@@ -9,7 +9,7 @@ import { usePurchasingAccess } from "../context";
 import { useLoad } from "../shared/useLoad";
 import { ErrorState, LoadingState } from "../shared/states";
 import { DetailList, Panel } from "../shared/Panel";
-import { formatDate } from "../shared/dates";
+import { formatDate, formatLocalDate } from "../shared/dates";
 import { ledgerApi } from "./ledgerApi";
 import { BUCKET_LABELS, TERMS_SOURCE, TYPE_LABELS, bucketStatus, holdReasonLabel, invoiceStatus } from "./format";
 import { NotMovedBanner } from "./LedgerNotice";
@@ -19,9 +19,10 @@ import { CreditDrawer } from "./drawers/CreditDrawer";
 import { HoldDrawer, ScheduleDrawer } from "./drawers/InvoiceDrawers";
 import { UnapplyDrawer } from "./drawers/TransactionDrawers";
 import { LedgerActionDrawer } from "./drawers/LedgerActionDrawer";
+import { KeptDifferencesPanel, LaterItemsPanel, TotalChangedPanel } from "./TotalChange";
 import type { Hold, InvoiceApplication, InvoiceDetail as Detail, Obligation } from "./types";
 
-type Open = null | "pay" | "credit" | "hold" | "schedule" | "capture" | "sync" | "basis" | { release: Hold } | { unapply: InvoiceApplication };
+type Open = null | "pay" | "credit" | "hold" | "schedule" | "capture" | "basis" | { release: Hold } | { unapply: InvoiceApplication };
 
 export default function InvoiceDetail({ isAdmin }: { isAdmin: boolean }) {
   const { invoiceId } = useParams();
@@ -60,6 +61,9 @@ export default function InvoiceDetail({ isAdmin }: { isAdmin: boolean }) {
   const obligations = d.obligations ?? [];
   const waiting = obligations.some((o) => !o.dueDate && o.openCents > 0);
   const reloadAll = () => inv.reload();
+  // Items added later (decision R2-5): their stock is added with the permission employees receive with.
+  const hasLaterItems = (d.items ?? []).some((i) => i.addedLater);
+  const canAddStock = access.write("invoices") && access.can("invoiceTracker", "edit");
 
   const lineColumns: Column<Obligation>[] = [
     { key: "seq", label: "Line", render: (o) => o.seq },
@@ -184,21 +188,7 @@ export default function InvoiceDetail({ isAdmin }: { isAdmin: boolean }) {
           This invoice has no payment schedule in Purchasing yet. Setting it up uses the vendor&apos;s terms on the order date (or the Invoice Tracker due date).
         </Alert>
       )}
-      {d.needsResync && (
-        <Alert
-          severity="warning"
-          sx={{ mb: 2 }}
-          action={
-            canSchedule ? (
-              <Button color="inherit" size="small" onClick={() => setOpen("sync")}>
-                Update schedule
-              </Button>
-            ) : undefined
-          }
-        >
-          Total changed in the Invoice Tracker – update schedule. The invoice now totals {formatCents(d.totalCents)}; the schedule is for {formatCents(d.scheduledCents ?? 0)}.
-        </Alert>
-      )}
+      {d.needsResync && <TotalChangedPanel invoice={d} canDecide={canSchedule} onChanged={reloadAll} />}
       {d.balanceUnconfirmed && (
         <Alert severity="info" sx={{ mb: 2 }}>
           This balance was brought over from the Invoice Tracker and hasn&apos;t been confirmed yet.
@@ -274,6 +264,7 @@ export default function InvoiceDetail({ isAdmin }: { isAdmin: boolean }) {
             </Box>
           </Panel>
         )}
+        {(d.keptDifferences?.length ?? 0) > 0 && <KeptDifferencesPanel invoice={d} canDecide={canSchedule} onChanged={reloadAll} />}
         {legacy && (
           <Panel title="Invoice Tracker" subtitle="What the Invoice Tracker shows. Purchasing doesn't change it.">
             <DetailList
@@ -296,7 +287,20 @@ export default function InvoiceDetail({ isAdmin }: { isAdmin: boolean }) {
                 maxHeight={320}
                 columns={[
                   { key: "sku", label: "SKU", render: (i) => i.sku ?? "—" },
-                  { key: "name", label: "Item", render: (i) => <Box sx={{ minWidth: 160 }}>{i.itemName ?? "—"}</Box> },
+                  {
+                    key: "name",
+                    label: "Item",
+                    render: (i) => (
+                      <Box sx={{ minWidth: 160 }}>
+                        {i.itemName ?? "—"}
+                        {i.addedLater && (
+                          <Box sx={{ mt: 0.5 }}>
+                            <StatusChip tone="info" label={`Added later${i.addedLaterAt ? ` ${formatLocalDate(i.addedLaterAt)}` : ""}`} />
+                          </Box>
+                        )}
+                      </Box>
+                    ),
+                  },
                   { key: "qty", label: "Quantity", align: "right", render: (i) => i.quantity },
                   ...(d.items?.[0]?.unitPriceCents !== undefined
                     ? [
@@ -309,6 +313,7 @@ export default function InvoiceDetail({ isAdmin }: { isAdmin: boolean }) {
             </Box>
           </Panel>
         )}
+        {hasLaterItems && <LaterItemsPanel invoiceId={d.invoiceId} canAddStock={canAddStock} />}
       </Box>
 
       {vendor && (
@@ -332,19 +337,6 @@ export default function InvoiceDetail({ isAdmin }: { isAdmin: boolean }) {
         onClose={close}
         onConfirm={async (_, key) => {
           await ledgerApi.captureTerms(d.invoiceId, key);
-          reloadAll();
-        }}
-      />
-      <LedgerActionDrawer
-        open={open === "sync"}
-        title="Update schedule to the new total"
-        subtitle={`Invoice ${d.invoiceNumber}`}
-        description={`The Invoice Tracker total is ${formatCents(d.totalCents)}; the schedule is for ${formatCents(d.scheduledCents ?? 0)}. A lower total comes off the latest due lines; a higher one goes on the last open line.`}
-        confirmLabel="Update schedule"
-        writeType={null}
-        onClose={close}
-        onConfirm={async (_, key) => {
-          await ledgerApi.syncTotal(d.invoiceId, key);
           reloadAll();
         }}
       />

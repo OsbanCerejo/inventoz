@@ -55,14 +55,18 @@ These come from the Nov 30 copy and from the tests. Each is in the code and has 
 | Rehearsal on the Nov 30 copy (local, scratch copy dropped afterwards) | 416 invoices scheduled, 331 legacy settlements for $4,350,573.83, **0** Invoice Tracker fields changed, 0 blocked, every check passed, 3.3 seconds |
 | 3, 4 Invoice Tracker buttons and screen through the ledger | Built and tested (Dec 4). Add Payment, a new **Mark Paid** button, creating and editing an invoice all save through the ledger after the move; the payment fields are locked ("Changed in Purchasing"); the trash icon is a "Cancel in Purchasing" link (R2-1 B). Before the move nothing changes: the screen asks `GET /invoice-tracker/payment-mode` and every existing Invoice Tracker test passes unchanged. Tests: `test/invoiceTracker/after-move.test.js` (14), `test/purchasing/ledger/legacy-reverse.test.js` (6), browser test `e2e/invoice-tracker-after-move.e2e.test.js` (7) |
 | 9 FB-014 Cancel an old Invoice Tracker payment in Purchasing | Built and tested: the payment's page in Purchasing shows **Reverse** for it, for people with the payments-reverse permission only, with a reason of 3 characters or more; always "reversed", never "failed". The vendor statement shows the cancellation as its own line, "Earlier payment cancelled" |
+| R2-5 Changed totals and items added later | Built and tested (Dec 4), see the section below |
 | 9 FB-012 Mark paid in Purchasing, FB-013 move a payment to another invoice | Not started |
 | Full run, Dec 4 evening | Backend 318 of 318, browser 50 of 50, none skipped |
+| Full run, Dec 4 night (with R2-5) | Backend 334 of 334, browser 58 of 58, none skipped. One older test had checked the exact fields of the control report's "total changed" list; it now expects the new `keptCents` field too (still an exact match) |
 
 ## Found and fixed while testing (Dec 4)
 
 | Finding | Fix | Test that now guards it |
 | --- | --- | --- |
 | After an old Invoice Tracker payment was cancelled, the vendor statement still subtracted it, so the statement no longer ended at what the vendor is owed (control check 9 failed) | The statement adds an "Earlier payment cancelled" line, as it already did for payments and credits; the reference model too | `legacy-reverse.test.js` (statement line and all checks). The randomized ledger test now also cancels old payments: with the old code it failed on 2 of 3 seeds, with the fix 5 of 5 pass |
+| Marking the existing inbound rows that came from the retroactive button: an original row with the same SKU and price, made in the same second as the item, matched too, so its stock could have been added twice | The match also requires that the row wasn't received before the item was added (an original row always was: the invoice can only be reopened after receipt). Still exactly 131 rows on the Nov 30 copy | `later-items.test.js` (the migration marks exactly the rows the button made, not the original one) |
+| The new panels showed the day of a timestamp in UTC: an item added at 10:16 PM New York time on Dec 4 showed "Added later Dec 5" | Timestamps are shown as their local day (`formatLocalDate`). Older Purchasing screens have the same slip for "Inactive since" and the vendor list's "Changed" (not changed here) | `e2e/total-change.e2e.test.js` (the date shown equals the local day of the timestamp) |
 | The Invoice Tracker decided "moved" by who records payments, while the projection and the field guard look at who owns the payment fields. Only the move changes them, together, so production could not disagree, but a Purchasing browser test that sets payments to Purchasing without the move did | The Invoice Tracker uses the projection's signal | `after-move.test.js` (a setting alone leaves the Invoice Tracker as today) and the existing Purchasing browser test, unchanged |
 
 ## Rules chosen while building the Invoice Tracker part (Dec 4)
@@ -74,13 +78,37 @@ Each is in the code and has a test. The owner can change any of them before the 
 | A payment is dated after today (New York date) | Refused, nothing saved | A future payment is a typing error and breaks the as-of reports |
 | A new invoice typed as "partial" | Its first payment is dated with the new "First Payment Date" field, or today when left blank | The old screen dated it with the due date (the known quirk above) |
 | The invoice's total goes up or down | The schedule follows in the same save. Going below what is already paid is refused: "This invoice has $X in payments, more than its new total $Y. Ask someone with Purchasing access to cancel or move a payment first." | The ledger can't hold more paid than owed |
-| Items added later to an old invoice (the retroactive items button) | Doesn't change what is owed; Purchasing lists the invoice as "total changed" | That button is for records only (stock and price history), so it shouldn't move money. **Needs the owner's confirmation** |
+| Items added later to an old invoice (the retroactive items button) | Doesn't change what is owed by itself. The invoice stays as it was (paid stays paid); Purchasing flags it as "total changed" and asks what to do. See "Changed totals and items added later" below | **Decided Dec 4 by the owner (R2-5)** |
 | The vendor is changed | Without payments, the schedule moves to the new vendor and the due dates stay. With payments, refused ("cancel or move the payments first") | A payment belongs to the vendor it was paid to |
 | The received date is set or changed | Terms counted from receipt get their due date | Same as Purchasing |
 | The order date is changed | Due dates don't move | A due date already shown to staff shouldn't jump; Purchasing can change it |
 | A $0 invoice (no priced lines yet) | Its payment status, dates and amount are still set in the Invoice Tracker, as today. Once it has a total, the ledger decides | Same rule as the move |
 | A save that leaves out the payment fields | Keeps them as they are | Before the move such a save cleared them to "unpaid"; after it the ledger owns them |
 | Someone without the payments-reverse permission clicks "Cancel in Purchasing" | They see the payment only if Purchasing is open to them, and never a Reverse button; the server refuses them too (tested) | Only people allowed to reverse payments may cancel one (R2-1 B) |
+
+## Changed totals and items added later (decision R2-5, Dec 4)
+
+The owner: "keep it paid and flag it as changed and ask what to do. also give an option to add the inventory for
+newly added sku because of which the invoice was changed".
+
+**Example from the Nov 30 copy.** One invoice, paid, originally $35,921.00. On Oct 21–23 2026, 131 items worth
+$49,295.17 were added with the retroactive items button, so its total is now $85,216.17. After the move it stays
+paid and Purchasing asks: keep it as paid (with a reason), or add $49,295.17 to what's owed. Its 131 new items are
+still waiting in the inbound queue; once received, their stock can be added if they were never counted.
+
+| Part | What it does |
+| --- | --- |
+| The question | On the invoice page in Purchasing: "The total changed. What should happen?", with the items added later and two buttons. **Keep it as paid** (or "Keep what's owed as it is" when not paid) needs a reason; the difference is recorded as not owed and the question goes away. **Add $X to what's owed** puts the difference on the schedule; a paid invoice becomes partly paid. Same permission as changing a schedule (payments.record) |
+| Undo | A kept difference can be undone with a reason. The question comes back; the decision stays in the history ("Changes to the total") |
+| A further change | Asks again, about that change only. What is owed is always the total less the active kept differences |
+| The Invoice Tracker | Its window says "The total changed by +$X (items added later)… Someone with Purchasing access decides". After "keep", it says "$X of this invoice's total isn't owed (decided in Purchasing, with the reason there)". It changes nothing itself |
+| The move | Treats a kept difference the same way: it pays what is owed (total less kept). An invoice whose total changed after it got a schedule blocks the move until someone decides |
+| Stock for items added later | They are received as before, without stock (the invoice is record-only from then on). Once received, the "Items added later" panel offers **Add to stock** per item and "Add all N received to stock". It adds what was received, once per item, in one transaction, with a stock log line per item and an audit event. Not before receipt (the counted quantity isn't known), never twice, never for the invoice's original items, and not on an invoice that added stock when it was received. It can't be undone in Purchasing; a mistake is corrected with a stock adjustment. Permission: the one used to receive today (invoiceTracker.edit) |
+| Database (migration 070) | New table `invoiceKeptDifferences` (amount, total and schedule then, reason, status, who and when, cancel reason). New columns on `invoiceTrackerInboundRows`: `addedRetroactively`, `stockAddedQty`, `stockAddedAt`, `stockAddedBy`. Existing rows are marked by matching them to their items: on the Nov 30 copy exactly the 131 rows of that one invoice. Its undo refuses once a decision or a stock addition exists |
+
+Tests: `test/purchasing/ledger/total-change.test.js` (9), `test/purchasing/receiving/later-items.test.js` (7),
+browser test `e2e/total-change.e2e.test.js` (8: the Invoice Tracker note before and after, the question, keep with
+a reason, add to stock, undo, add to what's owed).
 
 ## How it is tested
 
@@ -106,3 +134,4 @@ Each is in the code and has a test. The owner can change any of them before the 
 | R2-2 | Vendor merges: a vendor that has payments in the ledger can't be merged today (FB-011). Do the vendor cleanup before the move, or build merging with payments | open |
 | R2-3 | Archived invoices: left out of balances and listed in the report (proposed) | open |
 | R2-4 | A typed due date on an invoice whose vendor has terms: which wins | open |
+| R2-5 | Items added later to a paid invoice | **Decided Dec 4 by the owner:** it stays paid, is flagged as "total changed", and Purchasing asks what to do (keep it, with a reason, or add the difference to what's owed). Stock for the items added later can be added once they are received |

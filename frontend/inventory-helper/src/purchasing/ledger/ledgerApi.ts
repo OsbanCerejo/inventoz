@@ -10,6 +10,7 @@ import type {
   Hold,
   InvoiceDetail,
   InvoiceList,
+  LaterItems,
   Statement,
   Transaction,
   TransactionDetail,
@@ -51,6 +52,19 @@ export const ledgerApi = {
     post<Body>(`/invoices/${id}/schedule`, body, withKey(key)),
   syncTotal: (id: number, key: string) => post<{ invoiceId: number; changed: boolean; totalCents?: number; reason?: string }>(`/invoices/${id}/sync-total`, {}, withKey(key)),
   syncBasisDate: (id: number, key: string) => post<Body>(`/invoices/${id}/basis-date`, {}, withKey(key)),
+  /** Decision R2-5: the changed total is kept out of what is owed. `expectedTotalCents` is the total on screen. */
+  keepDifference: (id: number, key: string, body: { expectedTotalCents: number; reason: string }) =>
+    post<{ invoiceId: number; keptId: number; differenceCents: number }>(`/invoices/${id}/keep-difference`, body, withKey(key)),
+  cancelKeptDifference: (id: number, keptId: number, key: string, body: { reason: string }) =>
+    post<Body>(`/invoices/${id}/kept-differences/${keptId}/cancel`, body, withKey(key)),
+  /** Items added later to the invoice and their stock (receiving). */
+  laterItems: (id: number) => get<LaterItems>(`/receiving/invoices/${id}/later-items`),
+  addLaterStock: (id: number, key: string, rowIds: number[]) =>
+    post<{ invoiceId: number; rows: Array<{ rowId: number; sku: string; addedQty: number; stockBefore: number; stockAfter: number }> }>(
+      `/receiving/invoices/${id}/later-items/add-stock`,
+      { rowIds },
+      withKey(key)
+    ),
 
   payments: (query: PaymentQuery) => get<TransactionList>(`/payments${qs({ ...query })}`),
   payment: (id: number) => get<TransactionDetail>(`/payments/${id}`),

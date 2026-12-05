@@ -317,6 +317,10 @@ const createInvoiceTrackerAdapter = ({ sequelize, authority, today = () => today
       noBalance,
       totalPaidCents: s ? s.appliedCents : 0,
       openCents: s ? s.openCents : totalCents,
+      // Decision R2-5: a total that changed without the schedule (items added later) waits for someone in
+      // Purchasing to decide; a difference they kept out of what is owed is shown, with nothing else changing.
+      totalChangeCents: s && s.needsResync ? totalCents - s.keptCents - s.scheduledCents : null,
+      keptCents: s ? s.keptCents : 0,
       purchasingInvoiceUrl: `/purchasing/invoices/${invoiceId}`,
       payments: rows.map((r) => {
         const from = r.type === "legacy_settlement" ? old.get(Number((LEGACY_ROW.exec(r.note || "") || [])[1])) : null;

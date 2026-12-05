@@ -28,6 +28,7 @@ const {
   byDue,
   holdAllocation,
   invoiceTotals,
+  keptTotals,
   lockVendor,
   lockInvoices,
   loadObligations,
@@ -907,7 +908,9 @@ const createLedgerService = (options) => {
         } else if (invoice.paymentDueBy) chosen = { terms: terms.legacyTerms(invoice.paymentDueBy), source: "legacy_due_date", agreementId: null };
         else chosen = { terms: terms.NO_TERMS, source: "none", agreementId: null };
       }
-      const totalCents = (await invoiceTotals(sequelize, [invoiceId], transaction)).get(invoiceId) || 0;
+      // A re-capture keeps the differences someone decided to keep out of what is owed (R2-5) out of the new schedule.
+      const keptCents = existing ? (await keptTotals(sequelize, [invoiceId], transaction)).get(invoiceId) || 0 : 0;
+      const totalCents = ((await invoiceTotals(sequelize, [invoiceId], transaction)).get(invoiceId) || 0) - keptCents;
       const rows = terms.generateRows(invoice, chosen.terms, totalCents).map((r) => ({
         ...r,
         dueDateSource: chosen.source === "legacy_due_date" ? "legacy" : "terms",
@@ -991,8 +994,9 @@ const createLedgerService = (options) => {
 
   /**
    * Brings the schedule in line with the invoice's current total (the Invoice Tracker owns invoice lines
-   * today). Decreases come off the latest-due open lines; increases go on the last open line (or follow the
-   * terms when nothing is open). Refused with 409 below_applied when the new total is below what is applied.
+   * today), less any difference kept out of what is owed (keepTotalDifference). Decreases come off the latest-due
+   * open lines; increases go on the last open line (or follow the terms when nothing is open). Refused with 409
+   * below_applied when the new total is below what is applied.
    */
   const syncInvoiceTotal = (input, actor) =>
     command("syncInvoiceTotal", input, actor, async (transaction, ctx) => {
@@ -1000,7 +1004,8 @@ const createLedgerService = (options) => {
       const { invoice } = await lockInvoiceForCommand(invoiceId, transaction);
       const captured = await loadTerms(invoiceId, transaction, { lock: true });
       if (!captured) return { invoiceId, changed: false, reason: "not_scheduled" };
-      const newTotal = (await invoiceTotals(sequelize, [invoiceId], transaction)).get(invoiceId) || 0;
+      const keptCents = (await keptTotals(sequelize, [invoiceId], transaction)).get(invoiceId) || 0;
+      const newTotal = ((await invoiceTotals(sequelize, [invoiceId], transaction)).get(invoiceId) || 0) - keptCents;
       const rows = await loadObligations(sequelize, transaction, [invoiceId], { lock: true });
       const scheduled = sum(rows, (r) => r.amountCents);
       const applied = sum(rows, (r) => r.appliedCents);
@@ -1057,6 +1062,81 @@ const createLedgerService = (options) => {
     });
 
   /**
+   * Decision R2-5: the invoice total changed (for example items added later with the Invoice Tracker's retroactive
+   * button) and someone decided the difference is not owed: the invoice stays as it is ("keep it as paid"). The
+   * difference is recorded with the reason, and the schedule follows total − kept from then on, so the question
+   * comes back only if the total changes again. `expectedTotalCents` is the total the person saw: if it changed
+   * since, nothing is saved (409 total_changed). Nothing financial changes: no line, payment or field moves.
+   */
+  const keepTotalDifference = (input, actor) =>
+    command("keepTotalDifference", input, actor, async (transaction, ctx) => {
+      const invoiceId = idOf(input.invoiceId, "invoiceId");
+      const reason = textOf(input.reason, 500, "Reason", { required: true, min: 3 });
+      const expected = input.expectedTotalCents;
+      if (!Number.isSafeInteger(expected)) throw httpError(400, "expectedTotalCents (the total you saw) is required.", "bad_amount");
+      const { invoice } = await lockInvoiceForCommand(invoiceId, transaction);
+      await requireTerms(invoiceId, transaction);
+      const totalCents = (await invoiceTotals(sequelize, [invoiceId], transaction)).get(invoiceId) || 0;
+      if (totalCents !== expected) {
+        const e = httpError(409, `The invoice total changed to ${money(totalCents)} since you looked. Nothing was saved; reload and decide again.`, "total_changed");
+        e.details = { totalCents, expectedTotalCents: expected };
+        throw e;
+      }
+      const keptCents = (await keptTotals(sequelize, [invoiceId], transaction)).get(invoiceId) || 0;
+      const rows = await loadObligations(sequelize, transaction, [invoiceId], { lock: true });
+      const scheduled = sum(rows, (r) => r.amountCents);
+      const difference = totalCents - keptCents - scheduled;
+      if (difference === 0) throw httpError(409, "The schedule already matches the invoice total. Nothing to decide.", "nothing_to_keep");
+      const keptId = await insert(
+        `INSERT INTO invoiceKeptDifferences (invoiceId, amount, invoiceTotal, scheduledTotal, reason, createdBy)
+         VALUES (:invoiceId, :amount, :invoiceTotal, :scheduledTotal, :reason, :userId)`,
+        { invoiceId, amount: toDecimal(difference), invoiceTotal: toDecimal(totalCents), scheduledTotal: toDecimal(scheduled), reason, userId: ctx.userId },
+        transaction
+      );
+      await event(transaction, ctx, {
+        action: "invoice.total_difference_kept",
+        entityType: "invoice",
+        entityId: invoiceId,
+        vendorId: invoice.vendorId,
+        invoiceId,
+        after: { keptId, differenceCents: difference, totalCents, scheduledCents: scheduled, keptCents: keptCents + difference },
+        reason,
+      });
+      return { invoiceId, keptId, differenceCents: difference, totalCents, scheduledCents: scheduled, keptCents: keptCents + difference };
+    });
+
+  /**
+   * Undoes a "keep it as it is" decision (with a reason): the difference counts again, so the invoice shows as
+   * "total changed" and asks again. The decision stays in the history as cancelled.
+   */
+  const cancelKeptDifference = (input, actor) =>
+    command("cancelKeptDifference", input, actor, async (transaction, ctx) => {
+      const invoiceId = idOf(input.invoiceId, "invoiceId");
+      const keptId = idOf(input.keptId, "keptId");
+      const reason = textOf(input.reason, 500, "Reason", { required: true, min: 3 });
+      const { invoice } = await lockInvoiceForCommand(invoiceId, transaction);
+      const [kept] = await q("SELECT id, invoiceId, amount, status FROM invoiceKeptDifferences WHERE id = :keptId FOR UPDATE", { keptId }, transaction);
+      if (!kept || kept.invoiceId !== invoiceId) throw httpError(404, "That decision was not found on this invoice.", "not_found");
+      if (kept.status !== "active") throw httpError(409, "That decision was already undone.", "not_active");
+      await run(
+        `UPDATE invoiceKeptDifferences SET status = 'cancelled', cancelledAt = CURRENT_TIMESTAMP(3), cancelledBy = :userId, cancelReason = :reason
+          WHERE id = :keptId`,
+        { keptId, userId: ctx.userId, reason },
+        transaction
+      );
+      await event(transaction, ctx, {
+        action: "invoice.total_difference_kept_cancelled",
+        entityType: "invoice",
+        entityId: invoiceId,
+        vendorId: invoice.vendorId,
+        invoiceId,
+        after: { keptId, differenceCents: cents(kept.amount) },
+        reason,
+      });
+      return { invoiceId, keptId, cancelled: true };
+    });
+
+  /**
    * Once the basis date is known (the Invoice Tracker records the received date), lines that were waiting
    * for it get their due dates (a new version; refused if those lines already have payments).
    */
@@ -1105,6 +1185,8 @@ const createLedgerService = (options) => {
     reversePayment,
     reverseCredit,
     reverseLegacySettlement,
+    keepTotalDifference,
+    cancelKeptDifference,
     placeHold,
     releaseHold,
     recordLegacySettlement,

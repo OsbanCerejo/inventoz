@@ -118,6 +118,8 @@ export interface InvoiceDetail {
   termsLabel?: string;
   totalCents: number;
   scheduledCents?: number;
+  /** Differences kept out of what is owed (decision R2-5): the schedule follows total − kept. */
+  keptCents?: number;
   needsResync?: boolean;
   appliedCents?: number;
   appliedByType?: { paymentCents: number; creditCents: number; legacySettlementCents: number };
@@ -134,7 +136,55 @@ export interface InvoiceDetail {
   scheduleHistory?: Array<Omit<Obligation, "appliedCents" | "openCents" | "heldCents" | "bucket" | "dueNote">>;
   applications?: InvoiceApplication[];
   allHolds?: Hold[];
-  items?: Array<{ sku: string | null; itemName: string | null; quantity: number; unitPriceCents?: number; lineTotalCents?: number }>;
+  keptDifferences?: KeptDifference[];
+  items?: Array<{
+    sku: string | null;
+    itemName: string | null;
+    quantity: number;
+    unitPriceCents?: number;
+    lineTotalCents?: number;
+    /** Added later with the Invoice Tracker's retroactive items button. */
+    addedLater?: boolean;
+    addedLaterAt?: string | null;
+  }>;
+}
+
+/** A decision on a changed total: the difference was kept out of what is owed (decision R2-5). */
+export interface KeptDifference {
+  id: number;
+  amountCents: number;
+  invoiceTotalCents: number;
+  scheduledCents: number;
+  reason: string;
+  status: "active" | "cancelled";
+  createdAt: string;
+  createdByName: string | null;
+  cancelledAt: string | null;
+  cancelReason: string | null;
+  cancelledByName: string | null;
+}
+
+/** An item added later and what happened to its stock (receiving, decision R2-5). */
+export interface LaterItem {
+  rowId: number;
+  sku: string;
+  itemName: string;
+  expectedQty: number;
+  unitPriceCents?: number;
+  addedAt: string;
+  state: "waiting" | "nothing_received" | "not_in_stock" | "stock_added";
+  receivedQty: number | null;
+  receivedAt: string | null;
+  stockAddedQty: number | null;
+  stockAddedAt: string | null;
+  stockAddedByName: string | null;
+  stockNow: number | null;
+}
+
+export interface LaterItems {
+  invoiceId: number;
+  recordOnly: boolean;
+  rows: LaterItem[];
 }
 
 export interface Transaction {

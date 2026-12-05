@@ -93,6 +93,18 @@ const createLedgerRouter = ({ featureFlags, authority, sequelize }) => {
   router.post("/invoices/:id/terms", g("invoices", "write", "payments", "record"), wrap((req) => ledger.captureTerms(input(req, { invoiceId: idParam(req) }), req.user)));
   router.post("/invoices/:id/schedule", g("invoices", "write", "payments", "record"), wrap((req) => ledger.reschedule(input(req, { invoiceId: idParam(req) }), req.user)));
   router.post("/invoices/:id/sync-total", g("invoices", "write", "payments", "record"), wrap((req) => ledger.syncInvoiceTotal(input(req, { invoiceId: idParam(req) }), req.user)));
+  // Decision R2-5: a changed total is either added to the schedule (sync-total) or kept out of it, with a reason.
+  // Like sync-total these are schedule decisions, which the Invoice Tracker never writes: no authority transfer.
+  router.post(
+    "/invoices/:id/keep-difference",
+    g("invoices", "write", "payments", "record"),
+    wrap((req) => ledger.keepTotalDifference(input(req, { invoiceId: idParam(req) }), req.user))
+  );
+  router.post(
+    "/invoices/:id/kept-differences/:keptId/cancel",
+    g("invoices", "write", "payments", "record"),
+    wrap((req) => ledger.cancelKeptDifference(input(req, { invoiceId: idParam(req), keptId: idParam(req, "keptId") }), req.user))
+  );
   router.post("/invoices/:id/basis-date", g("invoices", "write", "payments", "record"), wrap((req) => ledger.syncBasisDate(input(req, { invoiceId: idParam(req) }), req.user)));
 
   // ---------- payments, credits, refunds, holds ----------

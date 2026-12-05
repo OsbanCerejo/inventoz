@@ -18,7 +18,7 @@
 // successful one changes nothing.
 
 const { Transaction } = require("sequelize");
-const { cents, select, byDue, invoiceTotals, loadObligations } = require("./core");
+const { cents, select, byDue, invoiceTotals, keptTotals, loadObligations } = require("./core");
 const { deriveLegacy } = require("./legacy");
 const termsLib = require("./terms");
 const vendorTerms = require("./vendorTerms");
@@ -79,6 +79,8 @@ const plan = async (sequelize, { transaction = null, today = todayNY() } = {}) =
        FROM invoiceTrackerPartialPayments ORDER BY invoiceId, id`
   );
   const totals = await invoiceTotals(sequelize, null, transaction);
+  // Differences someone kept out of what is owed (R2-5) need a schedule, so they exist only on scheduled invoices.
+  const kept = await keptTotals(sequelize, null, transaction);
   const termRows = await q("SELECT invoiceId, termsJson FROM invoiceTerms");
   const scheduled = new Set(termRows.map((t) => Number(t.invoiceId)));
   const obligations = scheduled.size ? await loadObligations(sequelize, transaction, [...scheduled]) : [];
@@ -103,8 +105,11 @@ const plan = async (sequelize, { transaction = null, today = todayNY() } = {}) =
   for (const inv of invoices) {
     const id = Number(inv.id);
     const totalCents = totals.get(id) || 0;
+    const keptCents = kept.get(id) || 0;
+    // What is owed on the invoice: its total less any difference kept out of it. A "paid" invoice was paid that.
+    const owedCents = totalCents - keptCents;
     const rows = rowsBy.get(id) || [];
-    const d = deriveLegacy(inv, totalCents, rows);
+    const d = deriveLegacy(inv, owedCents, rows);
     const blockers = [];
     const notes = [];
     // An invoice created as "partial" in the Invoice Tracker gets its first payment row dated with the due date
@@ -137,8 +142,10 @@ const plan = async (sequelize, { transaction = null, today = todayNY() } = {}) =
       lines = linesBy.get(id) || [];
       schedule = { source: "existing" };
       const scheduledCents = lines.reduce((s, l) => s + l.amountCents, 0);
-      if (scheduledCents !== totalCents) {
-        blockers.push(`Its payment schedule is for ${scheduledCents / 100} but the invoice total is ${totalCents / 100}. Use "Sync total" on the invoice in Purchasing first.`);
+      if (scheduledCents !== owedCents) {
+        blockers.push(
+          `Its payment schedule is for ${scheduledCents / 100} but the invoice total is ${totalCents / 100}${keptCents ? ` (${keptCents / 100} kept out of what is owed)` : ""}. Decide on the changed total on the invoice in Purchasing first.`
+        );
       }
     } else {
       let chosen;
@@ -184,6 +191,7 @@ const plan = async (sequelize, { transaction = null, today = todayNY() } = {}) =
       vendorName: inv.vendorName,
       isArchived: Boolean(inv.isArchived),
       totalCents,
+      ...(keptCents ? { keptCents } : {}),
       schedule,
       settlements,
       before,

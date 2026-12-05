@@ -93,6 +93,10 @@ const withLedgerPayments = async (serialized, { transaction = null } = {}) => {
     ledgerPayments: ledger.payments.map((p) => ({ ...p, amount: toDollars(p.amountCents) })),
     totalPaid: toDollars(ledger.totalPaidCents),
     remainingBalance: toDollars(ledger.openCents),
+    // Items added later (decision R2-5): the difference waiting for a decision in Purchasing, and any kept out of
+    // what is owed.
+    totalChangeAwaitingDecision: ledger.totalChangeCents === null ? null : toDollars(ledger.totalChangeCents),
+    keptNotOwed: toDollars(ledger.keptCents),
   };
 };
 
@@ -2326,9 +2330,10 @@ router.post("/:id/items/retroactive", auth, checkPermission("invoiceTracker", "e
     // by sku+price key, which would collide with existing inbounded rows for the same
     // sku+price and silently skip creating a new row for the retroactive quantity.
     const retroGroups = groupInvoiceItems(items);
+    const retroRowIds = [];
     for (const group of retroGroups) {
       // eslint-disable-next-line no-await-in-loop
-      await InvoiceTrackerInboundRow.create(
+      const retroRow = await InvoiceTrackerInboundRow.create(
         {
           invoiceId: invoice.id,
           sku: group.sku,
@@ -2349,13 +2354,27 @@ router.post("/:id/items/retroactive", auth, checkPermission("invoiceTracker", "e
         },
         { transaction }
       );
+      retroRowIds.push(retroRow.id);
+    }
+    // Marks the rows for Purchasing's "Items added later", where their stock can be added once received (decision
+    // R2-5). The column comes with migration 070 and isn't in the model, so this route keeps working on a database
+    // without it; the migration marks such rows itself (it matches them to their retroactive items).
+    try {
+      await sequelize.query("UPDATE invoiceTrackerInboundRows SET addedRetroactively = 1 WHERE id IN (:ids)", {
+        replacements: { ids: retroRowIds },
+        transaction,
+      });
+    } catch (error) {
+      if ((error?.parent?.code || error?.original?.code) !== "ER_BAD_FIELD_ERROR") throw error;
     }
     await recomputeInvoiceInboundStatus(invoice.id, transaction, req.user?.id || null);
 
     // Retroactive items are always record-only — force the flag so inbounding these
-    // rows never adds to product quantity.
-    // After the payment move they don't change what is owed either: the invoice's payment schedule in Purchasing
-    // stays as it was (it shows there as "total changed", for someone with Purchasing access to sync if it should).
+    // rows never adds to product quantity. Once received, someone with Purchasing access can add their stock
+    // if they were never counted (decision R2-5).
+    // They don't change what is owed either: the invoice's payment schedule in Purchasing stays as it was and the
+    // invoice shows there as "total changed" until someone decides: keep it as it is, or add the difference to
+    // what is owed (decision R2-5).
     await invoice.update(
       { skipQuantityOnInbound: true, lastUpdatedBy: req.user?.id || null },
       { transaction }

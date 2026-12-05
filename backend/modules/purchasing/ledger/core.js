@@ -115,6 +115,29 @@ const invoiceTotals = async (sequelize, ids, transaction = null) => {
   return new Map(rows.map((r) => [r.id, cents(r.total)]));
 };
 
+/**
+ * Differences between an invoice's total and its schedule that someone decided to keep out of what is owed
+ * (decision R2-5: items added later to a paid invoice, "keep it as paid"). The schedule follows total − kept.
+ * Returns Map(invoiceId → cents of active kept differences); with ids = null, every invoice. Before migration 070
+ * the table doesn't exist and nothing is kept.
+ */
+const keptTotals = async (sequelize, ids, transaction = null) => {
+  if (ids && !ids.length) return new Map();
+  try {
+    const rows = await select(
+      sequelize,
+      `SELECT invoiceId, SUM(amount) AS kept FROM invoiceKeptDifferences
+        WHERE status = 'active' ${ids ? "AND invoiceId IN (:ids)" : ""} GROUP BY invoiceId`,
+      { ids },
+      transaction
+    );
+    return new Map(rows.map((r) => [r.invoiceId, cents(r.kept)]));
+  } catch (error) {
+    if ((error?.parent?.code || error?.original?.code) === "ER_NO_SUCH_TABLE") return new Map();
+    throw error;
+  }
+};
+
 // ---------- the lock protocol (ADR 003): vendor → invoices → obligations → transactions ----------
 
 const lockVendor = async (sequelize, transaction, vendorId) => {
@@ -356,6 +379,7 @@ module.exports = {
   AGING,
   emptyBuckets,
   invoiceTotals,
+  keptTotals,
   lockVendor,
   lockInvoices,
   INVOICE_COLUMNS,

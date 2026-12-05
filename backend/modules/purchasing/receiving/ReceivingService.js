@@ -17,6 +17,7 @@ const { withTransaction, runCommand, recordEvent, httpError } = require("../shar
 const { createCostService, toSqlDateTime } = require("../../../core/cost");
 
 const INVOICE_SUBMIT_COMMAND = "receiving.invoice_inbound_submit";
+const LATER_STOCK_COMMAND = "receiving.later_items_add_stock";
 
 const json = (value) => (value === null || value === undefined ? null : JSON.stringify(value));
 
@@ -454,7 +455,169 @@ const createReceivingService = ({
       return { created: true, newQuantity, priceId: acquisition ? acquisition.priceId : null };
     });
 
-  return { submitInboundRows, receiveManualInbound };
+  // ---------------------------------------------------------------------------------------------------------
+  // Items added later (decision R2-5): the inbound rows the Invoice Tracker's retroactive items button makes
+  // (invoiceTrackerInboundRows.addedRetroactively, migration 070). They are received without stock, because the
+  // invoice is record-only from then on (routes/InvoiceTracker.js). Once received, their stock can be added here,
+  // once per row, by someone who confirmed the items were never counted. The Inbound record and the price history
+  // were written at receipt and don't change; only Products.quantity, the row's stockAdded* columns, a log row and
+  // the audit event are written, in one transaction.
+  // ---------------------------------------------------------------------------------------------------------
+
+  const laterState = (row) => {
+    if (row.resolutionStatus !== "inbounded") return "waiting";
+    if (!(Number(row.inboundedQty) > 0)) return "nothing_received";
+    if (row.stockAddedAt) return "stock_added";
+    return "not_in_stock";
+  };
+
+  /** The invoice's items added later and what happened to their stock. Unit prices only with includeUnitPrices. */
+  const laterItems = async (invoiceId, { includeUnitPrices = false } = {}) => {
+    const id = Number(invoiceId);
+    if (!Number.isInteger(id) || id <= 0) throw httpError(400, "Invalid invoice id", "invalid_invoice_id");
+    const [invoice] = await select(null, "SELECT id, skipQuantityOnInbound FROM invoiceTrackerInvoices WHERE id = :id", { id });
+    if (!invoice) throw httpError(404, "Invoice not found", "invoice_not_found");
+    const rows = await select(
+      null,
+      `SELECT r.id, r.sku, r.itemName, r.unitPrice, r.expectedQty, r.actualQty, r.resolutionStatus, r.inboundedQty, r.inboundedAt,
+              r.createdAt, r.stockAddedQty, r.stockAddedAt, COALESCE(u.name, u.username) AS stockAddedByName
+         FROM invoiceTrackerInboundRows r LEFT JOIN Users u ON u.id = r.stockAddedBy
+        WHERE r.invoiceId = :id AND r.addedRetroactively = 1 ORDER BY r.id`,
+      { id }
+    );
+    const skus = [...new Set(rows.map((r) => r.sku))];
+    // Products are looked up by value: the SKU columns of the two tables don't share one collation.
+    const products = skus.length ? await select(null, "SELECT sku, quantity, isActive FROM Products WHERE sku IN (:skus)", { skus }) : [];
+    const bySku = new Map(products.map((p) => [String(p.sku).toLowerCase(), p]));
+    return {
+      invoiceId: id,
+      recordOnly: Boolean(invoice.skipQuantityOnInbound),
+      rows: rows.map((r) => {
+        const p = bySku.get(String(r.sku).toLowerCase());
+        return {
+          rowId: r.id,
+          sku: r.sku,
+          itemName: r.itemName,
+          expectedQty: Number(r.expectedQty),
+          ...(includeUnitPrices ? { unitPriceCents: Math.round(Number(r.unitPrice) * 100) } : {}),
+          addedAt: r.createdAt,
+          state: laterState(r),
+          receivedQty: r.resolutionStatus === "inbounded" ? Number(r.inboundedQty || 0) : null,
+          receivedAt: r.inboundedAt,
+          stockAddedQty: r.stockAddedQty === null ? null : Number(r.stockAddedQty),
+          stockAddedAt: r.stockAddedAt,
+          stockAddedByName: r.stockAddedByName || null,
+          stockNow: p && p.isActive ? Number(p.quantity || 0) : null,
+        };
+      }),
+    };
+  };
+
+  const addLaterStock = async (transaction, { invoiceId, rowIds, actor, requestId }) => {
+    const userId = actor?.id || null;
+
+    // 1. The invoice, locked.
+    const [invoice] = await select(
+      transaction,
+      "SELECT id, vendorId, vendorName, invoiceNumber, skipQuantityOnInbound, isArchived FROM invoiceTrackerInvoices WHERE id = :invoiceId FOR UPDATE",
+      { invoiceId }
+    );
+    if (!invoice || invoice.isArchived) throw httpError(404, "Invoice not found", "invoice_not_found");
+
+    // 2. Its selected rows, locked (id order). Every one must be an item added later, received, not yet in stock.
+    const rows = await select(
+      transaction,
+      `SELECT id, sku, addedRetroactively, resolutionStatus, inboundedQty, inboundCompositeSku, stockAddedAt
+         FROM invoiceTrackerInboundRows WHERE invoiceId = :invoiceId AND id IN (:rowIds) ORDER BY id FOR UPDATE`,
+      { invoiceId, rowIds }
+    );
+    if (rows.length !== rowIds.length) throw httpError(404, "One or more selected rows could not be found", "rows_not_found");
+    rows.forEach((row) => {
+      if (!row.addedRetroactively) {
+        throw httpError(409, `${row.sku} wasn't added later: its stock is handled when it is received.`, "not_added_later");
+      }
+      if (row.resolutionStatus !== "inbounded") {
+        throw httpError(409, `${row.sku} hasn't been received yet. Receive it in the Invoice Tracker first.`, "not_received");
+      }
+      if (!(Number(row.inboundedQty) > 0)) throw httpError(409, `Nothing of ${row.sku} was received.`, "nothing_received");
+      if (row.stockAddedAt) throw httpError(409, `The stock for ${row.sku} was already added.`, "stock_already_added");
+    });
+    // Items added later are always received record-only (the retroactive button sets it). If this invoice ever
+    // received with stock, its rows' stock is already in: refuse rather than count it twice.
+    if (!invoice.skipQuantityOnInbound) {
+      throw httpError(409, "This invoice adds stock when items are received, so their stock is already in.", "stock_added_on_receipt");
+    }
+
+    // 3. The products, locked in SKU order.
+    const skus = [...new Set(rows.map((row) => row.sku))].sort();
+    const products = await select(transaction, "SELECT sku, quantity FROM Products WHERE sku IN (:skus) AND isActive = true ORDER BY sku FOR UPDATE", {
+      skus,
+    });
+    const stock = new Map(products.map((p) => [String(p.sku).toLowerCase(), { sku: p.sku, quantity: Number.parseInt(p.quantity, 10) || 0 }]));
+
+    // 4. Stock, row and log, row by row.
+    const at = ts();
+    const results = [];
+    for (const row of rows) {
+      const product = stock.get(String(row.sku).toLowerCase());
+      if (!product) throw httpError(400, `Product not found for SKU ${row.sku}`, "product_not_found");
+      const qty = Number(row.inboundedQty);
+      const before = product.quantity;
+      product.quantity = before + qty;
+      // eslint-disable-next-line no-await-in-loop
+      await update(transaction, "UPDATE Products SET quantity = :quantity WHERE sku = :sku", { quantity: product.quantity, sku: product.sku });
+      // eslint-disable-next-line no-await-in-loop
+      await update(
+        transaction,
+        "UPDATE invoiceTrackerInboundRows SET stockAddedQty = :qty, stockAddedAt = :at, stockAddedBy = :userId, updatedAt = :at WHERE id = :id",
+        { qty, at, userId, id: row.id }
+      );
+      // eslint-disable-next-line no-await-in-loop
+      await insertLog(transaction, {
+        type: "invoice_tracker_inbound",
+        action: "stock_added",
+        entityType: "inbound",
+        entityId: row.inboundCompositeSku,
+        changes: { quantity: { from: before, to: product.quantity } },
+        previousState: { sku: product.sku, quantity: before },
+        newState: { sku: product.sku, quantity: product.quantity, added: qty },
+        userId: actor?.id ? String(actor.id) : null,
+        metaData: { source: "purchasing_items_added_later", invoiceId: invoice.id, invoiceInboundRowId: row.id },
+      });
+      results.push({ rowId: row.id, sku: product.sku, addedQty: qty, stockBefore: before, stockAfter: product.quantity });
+    }
+
+    await audit(transaction, {
+      userId,
+      action: "receiving.later_items_stock_added",
+      entityType: "invoice",
+      entityId: invoice.id,
+      vendorId: invoice.vendorId || null,
+      invoiceId: invoice.id,
+      after: { rows: results },
+      requestId: requestId || null,
+    });
+    return { invoiceId: invoice.id, rows: results };
+  };
+
+  /**
+   * Adds the stock of received items added later (decision R2-5), in one transaction, once per row. Needs a
+   * `requestId`: a repeat returns the first result (`replayed: true`) instead of adding the stock twice.
+   */
+  const addStockForLaterItems = async ({ invoiceId, rowIds, actor, requestId } = {}) => {
+    const id = Number(invoiceId);
+    if (!Number.isInteger(id) || id <= 0) throw httpError(400, "Invalid invoice id", "invalid_invoice_id");
+    const ids = Array.isArray(rowIds) ? [...new Set(rowIds.map(Number).filter((value) => Number.isInteger(value) && value > 0))] : [];
+    if (!ids.length) throw httpError(400, "Choose at least one item to add to stock", "no_rows");
+    if (ids.length > 500) throw httpError(400, "At most 500 items at a time", "too_many_rows");
+    return runCommand(
+      sequelize,
+      { requestId, command: LATER_STOCK_COMMAND, payload: { invoiceId: id, rowIds: [...ids].sort((a, b) => a - b) }, userId: actor?.id || null },
+      (transaction) => addLaterStock(transaction, { invoiceId: id, rowIds: ids, actor, requestId })
+    );
+  };
+
+  return { submitInboundRows, receiveManualInbound, laterItems, addStockForLaterItems };
 };
 
-module.exports = { createReceivingService, createPurchasingTablesProbe, INVOICE_SUBMIT_COMMAND };
+module.exports = { createReceivingService, createPurchasingTablesProbe, INVOICE_SUBMIT_COMMAND, LATER_STOCK_COMMAND };
