@@ -70,7 +70,10 @@ export default function PaymentDetail({ isAdmin }: { isAdmin: boolean }) {
   const mayWrite = access.write("payments");
   const canApply = mayWrite && access.can(isCredit ? "credits" : "payments", "record") && posted && t.type !== "refund" && t.unappliedCents > 0;
   const canRefund = mayWrite && access.can("credits", "record") && posted && (t.type === "payment" || isCredit) && t.unappliedCents > 0;
-  const canReverse = mayWrite && access.can("payments", "reverse") && posted && (t.type === "payment" || isCredit) && t.refundedCents === 0;
+  // An earlier Invoice Tracker payment (legacy settlement) can be reversed too (FB-014, Release 2): after the payment
+  // move this is where an employee's "remove payment" goes (decision R2-1 B). It is only ever "reversed", never "failed".
+  const canReverse =
+    mayWrite && access.can("payments", "reverse") && posted && (t.type === "payment" || t.type === "legacy_settlement" || isCredit) && t.refundedCents === 0;
   const canUnapply = mayWrite && access.can(isCredit ? "credits" : "payments", "record") && t.type !== "legacy_settlement";
   const close = () => setOpen(null);
 

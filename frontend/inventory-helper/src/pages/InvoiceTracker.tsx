@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useState } from "react";
+import { Link as RouterLink } from "react-router-dom";
 import axios from "axios";
 import { toast } from "react-toastify";
 import {
@@ -43,6 +44,7 @@ import {
   InputAdornment,
   InputLabel,
   FormControlLabel,
+  Link,
   MenuItem,
   Pagination,
   Paper,
@@ -95,6 +97,24 @@ type PartialPayment = {
   createdBy?: number | null;
   createdAt?: string | null;
   creatorDisplay?: string | null;
+  purchasingUrl?: string | null;
+};
+
+// After the payment move (Release 2) the server sends every payment from Purchasing's ledger, cancelled ones too.
+type LedgerPayment = {
+  id: number;
+  transactionId: number;
+  number?: string | null;
+  type: string;
+  amount: number;
+  paymentDate: string;
+  status: string;
+  reversedOn?: string | null;
+  reversalReason?: string | null;
+  note?: string | null;
+  creatorName?: string | null;
+  fromInvoiceTracker?: boolean;
+  purchasingUrl: string;
 };
 
 type Invoice = {
@@ -119,6 +139,10 @@ type Invoice = {
   partialPayments?: PartialPayment[];
   totalPaid?: number;
   remainingBalance?: number;
+  paymentsInPurchasing?: boolean;
+  paymentFieldsEditable?: boolean;
+  purchasingInvoiceUrl?: string | null;
+  ledgerPayments?: LedgerPayment[];
   invoiceAttachmentAvailable?: boolean;
   invoiceAttachmentOriginalName?: string | null;
   invoiceAttachmentMimeType?: string | null;
@@ -248,6 +272,10 @@ const emptyForm = {
   partialPayments: [] as PartialPayment[],
   totalPaid: 0,
   remainingBalance: 0,
+  paymentsInPurchasing: false,
+  paymentFieldsEditable: true,
+  purchasingInvoiceUrl: "",
+  ledgerPayments: [] as LedgerPayment[],
   invoiceAttachmentAvailable: false,
   invoiceAttachmentOriginalName: "",
   invoiceAttachmentMimeType: "",
@@ -278,6 +306,14 @@ const newInboundSubmitKey = () => {
   }
   return `inbound-${Array.from(bytes, (b) => b.toString(16).padStart(2, "0")).join("")}`;
 };
+
+// Payment buttons after the payment move send a request id, so a retry (a lost response, a double click) never
+// pays twice: the server answers it with the first result.
+const newPaymentRequestId = (prefix: string) => newInboundSubmitKey().replace(/^inbound-/, `${prefix}-`);
+
+// Today in New York (the business day the server uses). A payment can't be dated after it, and the UTC date is
+// already tomorrow in the evening.
+const todayNY = () => new Intl.DateTimeFormat("en-CA", { timeZone: "America/New_York" }).format(new Date());
 
 function InvoiceTracker() {
   const { token, hasPermission } = useAuth();
@@ -326,10 +362,17 @@ function InvoiceTracker() {
   const [savingRetroactive, setSavingRetroactive] = useState(false);
   const [addPaymentOpen, setAddPaymentOpen] = useState(false);
   const [addPaymentAmount, setAddPaymentAmount] = useState("");
-  const [addPaymentDate, setAddPaymentDate] = useState(new Date().toISOString().slice(0, 10));
+  const [addPaymentDate, setAddPaymentDate] = useState(todayNY());
   const [addPaymentNotes, setAddPaymentNotes] = useState("");
   const [addingPayment, setAddingPayment] = useState(false);
   const [deletingPaymentId, setDeletingPaymentId] = useState<number | null>(null);
+  // After the payment move (Release 2): payments are recorded in Purchasing; these buttons save there.
+  const [paymentsMovedMode, setPaymentsMovedMode] = useState(false);
+  const [addPaymentKey, setAddPaymentKey] = useState(() => newPaymentRequestId("it-pay"));
+  const [markPaidOpen, setMarkPaidOpen] = useState(false);
+  const [markPaidDate, setMarkPaidDate] = useState(todayNY());
+  const [markPaidKey, setMarkPaidKey] = useState(() => newPaymentRequestId("it-paid"));
+  const [markingPaid, setMarkingPaid] = useState(false);
 
   const canCreate = hasPermission("invoiceTracker", "create");
   const canEdit = hasPermission("invoiceTracker", "edit");
@@ -337,6 +380,9 @@ function InvoiceTracker() {
   const isReadOnly = dialogMode === "view";
   const isPaymentOnlyEdit = dialogMode === "edit" && form.inboundStatus !== "pending";
   const disableNonPaymentEdits = isReadOnly || isPaymentOnlyEdit;
+  // An existing invoice's payment fields come from Purchasing after the move (except an invoice with no balance).
+  const paymentsLocked = Boolean(form.id) && form.paymentsInPurchasing && !form.paymentFieldsEditable;
+  const showPaymentLog = Boolean(form.id) && (form.paymentStatus === "partial" || paymentsLocked);
 
   const invoiceTotal = useMemo(
     () =>
@@ -479,6 +525,19 @@ function InvoiceTracker() {
     }
   };
 
+  const loadPaymentMode = async () => {
+    if (!token) return;
+    try {
+      const { data } = await axios.get<{ paymentsInPurchasing: boolean }>(getApiUrl("invoice-tracker/payment-mode"), {
+        headers: { Authorization: `Bearer ${token}` },
+      });
+      setPaymentsMovedMode(Boolean(data?.paymentsInPurchasing));
+    } catch (error) {
+      // An older server has no such route: payments are still recorded here.
+      setPaymentsMovedMode(false);
+    }
+  };
+
   useEffect(() => {
     const timer = window.setTimeout(() => {
       setDebouncedSearch(search.trim());
@@ -522,6 +581,7 @@ function InvoiceTracker() {
 
   useEffect(() => {
     loadVendorOptions();
+    loadPaymentMode();
   }, [token]);
 
   const normalizeInvoiceToForm = (detail: Invoice) => ({
@@ -548,6 +608,10 @@ function InvoiceTracker() {
     partialPayments: Array.isArray(detail.partialPayments) ? detail.partialPayments : [],
     totalPaid: Number(detail.totalPaid || 0),
     remainingBalance: Number(detail.remainingBalance || 0),
+    paymentsInPurchasing: Boolean(detail.paymentsInPurchasing),
+    paymentFieldsEditable: detail.paymentsInPurchasing ? Boolean(detail.paymentFieldsEditable) : true,
+    purchasingInvoiceUrl: detail.purchasingInvoiceUrl || "",
+    ledgerPayments: Array.isArray(detail.ledgerPayments) ? detail.ledgerPayments : [],
     invoiceAttachmentAvailable: !!detail.invoiceAttachmentAvailable,
     invoiceAttachmentOriginalName: detail.invoiceAttachmentOriginalName || "",
     invoiceAttachmentMimeType: detail.invoiceAttachmentMimeType || "",
@@ -578,6 +642,7 @@ function InvoiceTracker() {
   });
 
   const openCreateDialog = () => {
+    loadPaymentMode();
     setDialogMode("create");
     setForm(emptyForm);
     setVendorInputValue("");
@@ -615,8 +680,10 @@ function InvoiceTracker() {
     setSelectedInboundRowIds([]);
     setAddPaymentOpen(false);
     setAddPaymentAmount("");
-    setAddPaymentDate(new Date().toISOString().slice(0, 10));
+    setAddPaymentDate(todayNY());
     setAddPaymentNotes("");
+    setMarkPaidOpen(false);
+    setMarkPaidDate(todayNY());
     setInboundSkipQty(false);
   };
 
@@ -768,22 +835,58 @@ function InvoiceTracker() {
       setAddingPayment(true);
       const { data } = await axios.post<Invoice>(
         getApiUrl(`invoice-tracker/${form.id}/partial-payments`),
-        { amount, paymentDate: addPaymentDate, notes: addPaymentNotes.trim() || null },
+        {
+          amount,
+          paymentDate: addPaymentDate,
+          notes: addPaymentNotes.trim() || null,
+          // After the move: the same id on a retry, so the payment is recorded once.
+          ...(form.paymentsInPurchasing ? { requestId: addPaymentKey } : {}),
+        },
         { headers: { Authorization: `Bearer ${token}` } }
       );
       const normalized = normalizeInvoiceToForm(data);
       setForm(normalized as any);
       setSavedFormSnapshot(buildFormSnapshot(normalized as any));
       setAddPaymentAmount("");
-      setAddPaymentDate(new Date().toISOString().slice(0, 10));
+      setAddPaymentDate(todayNY());
       setAddPaymentNotes("");
       setAddPaymentOpen(false);
-      toast.success("Payment recorded.");
+      setAddPaymentKey(newPaymentRequestId("it-pay"));
+      toast.success(form.paymentsInPurchasing ? "Payment recorded in Purchasing." : "Payment recorded.");
       loadInvoices();
     } catch (error: any) {
       toast.error(error?.response?.data?.error || "Failed to record payment");
     } finally {
       setAddingPayment(false);
+    }
+  };
+
+  // After the payment move: pays what is open on the invoice, on the date chosen.
+  const handleMarkPaid = async () => {
+    if (!token || !form.id) return;
+    if (!markPaidDate) {
+      toast.error("Payment date is required.");
+      return;
+    }
+    try {
+      setMarkingPaid(true);
+      const { data } = await axios.post<Invoice>(
+        getApiUrl(`invoice-tracker/${form.id}/mark-paid`),
+        { paymentDate: markPaidDate, requestId: markPaidKey },
+        { headers: { Authorization: `Bearer ${token}` } }
+      );
+      const normalized = normalizeInvoiceToForm(data);
+      setForm(normalized as any);
+      setSavedFormSnapshot(buildFormSnapshot(normalized as any));
+      setMarkPaidOpen(false);
+      setMarkPaidDate(todayNY());
+      setMarkPaidKey(newPaymentRequestId("it-paid"));
+      toast.success("Marked paid in Purchasing.");
+      loadInvoices();
+    } catch (error: any) {
+      toast.error(error?.response?.data?.error || "Failed to mark the invoice paid");
+    } finally {
+      setMarkingPaid(false);
     }
   };
 
@@ -1207,6 +1310,8 @@ function InvoiceTracker() {
     }
 
     const runSave = async () => {
+      // After the payment move a new partly paid invoice sends the date of its first payment (blank = today).
+      const firstPaymentDate = !form.id && paymentsMovedMode && form.paymentStatus === "partial" ? form.paymentDate || null : null;
       const payload = {
         expectedUpdatedAt: form.id ? form.updatedAt : undefined,
         vendorId: form.vendorId,
@@ -1216,10 +1321,15 @@ function InvoiceTracker() {
         shipmentStatus: form.shipmentStatus,
         trackingInfo: form.trackingInfo.trim() || null,
         itemCheckStatus: form.itemCheckStatus,
-        paymentStatus: form.paymentStatus,
-        paymentDueBy: form.paymentStatus === "credit" || form.paymentStatus === "partial" ? form.paymentDueBy : null,
-        paymentDate: form.paymentStatus === "paid" ? form.paymentDate : null,
-        partialPaymentAmount: form.paymentStatus === "partial" ? Number(form.partialPaymentAmount || 0) : null,
+        // Once they come from Purchasing, the payment fields aren't sent (the server would refuse a change).
+        ...(paymentsLocked
+          ? {}
+          : {
+              paymentStatus: form.paymentStatus,
+              paymentDueBy: form.paymentStatus === "credit" || form.paymentStatus === "partial" ? form.paymentDueBy : null,
+              paymentDate: form.paymentStatus === "paid" ? form.paymentDate : firstPaymentDate,
+              partialPaymentAmount: form.paymentStatus === "partial" ? Number(form.partialPaymentAmount || 0) : null,
+            }),
         receivedDate: form.shipmentStatus === "received" ? form.receivedDate : null,
         miscellaneousAmount: Number(form.miscellaneousAmount || 0),
         shippingAmount: Number(form.shippingAmount || 0),
@@ -2049,7 +2159,7 @@ function InvoiceTracker() {
                 </Stack>
                 <Grid container spacing={2}>
             <Grid item xs={12} md={3}>
-              <FormControl fullWidth disabled={isReadOnly}>
+              <FormControl fullWidth disabled={isReadOnly || paymentsLocked}>
                 <InputLabel>Payment Status</InputLabel>
                 <Select
                   value={form.paymentStatus}
@@ -2084,7 +2194,8 @@ function InvoiceTracker() {
                         value={form.paymentDueBy}
                         onChange={(e) => setForm((prev) => ({ ...prev, paymentDueBy: e.target.value }))}
                         InputLabelProps={{ shrink: true }}
-                        disabled={isReadOnly}
+                        disabled={isReadOnly || paymentsLocked}
+                        helperText={paymentsLocked ? "Changed in Purchasing" : undefined}
                       />
                     </Grid>
                   )}
@@ -2106,11 +2217,25 @@ function InvoiceTracker() {
                           if (["e", "E", "+", "-"].includes(e.key)) e.preventDefault();
                         }}
                         inputProps={{ min: 0, max: invoiceGrandTotal, step: "0.01", inputMode: "decimal" }}
-                        helperText={`Cannot exceed invoice total of $${invoiceGrandTotal.toFixed(2)}`}
+                        helperText={`Cannot exceed invoice total of ${invoiceGrandTotal.toFixed(2)}`}
                       />
                     </Grid>
                   )}
-                  {form.paymentStatus === "partial" && form.id && (
+                  {form.paymentStatus === "partial" && !form.id && paymentsMovedMode && (
+                    <Grid item xs={12} md={3}>
+                      <TextField
+                        fullWidth
+                        type="date"
+                        label="First Payment Date"
+                        value={form.paymentDate}
+                        onChange={(e) => setForm((prev) => ({ ...prev, paymentDate: e.target.value }))}
+                        InputLabelProps={{ shrink: true }}
+                        inputProps={{ max: todayNY() }}
+                        helperText="Leave blank for today"
+                      />
+                    </Grid>
+                  )}
+                  {showPaymentLog && (
                     <Grid item xs={12}>
                       <Paper variant="outlined" sx={{ p: 2, borderLeft: "3px solid #8b5cf6", bgcolor: "#fafafa" }}>
                         <Stack direction="row" alignItems="center" justifyContent="space-between" sx={{ mb: 1.5 }}>
@@ -2125,19 +2250,79 @@ function InvoiceTracker() {
                               </Typography>
                             </Box>
                           </Stack>
-                          {!isReadOnly && (
-                            <Button
-                              size="small"
-                              variant="outlined"
-                              onClick={() => setAddPaymentOpen((prev) => !prev)}
-                              sx={{ fontSize: 12 }}
-                            >
-                              {addPaymentOpen ? "Cancel" : "Add Payment"}
-                            </Button>
-                          )}
+                          <Stack direction="row" spacing={1} alignItems="center">
+                            {form.paymentsInPurchasing && form.purchasingInvoiceUrl && (
+                              <Button size="small" component={RouterLink} to={form.purchasingInvoiceUrl} sx={{ fontSize: 12 }}>
+                                Open in Purchasing
+                              </Button>
+                            )}
+                            {!isReadOnly && form.paymentsInPurchasing && form.remainingBalance > 0 && (
+                              <Button
+                                size="small"
+                                variant="outlined"
+                                color="success"
+                                onClick={() => {
+                                  setMarkPaidOpen((prev) => !prev);
+                                  setAddPaymentOpen(false);
+                                }}
+                                sx={{ fontSize: 12 }}
+                              >
+                                {markPaidOpen ? "Cancel" : "Mark Paid"}
+                              </Button>
+                            )}
+                            {!isReadOnly && (!form.paymentsInPurchasing || form.remainingBalance > 0) && (
+                              <Button
+                                size="small"
+                                variant="outlined"
+                                onClick={() => {
+                                  setAddPaymentOpen((prev) => !prev);
+                                  setMarkPaidOpen(false);
+                                }}
+                                sx={{ fontSize: 12 }}
+                              >
+                                {addPaymentOpen ? "Cancel" : "Add Payment"}
+                              </Button>
+                            )}
+                          </Stack>
                         </Stack>
 
-                        {form.remainingBalance <= 0 && form.totalPaid > 0 && (
+                        {form.paymentsInPurchasing && (
+                          <Alert severity="info" sx={{ mb: 1.5, py: 0, "& .MuiAlert-message": { fontSize: 12 } }}>
+                            Payments are recorded in Purchasing. Add Payment and Mark Paid save there. To cancel a payment, open it
+                            in Purchasing: someone allowed to reverse payments cancels it there, with a reason.
+                          </Alert>
+                        )}
+
+                        {markPaidOpen && (
+                          <Box sx={{ mb: 2, p: 1.5, bgcolor: "#ecfdf5", border: "1px solid #6ee7b7", borderRadius: 1 }}>
+                            <Grid container spacing={1.5} alignItems="center">
+                              <Grid item xs={12} sm={4}>
+                                <TextField
+                                  fullWidth
+                                  size="small"
+                                  type="date"
+                                  label="Payment Date *"
+                                  value={markPaidDate}
+                                  onChange={(e) => setMarkPaidDate(e.target.value)}
+                                  InputLabelProps={{ shrink: true }}
+                                  inputProps={{ max: todayNY() }}
+                                />
+                              </Grid>
+                              <Grid item xs={12} sm={5}>
+                                <Typography sx={{ fontSize: 12, color: "text.secondary" }}>
+                                  Records a payment of the remaining ${Math.max(0, form.remainingBalance).toFixed(2)} on this date.
+                                </Typography>
+                              </Grid>
+                              <Grid item xs={12} sm={3}>
+                                <Button fullWidth variant="contained" color="success" size="small" onClick={handleMarkPaid} disabled={markingPaid}>
+                                  {markingPaid ? "Saving…" : "Mark Paid"}
+                                </Button>
+                              </Grid>
+                            </Grid>
+                          </Box>
+                        )}
+
+                        {!form.paymentsInPurchasing && form.remainingBalance <= 0 && form.totalPaid > 0 && (
                           <Box sx={{ mb: 1.5, p: 1, bgcolor: "#d1fae5", border: "1px solid #6ee7b7", borderRadius: 1 }}>
                             <Typography sx={{ fontSize: 12, color: "#065f46", fontWeight: 600 }}>
                               Payments cover the full invoice total — consider marking this invoice as Paid.
@@ -2174,6 +2359,7 @@ function InvoiceTracker() {
                                   value={addPaymentDate}
                                   onChange={(e) => setAddPaymentDate(e.target.value)}
                                   InputLabelProps={{ shrink: true }}
+                                  inputProps={form.paymentsInPurchasing ? { max: todayNY() } : undefined}
                                 />
                               </Grid>
                               <Grid item xs={12} sm={4}>
@@ -2201,7 +2387,61 @@ function InvoiceTracker() {
                           </Box>
                         )}
 
-                        {form.partialPayments.length === 0 ? (
+                        {form.paymentsInPurchasing ? (
+                          form.ledgerPayments.length === 0 ? (
+                            <Typography variant="body2" color="text.secondary" sx={{ fontStyle: "italic" }}>
+                              No payments recorded yet.
+                            </Typography>
+                          ) : (
+                            <Stack spacing={0.75}>
+                              {form.ledgerPayments.map((p) => {
+                                const removed = p.status !== "active";
+                                return (
+                                  <Box
+                                    key={p.id}
+                                    sx={{
+                                      display: "flex",
+                                      alignItems: "center",
+                                      justifyContent: "space-between",
+                                      gap: 1,
+                                      px: 1.5,
+                                      py: 0.75,
+                                      bgcolor: removed ? "#f9fafb" : "white",
+                                      border: "1px solid #e5e7eb",
+                                      borderRadius: 1,
+                                    }}
+                                  >
+                                    <Box sx={{ minWidth: 0 }}>
+                                      <Typography sx={{ fontSize: 13, fontWeight: 700, color: removed ? "text.secondary" : "inherit" }}>
+                                        <span style={{ textDecoration: removed ? "line-through" : "none" }}>${p.amount.toFixed(2)}</span>
+                                        <Typography component="span" sx={{ fontSize: 12, fontWeight: 400, color: "text.secondary", ml: 1 }}>
+                                          {p.paymentDate}
+                                          {p.number ? ` · ${p.number}` : ""}
+                                        </Typography>
+                                      </Typography>
+                                      {(p.note || p.creatorName) && (
+                                        <Typography sx={{ fontSize: 11, color: "text.secondary" }}>
+                                          {[p.note, p.creatorName ? `by ${p.creatorName}` : null].filter(Boolean).join(" · ")}
+                                        </Typography>
+                                      )}
+                                      {removed && (
+                                        <Typography sx={{ fontSize: 11, color: "error.main" }}>
+                                          Removed from this invoice{p.reversedOn ? ` on ${p.reversedOn}` : ""}
+                                          {p.reversalReason ? `: ${p.reversalReason}` : ""}
+                                        </Typography>
+                                      )}
+                                    </Box>
+                                    {!removed && !isReadOnly && (
+                                      <Link component={RouterLink} to={p.purchasingUrl} underline="hover" sx={{ fontSize: 12, whiteSpace: "nowrap" }}>
+                                        Cancel in Purchasing
+                                      </Link>
+                                    )}
+                                  </Box>
+                                );
+                              })}
+                            </Stack>
+                          )
+                        ) : form.partialPayments.length === 0 ? (
                           <Typography variant="body2" color="text.secondary" sx={{ fontStyle: "italic" }}>
                             No payments recorded yet. Use "Add Payment" to log a payment.
                           </Typography>
@@ -2260,7 +2500,8 @@ function InvoiceTracker() {
                         value={form.paymentDate}
                         onChange={(e) => setForm((prev) => ({ ...prev, paymentDate: e.target.value }))}
                         InputLabelProps={{ shrink: true }}
-                        disabled={isReadOnly}
+                        disabled={isReadOnly || paymentsLocked}
+                        inputProps={!form.id && paymentsMovedMode ? { max: todayNY() } : undefined}
                       />
                     </Grid>
                   )}

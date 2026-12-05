@@ -47,13 +47,16 @@ const REQUEST_ID = /^[A-Za-z0-9_-]{8,64}$/;
  * - a concurrent duplicate waits on the row lock, then replays;
  * - the same id with a different payload is refused (409 request_id_reused);
  * - if the work fails, everything rolls back, the request row included, so a retry can run again.
+ * With `transaction` the command runs inside that caller's transaction (no retry of its own): the caller commits
+ * or rolls back several commands together, e.g. the payment move or an Invoice Tracker save.
  */
-const runCommand = async (sequelize, { requestId, command, payload, userId }, fn) => {
+const runCommand = async (sequelize, { requestId, command, payload, userId, transaction: outer = null }, fn) => {
   if (!REQUEST_ID.test(String(requestId || ""))) {
     throw httpError(400, "A request id (8–64 letters, digits, - or _) is required for this action.", "request_id_required");
   }
   const hash = payloadHash(payload);
-  return withTransaction(sequelize, async (transaction) => {
+  const within = outer ? (work) => work(outer) : (work) => withTransaction(sequelize, work);
+  return within(async (transaction) => {
     try {
       await sequelize.query(
         "INSERT INTO purchasingRequests (requestId, command, payloadSha256, status, userId) VALUES (:requestId, :command, :hash, 'in_progress', :userId)",

@@ -100,9 +100,9 @@ test("edit before receiving: every save deletes and re-creates the item rows, so
 
 test("edit: a stale expectedUpdatedAt is refused (optimistic lock)", async () => {
   const created = (await post("/", baseInvoice({ items: twoLines }))).body;
-  // PINNED: updatedAt is a DATETIME with one-second resolution and the lock compares it exactly, so a
-  // second save within the same second is not detected. Wait so the first save lands in a later second.
-  await new Promise((r) => setTimeout(r, 1100));
+  // Changed on purpose in Release 2 (migration 060): updatedAt was a DATETIME with one-second resolution, so a
+  // second save within the same second went undetected and this test had to wait 1.1 s. It is DATETIME(3)
+  // now, so the stale save is refused even straight after the first one.
   const first = await put(`/${created.id}`, {
     ...baseInvoice({ invoiceNumber: created.invoiceNumber, items: twoLines, notes: "first edit" }),
     expectedUpdatedAt: created.updatedAt,

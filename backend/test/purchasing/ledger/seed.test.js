@@ -68,7 +68,12 @@ test("the 10 control checks pass (and the as-of replay check)", async () => {
     c.checks.filter((x) => !x.ok),
     []
   );
-  assert.equal(c.checks.length, 11);
+  // 10 reference checks, the as-of replay, and (Release 2) the two payment-move checks, not applicable here.
+  assert.equal(c.checks.length, 13);
+  assert.deepEqual(
+    c.checks.filter((x) => x.key >= 12).map((x) => x.detail),
+    ["not applicable until the payment move", "not applicable until the payment move"]
+  );
   assert.deepEqual(c.needsResync, []);
 });
 

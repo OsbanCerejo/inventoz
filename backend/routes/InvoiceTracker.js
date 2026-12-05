@@ -2,7 +2,7 @@ const express = require("express");
 const multer = require("multer");
 const path = require("path");
 const fs = require("fs");
-const { Op } = require("sequelize");
+const { Op, Transaction } = require("sequelize");
 const {
   InvoiceTrackerInvoice,
   InvoiceTrackerInvoiceItem,
@@ -22,6 +22,109 @@ const { auth } = require("../middleware/auth");
 const { checkPermission } = require("../middleware/permissions");
 
 const router = express.Router();
+
+// Release 2, the payment move: once payments are recorded in Purchasing's ledger, this file's payment writes go
+// through the ledger (modules/purchasing, invoiceTrackerPayments) in the route's own transaction, and its invoice
+// responses show the ledger's payments. Before the move every route behaves exactly as before.
+let purchasingModule = null;
+const ledgerPayments = () => {
+  // eslint-disable-next-line global-require
+  if (!purchasingModule) purchasingModule = require("../modules/purchasing");
+  return purchasingModule.invoiceTrackerPayments;
+};
+
+/** The route's transaction; at READ COMMITTED once payments are in the ledger (the ledger's own level). */
+const beginTransaction = async () => {
+  const moved = await ledgerPayments().paymentsMoved();
+  const transaction = moved
+    ? await sequelize.transaction({ isolationLevel: Transaction.ISOLATION_LEVELS.READ_COMMITTED })
+    : await sequelize.transaction();
+  return { transaction, moved };
+};
+
+const rollbackIfOpen = async (transaction) => {
+  if (transaction && !transaction.finished) await transaction.rollback();
+};
+
+/** The request id a payment button sends, so a retry never pays twice. */
+const requestIdFrom = (req) => req.body?.requestId || req.get("Idempotency-Key") || null;
+
+/** After the move: did the form change the payment fields? Fields left out, or sent unchanged, are not a change. */
+const paymentFieldsChanged = (invoice, body) => {
+  if (!["paymentStatus", "paymentDueBy", "paymentDate"].some((key) => body?.[key] !== undefined)) return false;
+  const status = sanitizeString(body?.paymentStatus) || "unpaid";
+  const dueBy = sanitizeString(body?.paymentDueBy) || null;
+  const paidOn = sanitizeString(body?.paymentDate) || null;
+  if (status !== invoice.paymentStatus) return true;
+  if ((status === "credit" || status === "partial") && dueBy !== (invoice.paymentDueBy || null)) return true;
+  if (status === "paid" && paidOn !== (invoice.paymentDate || null)) return true;
+  return false;
+};
+
+/**
+ * The invoice as the routes return it. After the move it also carries the ledger's payments: `partialPayments`
+ * becomes the active ledger payments in the old shape, `ledgerPayments` lists every one (cancelled ones too),
+ * `totalPaid` and `remainingBalance` come from the ledger, and `paymentFieldsEditable` is true only for an
+ * invoice with no balance. Before the move it is serializeInvoice() unchanged.
+ */
+const withLedgerPayments = async (serialized, { transaction = null } = {}) => {
+  if (!serialized) return serialized;
+  const ledger = await ledgerPayments().forInvoice(serialized.id, { transaction });
+  if (!ledger) return serialized;
+  const toDollars = (c) => Number((c / 100).toFixed(2));
+  return {
+    ...serialized,
+    paymentsInPurchasing: true,
+    paymentFieldsEditable: ledger.noBalance,
+    purchasingInvoiceUrl: ledger.purchasingInvoiceUrl,
+    partialPayments: ledger.payments
+      .filter((p) => p.status === "active")
+      .map((p) => ({
+        id: p.id,
+        invoiceId: serialized.id,
+        amount: toDollars(p.amountCents),
+        paymentDate: p.paymentDate,
+        notes: p.note,
+        createdBy: p.createdBy || null,
+        createdAt: p.createdAt || null,
+        creatorDisplay: p.creatorName || (p.createdBy ? `User ${p.createdBy}` : null),
+        purchasingUrl: p.purchasingUrl,
+      })),
+    ledgerPayments: ledger.payments.map((p) => ({ ...p, amount: toDollars(p.amountCents) })),
+    totalPaid: toDollars(ledger.totalPaidCents),
+    remainingBalance: toDollars(ledger.openCents),
+  };
+};
+
+/** Sends the invoice (after a commit: if the ledger's payments can't be read, says so rather than show old ones). */
+const sendInvoice = async (res, invoice, status = 200) => {
+  let body;
+  try {
+    body = await withLedgerPayments(serializeInvoice(invoice));
+  } catch (error) {
+    console.error("Error loading the invoice's payments from Purchasing:", error);
+    return res.status(500).json({ error: "Saved, but the invoice's payments could not be loaded. Refresh the page." });
+  }
+  return res.status(status).json(body);
+};
+
+/** Errors as the routes send them. The database guard's refusal (after the move) and lock conflicts become 409s. */
+const sendError = (res, error, fallback) => {
+  const parent = error?.parent || error?.original || {};
+  if (parent.sqlState === "45000") {
+    return res.status(409).json({
+      error: "Payments are recorded in Purchasing now. Refresh the page and try again.",
+      code: "payments_in_purchasing",
+    });
+  }
+  if (parent.code === "ER_LOCK_DEADLOCK" || parent.code === "ER_LOCK_WAIT_TIMEOUT") {
+    return res.status(409).json({ error: "Someone else was saving this invoice at the same moment. Try again.", code: "busy" });
+  }
+  const body = { error: error.message || fallback };
+  if (error.status && typeof error.code === "string") body.code = error.code;
+  if (error.status && error.details) body.details = error.details;
+  return res.status(error.status || 500).json(body);
+};
 
 const PAYMENT_PROOF_UPLOAD_DIR = path.join(__dirname, "../uploads/invoice-payment-proofs");
 const PAYMENT_PROOF_MAX_FILE_SIZE = 5 * 1024 * 1024;
@@ -879,7 +982,7 @@ const buildInboundReviewResponse = async (invoiceId, transaction = null) => {
     throw error;
   }
 
-  const serialized = serializeInvoice(invoice);
+  const serialized = await withLedgerPayments(serializeInvoice(invoice), { transaction });
   return {
     invoice: serialized,
     rows: serialized.inboundRows,
@@ -974,6 +1077,16 @@ router.get("/", auth, checkPermission("invoiceTracker", "view"), async (req, res
   }
 });
 
+// Whether payments are recorded in Purchasing yet (the payment move), so a new invoice's form can show its choices.
+router.get("/payment-mode", auth, checkPermission("invoiceTracker", "view"), async (req, res) => {
+  try {
+    return res.json({ paymentsInPurchasing: await ledgerPayments().paymentsMoved() });
+  } catch (error) {
+    console.error("Error reading the payment mode:", error);
+    return res.status(500).json({ error: "Failed to read the payment mode" });
+  }
+});
+
 router.get("/vendors", auth, checkPermission("invoiceTracker", "view"), async (req, res) => {
   try {
     const rows = await InvoiceTrackerVendor.findAll({
@@ -1053,7 +1166,7 @@ router.get("/:id", auth, checkPermission("invoiceTracker", "view"), async (req, 
       return res.status(404).json({ error: "Invoice not found" });
     }
 
-    return res.json(serializeInvoice(invoice));
+    return res.json(await withLedgerPayments(serializeInvoice(invoice)));
   } catch (error) {
     console.error("Error fetching invoice tracker invoice detail:", error);
     return res.status(500).json({ error: "Failed to fetch invoice details" });
@@ -1142,7 +1255,7 @@ router.post(
         }
 
         const updated = await loadInvoiceById(id);
-        return res.json(serializeInvoice(updated));
+        return sendInvoice(res, updated);
       } catch (error) {
         if (uploadedPath) removeFileIfExists(uploadedPath);
         await transaction.rollback();
@@ -1188,7 +1301,7 @@ router.delete("/:id/payment-proof", auth, checkPermission("invoiceTracker", "edi
     removeFileIfExists(previousPath);
 
     const updated = await loadInvoiceById(id);
-    return res.json(serializeInvoice(updated));
+    return sendInvoice(res, updated);
   } catch (error) {
     await transaction.rollback();
     console.error("Error deleting payment proof image:", error);
@@ -1281,7 +1394,7 @@ router.post("/:id/payment-proofs", auth, checkPermission("invoiceTracker", "edit
       await transaction.commit();
 
       const updated = await loadInvoiceById(id);
-      return res.json(serializeInvoice(updated));
+      return sendInvoice(res, updated);
     } catch (error) {
       uploadedPaths.forEach(removeFileIfExists);
       await transaction.rollback();
@@ -1330,7 +1443,7 @@ router.delete("/:id/payment-proofs/:proofId", auth, checkPermission("invoiceTrac
     removeFileIfExists(proofPath);
 
     const updated = await loadInvoiceById(id);
-    return res.json(serializeInvoice(updated));
+    return sendInvoice(res, updated);
   } catch (error) {
     await transaction.rollback();
     console.error("Error deleting invoice tracker payment proof:", error);
@@ -1422,7 +1535,7 @@ router.post(
         }
 
         const updated = await loadInvoiceById(id);
-        return res.json(serializeInvoice(updated));
+        return sendInvoice(res, updated);
       } catch (error) {
         if (uploadedPath) removeFileIfExists(uploadedPath);
         await transaction.rollback();
@@ -1469,7 +1582,7 @@ router.delete("/:id/invoice-attachment", auth, checkPermission("invoiceTracker",
     removeFileIfExists(previousPath);
 
     const updated = await loadInvoiceById(id);
-    return res.json(serializeInvoice(updated));
+    return sendInvoice(res, updated);
   } catch (error) {
     await transaction.rollback();
     console.error("Error deleting invoice attachment:", error);
@@ -1560,7 +1673,7 @@ router.post("/:id/inbound-review", auth, checkPermission("invoiceTracker", "edit
 });
 
 router.post("/", auth, checkPermission("invoiceTracker", "create"), async (req, res) => {
-  const transaction = await sequelize.transaction();
+  const { transaction, moved } = await beginTransaction();
   try {
     const vendorIdInput = parseOptionalInteger(req.body?.vendorId);
     const vendorName = sanitizeString(req.body?.vendorName);
@@ -1626,6 +1739,18 @@ router.post("/", auth, checkPermission("invoiceTracker", "create"), async (req, 
       return res.status(409).json({ error: "An invoice with this vendor and invoice number already exists" });
     }
 
+    // After the move a new invoice is saved as "credit" (typed due date) or "unpaid", and the payment it was
+    // entered with goes through the ledger below (the database guard refuses a new invoice that is already paid).
+    const typedDueBy = paymentStatus === "credit" || paymentStatus === "partial" ? paymentDueBy : null;
+    const paymentFields = moved
+      ? { paymentStatus: typedDueBy ? "credit" : "unpaid", paymentDueBy: typedDueBy, paymentDate: null, partialPaymentAmount: null }
+      : {
+          paymentStatus,
+          paymentDueBy: typedDueBy,
+          paymentDate: paymentStatus === "paid" ? paymentDate : null,
+          partialPaymentAmount: paymentStatus === "partial" ? partialPaymentAmount : null,
+        };
+
     const invoice = await InvoiceTrackerInvoice.create(
       {
         vendorId: resolvedVendor.vendorId,
@@ -1635,10 +1760,7 @@ router.post("/", auth, checkPermission("invoiceTracker", "create"), async (req, 
         shipmentStatus,
         itemCheckStatus,
         inboundStatus: "pending",
-        paymentStatus,
-        paymentDueBy: paymentStatus === "credit" || paymentStatus === "partial" ? paymentDueBy : null,
-        paymentDate: paymentStatus === "paid" ? paymentDate : null,
-        partialPaymentAmount: paymentStatus === "partial" ? partialPaymentAmount : null,
+        ...paymentFields,
         receivedDate: shipmentStatus === "received" ? receivedDate : null,
         trackingInfo,
         miscellaneousAmount,
@@ -1660,8 +1782,22 @@ router.post("/", auth, checkPermission("invoiceTracker", "create"), async (req, 
       );
     }
 
-    // Seed payment log entry for initial partial payment amount
-    if (paymentStatus === "partial" && partialPaymentAmount > 0) {
+    if (moved) {
+      // Its schedule, then the payment it was entered with: paid in full on its payment date, or a first part
+      // dated with the payment date given for it, else today (before the move that row took the due date).
+      await ledgerPayments().onCreated(
+        {
+          invoiceId: invoice.id,
+          paymentStatus,
+          paymentDate,
+          paymentDueBy: typedDueBy,
+          partialAmountCents: paymentStatus === "partial" && partialPaymentAmount !== null ? Math.round(partialPaymentAmount * 100) : null,
+        },
+        req.user,
+        transaction
+      );
+    } else if (paymentStatus === "partial" && partialPaymentAmount > 0) {
+      // Seed payment log entry for initial partial payment amount
       await InvoiceTrackerPartialPayment.create(
         {
           invoiceId: invoice.id,
@@ -1680,22 +1816,25 @@ router.post("/", auth, checkPermission("invoiceTracker", "create"), async (req, 
       where: { id: invoice.id, isArchived: false },
       include: detailInvoiceIncludes,
     });
-    return res.status(201).json(serializeInvoice(created));
+    return sendInvoice(res, created, 201);
   } catch (error) {
-    await transaction.rollback();
+    await rollbackIfOpen(transaction);
     console.error("Error creating invoice tracker invoice:", error);
-    return res.status(error.status || 500).json({ error: error.message || "Failed to create invoice" });
+    return sendError(res, error, "Failed to create invoice");
   }
 });
 
 router.put("/:id", auth, checkPermission("invoiceTracker", "edit"), async (req, res) => {
-  const transaction = await sequelize.transaction();
+  const { transaction, moved } = await beginTransaction();
   try {
     const id = Number(req.params.id);
     if (!Number.isInteger(id) || id <= 0) {
       await transaction.rollback();
       return res.status(400).json({ error: "Invalid invoice id" });
     }
+
+    // After the move: the vendor rows, then the invoice, in the ledger's lock order.
+    if (moved) await ledgerPayments().lockForEdit({ invoiceId: id, vendorIds: [parseOptionalInteger(req.body?.vendorId)] }, transaction);
 
     const invoice = await InvoiceTrackerInvoice.findOne({
       where: { id, isArchived: false },
@@ -1744,29 +1883,41 @@ router.put("/:id", auth, checkPermission("invoiceTracker", "edit"), async (req, 
       activePaymentRows.reduce((sum, p) => sum + Number(p.amount || 0), 0).toFixed(2)
     );
 
+    // After the move the payment fields follow the ledger: left out or unchanged, they are ignored; changed, they
+    // are refused, except on an invoice with no balance ($0, nothing paid), which still sets them here as before.
+    const paymentChange = moved && paymentFieldsChanged(invoice, req.body);
+    const requestedPayment = { paymentStatus, paymentDueBy, paymentDate, partialAmountCents: 0 };
+
     if (isPaymentOnlyEdit) {
-      const paymentValidationError = validatePaymentFields({
-        paymentStatus,
-        paymentDueBy,
-        paymentDate,
-        partialPaymentAmount: computedPartialAmount,
-        invoiceGrandTotal: existingInvoiceGrandTotal,
-      });
-      if (paymentValidationError) {
-        await transaction.rollback();
-        return res.status(400).json({ error: paymentValidationError });
+      if (!moved || paymentChange) {
+        const paymentValidationError = validatePaymentFields({
+          paymentStatus,
+          paymentDueBy,
+          paymentDate,
+          partialPaymentAmount: moved ? 0 : computedPartialAmount,
+          invoiceGrandTotal: existingInvoiceGrandTotal,
+        });
+        if (paymentValidationError) {
+          await transaction.rollback();
+          return res.status(400).json({ error: paymentValidationError });
+        }
       }
 
-      await invoice.update(
-        {
-          paymentStatus,
-          paymentDueBy: paymentStatus === "credit" || paymentStatus === "partial" ? paymentDueBy : null,
-          paymentDate: paymentStatus === "paid" ? paymentDate : null,
-          partialPaymentAmount: paymentStatus === "partial" ? computedPartialAmount : null,
-          lastUpdatedBy: req.user?.id || null,
-        },
-        { transaction }
-      );
+      if (!moved) {
+        await invoice.update(
+          {
+            paymentStatus,
+            paymentDueBy: paymentStatus === "credit" || paymentStatus === "partial" ? paymentDueBy : null,
+            paymentDate: paymentStatus === "paid" ? paymentDate : null,
+            partialPaymentAmount: paymentStatus === "partial" ? computedPartialAmount : null,
+            lastUpdatedBy: req.user?.id || null,
+          },
+          { transaction }
+        );
+      } else if (paymentChange) {
+        await invoice.update({ lastUpdatedBy: req.user?.id || null }, { transaction });
+        await ledgerPayments().setNoBalanceStatus({ invoiceId: invoice.id, fields: requestedPayment }, transaction);
+      }
 
       await transaction.commit();
 
@@ -1774,7 +1925,7 @@ router.put("/:id", auth, checkPermission("invoiceTracker", "edit"), async (req, 
         where: { id: invoice.id, isArchived: false },
         include: detailInvoiceIncludes,
       });
-      return res.json(serializeInvoice(updated));
+      return sendInvoice(res, updated);
     }
 
     const vendorIdInput = parseOptionalInteger(req.body?.vendorId);
@@ -1810,10 +1961,10 @@ router.put("/:id", auth, checkPermission("invoiceTracker", "edit"), async (req, 
       shipmentStatus,
       itemCheckStatus,
       inboundStatus: invoice.inboundStatus || "pending",
-      paymentStatus,
-      paymentDueBy,
-      paymentDate,
-      partialPaymentAmount: computedPartialAmount,
+      // After the move, payment fields the form didn't change aren't checked: they are the ledger's.
+      ...(moved && !paymentChange
+        ? { paymentStatus: "unpaid", paymentDueBy: null, paymentDate: null, partialPaymentAmount: null }
+        : { paymentStatus, paymentDueBy, paymentDate, partialPaymentAmount: moved ? 0 : computedPartialAmount }),
       invoiceGrandTotal: updatedInvoiceGrandTotal,
       receivedDate,
       trackingInfo,
@@ -1837,6 +1988,15 @@ router.put("/:id", auth, checkPermission("invoiceTracker", "edit"), async (req, 
       return res.status(409).json({ error: "An invoice with this vendor and invoice number already exists" });
     }
 
+    if (moved) {
+      // Refuses a vendor change once the invoice has payments, and changed payment fields unless it keeps no balance.
+      await ledgerPayments().beforeEdit(
+        { invoiceId: invoice.id, vendorId: resolvedVendor.vendorId, paymentChange, newTotalCents: Math.round(updatedInvoiceGrandTotal * 100) },
+        transaction
+      );
+    }
+    const previousReceivedDate = invoice.receivedDate || null;
+
     await invoice.update(
       {
         vendorId: resolvedVendor.vendorId,
@@ -1845,10 +2005,14 @@ router.put("/:id", auth, checkPermission("invoiceTracker", "edit"), async (req, 
         orderDate,
         shipmentStatus,
         itemCheckStatus,
-        paymentStatus,
-        paymentDueBy: paymentStatus === "credit" || paymentStatus === "partial" ? paymentDueBy : null,
-        paymentDate: paymentStatus === "paid" ? paymentDate : null,
-        partialPaymentAmount: paymentStatus === "partial" ? computedPartialAmount : null,
+        ...(moved
+          ? {}
+          : {
+              paymentStatus,
+              paymentDueBy: paymentStatus === "credit" || paymentStatus === "partial" ? paymentDueBy : null,
+              paymentDate: paymentStatus === "paid" ? paymentDate : null,
+              partialPaymentAmount: paymentStatus === "partial" ? computedPartialAmount : null,
+            }),
         receivedDate: shipmentStatus === "received" ? receivedDate : null,
         trackingInfo,
         miscellaneousAmount,
@@ -1876,17 +2040,32 @@ router.put("/:id", auth, checkPermission("invoiceTracker", "edit"), async (req, 
     await syncInvoiceInboundRows(invoice, transaction);
     await recomputeInvoiceInboundStatus(invoice.id, transaction, req.user?.id || null);
 
+    if (moved) {
+      // The schedule follows the total and the received date (the vendor it follows in the database); then a
+      // no-balance invoice's fields.
+      const receivedDateNow = shipmentStatus === "received" ? receivedDate : null;
+      await ledgerPayments().afterEdit(
+        {
+          invoiceId: invoice.id,
+          receivedDateChanged: previousReceivedDate !== (receivedDateNow || null),
+          noBalance: paymentChange ? requestedPayment : null,
+        },
+        req.user,
+        transaction
+      );
+    }
+
     await transaction.commit();
 
     const updated = await InvoiceTrackerInvoice.findOne({
       where: { id: invoice.id, isArchived: false },
       include: detailInvoiceIncludes,
     });
-    return res.json(serializeInvoice(updated));
+    return sendInvoice(res, updated);
   } catch (error) {
-    await transaction.rollback();
+    await rollbackIfOpen(transaction);
     console.error("Error updating invoice tracker invoice:", error);
-    return res.status(error.status || 500).json({ error: error.message || "Failed to update invoice" });
+    return sendError(res, error, "Failed to update invoice");
   }
 });
 
@@ -2089,7 +2268,7 @@ router.post("/:id/reopen", auth, checkPermission("invoiceTracker", "edit"), asyn
 
     await transaction.commit();
     const updated = await loadInvoiceById(id);
-    return res.json(serializeInvoice(updated));
+    return sendInvoice(res, updated);
   } catch (error) {
     await transaction.rollback();
     console.error("Error reopening invoice:", error);
@@ -2175,6 +2354,8 @@ router.post("/:id/items/retroactive", auth, checkPermission("invoiceTracker", "e
 
     // Retroactive items are always record-only — force the flag so inbounding these
     // rows never adds to product quantity.
+    // After the payment move they don't change what is owed either: the invoice's payment schedule in Purchasing
+    // stays as it was (it shows there as "total changed", for someone with Purchasing access to sync if it should).
     await invoice.update(
       { skipQuantityOnInbound: true, lastUpdatedBy: req.user?.id || null },
       { transaction }
@@ -2182,7 +2363,7 @@ router.post("/:id/items/retroactive", auth, checkPermission("invoiceTracker", "e
     await transaction.commit();
 
     const updated = await loadInvoiceById(id);
-    return res.json(serializeInvoice(updated));
+    return sendInvoice(res, updated);
   } catch (error) {
     await transaction.rollback();
     console.error("Error adding retroactive items:", error);
@@ -2191,7 +2372,7 @@ router.post("/:id/items/retroactive", auth, checkPermission("invoiceTracker", "e
 });
 
 router.post("/:id/partial-payments", auth, checkPermission("invoiceTracker", "edit"), async (req, res) => {
-  const transaction = await sequelize.transaction();
+  const { transaction, moved } = await beginTransaction();
   try {
     const id = Number(req.params.id);
     if (!Number.isInteger(id) || id <= 0) {
@@ -2199,6 +2380,7 @@ router.post("/:id/partial-payments", auth, checkPermission("invoiceTracker", "ed
       return res.status(400).json({ error: "Invalid invoice id" });
     }
 
+    if (moved) await ledgerPayments().lockForEdit({ invoiceId: id }, transaction);
     const invoice = await InvoiceTrackerInvoice.findOne({
       where: { id, isArchived: false },
       transaction,
@@ -2208,6 +2390,30 @@ router.post("/:id/partial-payments", auth, checkPermission("invoiceTracker", "ed
       await transaction.rollback();
       return res.status(404).json({ error: "Invoice not found" });
     }
+
+    if (moved) {
+      // "Add Payment" after the move: one ledger payment for this invoice; a retry with the same request id
+      // (body.requestId or the Idempotency-Key header) returns the first answer instead of paying twice.
+      const movedAmount = toMoneyNumber(req.body?.amount);
+      if (movedAmount === null || movedAmount <= 0) {
+        await transaction.rollback();
+        return res.status(400).json({ error: "Payment amount must be greater than 0" });
+      }
+      await ledgerPayments().recordPayment(
+        {
+          invoiceId: id,
+          amountCents: Math.round(movedAmount * 100),
+          date: sanitizeString(req.body?.paymentDate),
+          note: sanitizeString(req.body?.notes) || null,
+          requestId: requestIdFrom(req),
+        },
+        req.user,
+        transaction
+      );
+      await transaction.commit();
+      return sendInvoice(res, await loadInvoiceById(id));
+    }
+
     if (invoice.paymentStatus === "paid") {
       await transaction.rollback();
       return res.status(400).json({ error: "Cannot add payments to an already paid invoice" });
@@ -2282,22 +2488,67 @@ router.post("/:id/partial-payments", auth, checkPermission("invoiceTracker", "ed
 
     await transaction.commit();
     const updated = await loadInvoiceById(id);
-    return res.json(serializeInvoice(updated));
+    return sendInvoice(res, updated);
   } catch (error) {
-    await transaction.rollback();
+    await rollbackIfOpen(transaction);
     console.error("Error adding partial payment:", error);
-    return res.status(error.status || 500).json({ error: error.message || "Failed to add payment" });
+    return sendError(res, error, "Failed to add payment");
+  }
+});
+
+// "Mark paid" after the move: pays what is open on the invoice, on the date given, through the ledger. Before the
+// move the form's payment status does this, as it always has.
+router.post("/:id/mark-paid", auth, checkPermission("invoiceTracker", "edit"), async (req, res) => {
+  const { transaction, moved } = await beginTransaction();
+  try {
+    const id = Number(req.params.id);
+    if (!Number.isInteger(id) || id <= 0) {
+      await transaction.rollback();
+      return res.status(400).json({ error: "Invalid invoice id" });
+    }
+    if (!moved) {
+      await transaction.rollback();
+      return res.status(409).json({ error: "Set the payment status in the invoice form.", code: "payments_not_moved" });
+    }
+    await ledgerPayments().lockForEdit({ invoiceId: id }, transaction);
+    const invoice = await InvoiceTrackerInvoice.findOne({ where: { id, isArchived: false }, transaction });
+    if (!invoice) {
+      await transaction.rollback();
+      return res.status(404).json({ error: "Invoice not found" });
+    }
+    await ledgerPayments().markPaid(
+      { invoiceId: id, date: sanitizeString(req.body?.paymentDate), requestId: requestIdFrom(req) },
+      req.user,
+      transaction
+    );
+    await transaction.commit();
+    return sendInvoice(res, await loadInvoiceById(id));
+  } catch (error) {
+    await rollbackIfOpen(transaction);
+    console.error("Error marking invoice paid:", error);
+    return sendError(res, error, "Failed to mark the invoice paid");
   }
 });
 
 router.delete("/:id/partial-payments/:paymentId", auth, checkPermission("invoiceTracker", "edit"), async (req, res) => {
-  const transaction = await sequelize.transaction();
+  const { transaction, moved } = await beginTransaction();
   try {
     const id = Number(req.params.id);
     const paymentId = Number(req.params.paymentId);
     if (!Number.isInteger(id) || id <= 0 || !Number.isInteger(paymentId) || paymentId <= 0) {
       await transaction.rollback();
       return res.status(400).json({ error: "Invalid invoice or payment id" });
+    }
+
+    if (moved) {
+      // Decision R2-1 (B): after the move a payment is cancelled in Purchasing, with a reason, by someone with
+      // permission to reverse payments. It stays in the history as cancelled.
+      await transaction.rollback();
+      return res.status(409).json({
+        error: "Payments are cancelled in Purchasing now, with a reason, by someone allowed to reverse payments. Open the invoice there.",
+        code: "cancel_in_purchasing",
+        details: { purchasingInvoiceUrl: `/purchasing/invoices/${id}` },
+      });
     }
 
     const invoice = await InvoiceTrackerInvoice.findOne({
@@ -2347,11 +2598,11 @@ router.delete("/:id/partial-payments/:paymentId", auth, checkPermission("invoice
 
     await transaction.commit();
     const updated = await loadInvoiceById(id);
-    return res.json(serializeInvoice(updated));
+    return sendInvoice(res, updated);
   } catch (error) {
-    await transaction.rollback();
+    await rollbackIfOpen(transaction);
     console.error("Error removing partial payment:", error);
-    return res.status(error.status || 500).json({ error: error.message || "Failed to remove payment" });
+    return sendError(res, error, "Failed to remove payment");
   }
 });
 

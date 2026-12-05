@@ -112,4 +112,5 @@ export const STATEMENT_KINDS: Record<string, string> = {
   credit_reversed: "Credit reversed",
   refund_received: "Refund received",
   legacy_settlement: "Earlier payment",
+  legacy_settlement_reversed: "Earlier payment cancelled",
 };

@@ -9,12 +9,14 @@
 //   4. writes rows; nothing financial is updated in place except statuses and recalculated counters;
 //   5. recalculates every touched counter with SUM over its rows (CHECK constraints guard each row);
 //   6. writes an audit event in the same transaction.
-// It never writes the Invoice Tracker's legacy payment columns.
+// It writes the Invoice Tracker's legacy payment columns only through projection.js, and only after the payment
+// move (Release 2); before it, never.
 
 const { QueryTypes } = require("sequelize");
 const { toDecimal } = require("../shared/money");
 const { runCommand, recordEvent, httpError } = require("../shared/db");
 const { todayNY, businessDate, isDate } = require("./dates");
+const { projectTouched } = require("./projection");
 const terms = require("./terms");
 const vendorTerms = require("./vendorTerms");
 const {
@@ -104,7 +106,8 @@ const allocationList = (allocations) => {
  * - today: () => 'YYYY-MM-DD' business date (New York); injectable for tests.
  * - faults: test-only hooks, { '<command>.<stage>': async () => { throw ... } }, to prove rollback.
  */
-const createLedgerService = ({ sequelize, authority = null, today = () => todayNY(), faults = null }) => {
+const createLedgerService = (options) => {
+  const { sequelize, authority = null, today = () => todayNY(), faults = null, clock = () => new Date(), transaction: bound = null } = options;
   const q = (sql, replacements, transaction) => select(sequelize, sql, replacements, transaction);
   const run = (sql, replacements, transaction) => exec(sequelize, sql, replacements, transaction);
   const insert = async (sql, replacements, transaction) => {
@@ -118,9 +121,26 @@ const createLedgerService = ({ sequelize, authority = null, today = () => todayN
   const command = (name, input, actor, fn) => {
     const { requestId, ...payload } = input || {};
     const userId = actor?.id || null;
-    return runCommand(sequelize, { requestId, command: `ledger.${name}`, payload, userId }, (transaction) =>
-      fn(transaction, { requestId, userId, actor: actor || null })
-    );
+    return runCommand(sequelize, { requestId, command: `ledger.${name}`, payload, userId, transaction: bound }, async (transaction) => {
+      const ctx = { requestId, userId, actor: actor || null };
+      const result = await fn(transaction, ctx);
+      // After the payment move the Invoice Tracker's payment fields follow the ledger, in the same transaction.
+      // Before it, nothing is written (projection.js).
+      const projected = await projectTouched(sequelize, transaction, { now: clock });
+      for (const p of projected) {
+        // eslint-disable-next-line no-await-in-loop
+        await event(transaction, ctx, {
+          action: "invoice.payment_fields_projected",
+          entityType: "invoice",
+          entityId: p.invoiceId,
+          vendorId: p.vendorId,
+          invoiceId: p.invoiceId,
+          before: p.before,
+          after: p.after,
+        });
+      }
+      return result;
+    });
   };
 
   const event = (transaction, ctx, e) => recordEvent(sequelize, transaction, { ...e, userId: ctx.userId, requestId: ctx.requestId });
@@ -632,6 +652,13 @@ const createLedgerService = ({ sequelize, authority = null, today = () => todayN
   const reversePayment = (input, actor) => reverseTransaction("reversePayment", "payment", input, actor);
   /** Credit reversed: like a payment reversal; refused once refunded. */
   const reverseCredit = (input, actor) => reverseTransaction("reverseCredit", "credit_memo", { ...input, mode: input.mode || "reversed" }, actor);
+  /**
+   * A payment brought over from the Invoice Tracker by the payment move turned out to be wrong (FB-014; decision
+   * R2-1). Reversed like a payment, with a reason, and kept in the history. It can't "fail": it was never a
+   * bank movement recorded here.
+   */
+  const reverseLegacySettlement = (input, actor) =>
+    reverseTransaction("reverseLegacySettlement", "legacy_settlement", { ...input, mode: input.mode === "failed" ? "failed" : "reversed" }, actor);
 
   /** Holds withhold from what is payable; they never change what is owed (ADR 012). */
   const placeHold = (input, actor) =>
@@ -864,7 +891,10 @@ const createLedgerService = ({ sequelize, authority = null, today = () => todayN
       }
       let chosen;
       if (override) chosen = { terms: override, source: "invoice_override", agreementId: null };
-      else {
+      else if (input.useInvoiceDueDate === true && invoice.paymentDueBy) {
+        // The payment move keeps the due date the Invoice Tracker shows, even when the vendor has terms (R2-4).
+        chosen = { terms: terms.legacyTerms(invoice.paymentDueBy), source: "legacy_due_date", agreementId: null };
+      } else {
         const vt = await vendorTerms.getEffectiveTerms(sequelize, invoice.vendorId, invoice.orderDate, { transaction });
         if (vt) {
           let valid;
@@ -1074,6 +1104,7 @@ const createLedgerService = ({ sequelize, authority = null, today = () => todayN
     recordRefund,
     reversePayment,
     reverseCredit,
+    reverseLegacySettlement,
     placeHold,
     releaseHold,
     recordLegacySettlement,
@@ -1082,6 +1113,8 @@ const createLedgerService = ({ sequelize, authority = null, today = () => todayN
     syncInvoiceTotal,
     syncBasisDate,
     today,
+    /** The same service with every command inside the caller's transaction (committed or rolled back together). */
+    within: (transaction) => createLedgerService({ ...options, transaction }),
   };
 };
 

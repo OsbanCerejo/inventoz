@@ -9,6 +9,7 @@ const constants = require("./constants");
 const { createFeatureFlagService } = require("./flags/featureFlagService");
 const { createAuthorityRegistry } = require("./flags/authorityRegistry");
 const { createRouter } = require("./http/router");
+const { createInvoiceTrackerAdapter } = require("./ledger/invoiceTrackerAdapter");
 
 const featureFlags = createFeatureFlagService({ sequelize: db.sequelize });
 const authority = createAuthorityRegistry({ sequelize: db.sequelize });
@@ -28,6 +29,8 @@ module.exports = {
   constants,
   vendors: require("./vendors/public"),
   ledger: require("./ledger/public"),
+  // The Invoice Tracker's payment routes after the payment move (Release 2): they call these in their own transaction.
+  invoiceTrackerPayments: createInvoiceTrackerAdapter({ sequelize: db.sequelize, authority }),
   receiving: require("./receiving/public"),
   documents: require("./documents/public"),
 };

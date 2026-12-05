@@ -120,6 +120,7 @@ const createLedgerRouter = ({ featureFlags, authority, sequelize }) => {
     wrap((req) => {
       const body = input(req, { transactionId: idParam(req) });
       if (req.ledgerTransactionType === "credit_memo") return ledger.reverseCredit(body, req.user);
+      if (req.ledgerTransactionType === "legacy_settlement") return ledger.reverseLegacySettlement(body, req.user);
       return ledger.reversePayment(body, req.user);
     })
   );

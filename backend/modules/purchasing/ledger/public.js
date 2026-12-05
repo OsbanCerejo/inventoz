@@ -7,14 +7,18 @@
 // - PurchasingQuery: the read facade on the application's own database (created on first use). It never
 //   writes; its legacy status projection is for display only.
 // - buildLegacyReport(sequelize): the read-only legacy settlements reconciliation.
+// - createPaymentMove({ sequelize }): the payment move (Release 2): plan (read-only), apply, verify.
 
 const { createLedgerService } = require("./ledgerService");
 const { createLedgerQueries, projectLegacy } = require("./queries");
 const { buildLegacyReport } = require("./legacy");
 const { validateTerms, describeTerms } = require("./terms");
+const paymentMove = require("./paymentMove");
+const { createAuthorityRegistry } = require("../flags/authorityRegistry");
+const { todayNY } = require("./dates");
 
-const createLedger = ({ sequelize, authority = null, today, faults = null }) => {
-  const service = createLedgerService({ sequelize, authority, faults, ...(today ? { today } : {}) });
+const createLedger = ({ sequelize, authority = null, today, faults = null, clock = null }) => {
+  const service = createLedgerService({ sequelize, authority, faults, ...(today ? { today } : {}), ...(clock ? { clock } : {}) });
   const query = createLedgerQueries({ sequelize, ...(today ? { today } : {}) });
   return { ...service, query };
 };
@@ -44,4 +48,16 @@ const READS = [
 ];
 const PurchasingQuery = Object.freeze(Object.fromEntries(READS.map((name) => [name, (...args) => queries()[name](...args)])));
 
-module.exports = { createLedger, PurchasingQuery, projectLegacy, buildLegacyReport, validateTerms, describeTerms };
+/** The payment move on the given database. `today` (() => 'YYYY-MM-DD') and `clock` are injectable for tests. */
+const createPaymentMove = ({ sequelize, today = () => todayNY(), clock = null } = {}) => {
+  const authority = createAuthorityRegistry({ sequelize });
+  const ledger = createLedger({ sequelize, authority, today, clock });
+  return {
+    plan: () => paymentMove.plan(sequelize, { today: today() }),
+    apply: ({ approvalRef, reason, actor }) =>
+      paymentMove.apply(sequelize, { ledger, authority, query: ledger.query, approvalRef, reason, today: today(), ...(actor ? { actor } : {}), ...(clock ? { clock } : {}) }),
+    verify: () => paymentMove.verify(sequelize, { query: ledger.query, today: today() }),
+  };
+};
+
+module.exports = { createLedger, PurchasingQuery, projectLegacy, buildLegacyReport, validateTerms, describeTerms, createPaymentMove };

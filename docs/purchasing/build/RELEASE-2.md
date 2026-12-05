@@ -1,0 +1,108 @@
+# Release 2: the payment move (bundle B1)
+
+Status: building locally, authorized by the owner Dec 4 2026 ("yes start building it"). Nothing in production.
+Design source: addendum rev 2.1 §24.4 rows 6–8, §24.5, §24.6 (B1), §24.7; ADR 006, 013, 015, 016.
+
+## What it does, in plain words
+
+Today a payment is typed into the Invoice Tracker. After the move, every payment is recorded once, in
+Purchasing's ledger, whichever screen the employee uses. The Invoice Tracker's payment buttons keep working but
+save through the ledger, and its payment fields show the ledger's figures.
+
+The release ships **dormant**. Until the owner runs the move, the Invoice Tracker behaves exactly as today, and
+its existing tests prove it. The move is one admin step with a dry run first.
+
+## What is in it
+
+| # | Part | After the move |
+| --- | --- | --- |
+| 1 | Schedules for every invoice | The move gives every non-archived invoice a payment schedule: the vendor's terms on the order date, else the Invoice Tracker due date, else no due date. Invoices created or edited in the Invoice Tracker afterwards get or update their schedule in the same save |
+| 2 | Past payments brought over | Each active partial-payment row becomes a legacy settlement with its own amount and date; a "paid" invoice gets one more for the rest, dated with its payment date. Never an invented payment (ADR 006). A dry-run report lists every invoice that doesn't add up, and the owner reviews it before the move |
+| 3 | Invoice Tracker payment buttons through the ledger | **Add Payment** and **Mark paid** post ledger payments to that invoice, with a request id so a retry never pays twice |
+| 4 | Payment fields read-only in the Invoice Tracker | Payment status, due date and payment date show the ledger's figures, with a link to the invoice in Purchasing. The edit route ignores them when unchanged and refuses them when changed |
+| 5 | Projection | After every ledger write, the ledger writes the Invoice Tracker's `paymentStatus`, `paymentDate`, `paymentDueBy` and `partialPaymentAmount` in the same transaction (§24.5 table). The Invoice Tracker list, its filters and the reminder emails keep working unchanged |
+| 6 | Database guard | Triggers refuse changes to those four fields, and new or changed partial-payment rows, unless the ledger's projection writes them. Protects against an older build, a script or manual SQL |
+| 7 | Stale dialogs | `invoiceTrackerInvoices.updatedAt` widened to milliseconds, so a dialog opened before a payment gets the "changed by someone else" message |
+| 8 | Nightly control | A new integrity check: the Invoice Tracker's four fields equal the projection for every scheduled invoice |
+| 9 | Purchasing additions | Mark paid on an invoice (FB-012); move a payment to another invoice in one step (FB-013); reverse a legacy settlement (FB-014, needed because an employee can remove a payment row today) |
+| 10 | The move itself | `scripts/purchasing/payment-move.js`: `--dry-run` only reads and prints, per invoice, its schedule, its legacy settlements, its payment fields now and after, and anything blocking. `--apply --approval <ref> --reason "…"` creates the schedules and legacy settlements, moves `payments.record`, `invoice.due_dates` and `invoice.payment_status_fields` to Purchasing (S3) and writes the projection, in one transaction. Before committing it compares every invoice with the dry run and runs the ledger's control checks; any difference rolls everything back. Running it twice changes nothing. Forward only (ADR 016). `--verify` re-runs the checks later |
+
+Not in it: credits, refunds and holds (Release 3); payment proofs attached to ledger payments (they stay on the
+invoice as today); remittance emails to vendors (no real vendor communications).
+
+## Rules the real data needed (found while building, Dec 4)
+
+These come from the Nov 30 copy and from the tests. Each is in the code and has a test.
+
+| Situation | What the move does | Why |
+| --- | --- | --- |
+| Invoice total is $0 (no priced lines yet). The Nov 30 copy has 40: 20 marked paid, 20 unpaid | Keeps the Invoice Tracker's status, dates and amount as they are | The ledger has nothing to say about an invoice with nothing on it. Without this rule, the 20 unpaid ones would have turned "paid" |
+| Invoice created as "partial" in the Invoice Tracker | Its first payment is dated with the day it was entered, not its due date | The Invoice Tracker dates that first payment with the due date (known quirk). A payment dated in the future breaks the as-of reports |
+| Any other payment dated after the move day | Blocks the move until the date is corrected in the Invoice Tracker | A future payment date is a typing error |
+| Invoice has a typed due date | That date becomes its schedule, even if the vendor has terms (decision R2-4 proposal) | Nothing the staff see changes at the move |
+| No typed due date, and the vendor has terms in Purchasing | Due date from the vendor's terms on the order date; "unpaid" becomes "credit" with that date. The dry run lists each one | That is what terms are for. On the Nov 30 copy no vendor has terms yet, so none |
+| Archived invoices | Moved like the others (decision R2-3 is now only about whether Purchasing's balances count them) | An archived invoice can be restored, and then it needs its payments |
+| Payment rows that add up to more than the invoice, a partial amount that doesn't match its rows, or payments in both the Invoice Tracker and Purchasing | Block the move, named in the dry run | The ledger would otherwise hold a wrong balance |
+
+## Progress (local only)
+
+| Part | State |
+| --- | --- |
+| 5 Projection | Built and tested: every ledger command projects the invoices it locked, in its own transaction, with an `invoice.payment_fields_projected` event. Before the move it writes nothing (all 106 existing ledger and Invoice Tracker tests pass unchanged) |
+| 6 Database guard, 7 milliseconds | Built and tested (migration 060). Its undo refuses after the move. The Invoice Tracker model also declares `updatedAt` as `DATE(3)`: without it Sequelize writes whole seconds and the column change alone didn't help (the first test run caught this, 2 failures in 3 runs). The pinned one-second lock test now checks a stale save right after the first one (5 of 5 runs pass) |
+| 1, 2, 10 The move | Built and tested (`test/purchasing/ledger/payment-move.test.js`, 10 tests: dry run writes nothing; blockers; a failure part-way leaves nothing; the move matches the dry run; a second run changes nothing; guard; a ledger payment updates the Invoice Tracker; the control check catches a mismatch; undo refused) |
+| 8 Control check | Checks 12 and 13 added to the ledger's controls (fields equal the ledger; every invoice with a total has a schedule). Not yet run nightly |
+| Rehearsal on the Nov 30 copy (local, scratch copy dropped afterwards) | 416 invoices scheduled, 331 legacy settlements for $4,350,573.83, **0** Invoice Tracker fields changed, 0 blocked, every check passed, 3.3 seconds |
+| 3, 4 Invoice Tracker buttons and screen through the ledger | Built and tested (Dec 4). Add Payment, a new **Mark Paid** button, creating and editing an invoice all save through the ledger after the move; the payment fields are locked ("Changed in Purchasing"); the trash icon is a "Cancel in Purchasing" link (R2-1 B). Before the move nothing changes: the screen asks `GET /invoice-tracker/payment-mode` and every existing Invoice Tracker test passes unchanged. Tests: `test/invoiceTracker/after-move.test.js` (14), `test/purchasing/ledger/legacy-reverse.test.js` (6), browser test `e2e/invoice-tracker-after-move.e2e.test.js` (7) |
+| 9 FB-014 Cancel an old Invoice Tracker payment in Purchasing | Built and tested: the payment's page in Purchasing shows **Reverse** for it, for people with the payments-reverse permission only, with a reason of 3 characters or more; always "reversed", never "failed". The vendor statement shows the cancellation as its own line, "Earlier payment cancelled" |
+| 9 FB-012 Mark paid in Purchasing, FB-013 move a payment to another invoice | Not started |
+| Full run, Dec 4 evening | Backend 318 of 318, browser 50 of 50, none skipped |
+
+## Found and fixed while testing (Dec 4)
+
+| Finding | Fix | Test that now guards it |
+| --- | --- | --- |
+| After an old Invoice Tracker payment was cancelled, the vendor statement still subtracted it, so the statement no longer ended at what the vendor is owed (control check 9 failed) | The statement adds an "Earlier payment cancelled" line, as it already did for payments and credits; the reference model too | `legacy-reverse.test.js` (statement line and all checks). The randomized ledger test now also cancels old payments: with the old code it failed on 2 of 3 seeds, with the fix 5 of 5 pass |
+| The Invoice Tracker decided "moved" by who records payments, while the projection and the field guard look at who owns the payment fields. Only the move changes them, together, so production could not disagree, but a Purchasing browser test that sets payments to Purchasing without the move did | The Invoice Tracker uses the projection's signal | `after-move.test.js` (a setting alone leaves the Invoice Tracker as today) and the existing Purchasing browser test, unchanged |
+
+## Rules chosen while building the Invoice Tracker part (Dec 4)
+
+Each is in the code and has a test. The owner can change any of them before the release.
+
+| Situation after the move | What happens | Why |
+| --- | --- | --- |
+| A payment is dated after today (New York date) | Refused, nothing saved | A future payment is a typing error and breaks the as-of reports |
+| A new invoice typed as "partial" | Its first payment is dated with the new "First Payment Date" field, or today when left blank | The old screen dated it with the due date (the known quirk above) |
+| The invoice's total goes up or down | The schedule follows in the same save. Going below what is already paid is refused: "This invoice has $X in payments, more than its new total $Y. Ask someone with Purchasing access to cancel or move a payment first." | The ledger can't hold more paid than owed |
+| Items added later to an old invoice (the retroactive items button) | Doesn't change what is owed; Purchasing lists the invoice as "total changed" | That button is for records only (stock and price history), so it shouldn't move money. **Needs the owner's confirmation** |
+| The vendor is changed | Without payments, the schedule moves to the new vendor and the due dates stay. With payments, refused ("cancel or move the payments first") | A payment belongs to the vendor it was paid to |
+| The received date is set or changed | Terms counted from receipt get their due date | Same as Purchasing |
+| The order date is changed | Due dates don't move | A due date already shown to staff shouldn't jump; Purchasing can change it |
+| A $0 invoice (no priced lines yet) | Its payment status, dates and amount are still set in the Invoice Tracker, as today. Once it has a total, the ledger decides | Same rule as the move |
+| A save that leaves out the payment fields | Keeps them as they are | Before the move such a save cleared them to "unpaid"; after it the ledger owns them |
+| Someone without the payments-reverse permission clicks "Cancel in Purchasing" | They see the payment only if Purchasing is open to them, and never a Reverse button; the server refuses them too (tested) | Only people allowed to reverse payments may cancel one (R2-1 B) |
+
+## How it is tested
+
+- **Before the move:** every existing Invoice Tracker test passes unchanged against the new code.
+- **Each Invoice Tracker action after the move:** the ledger rows, the projected fields, the audit event, a retry
+  replays instead of paying twice, and a refusal leaves nothing behind.
+- **Guard:** a direct `UPDATE` of a payment field, and the old build's routes, are refused after the move and
+  allowed before it.
+- **Reminders:** the same invoices get reminders before and after the move, on the same days.
+- **The move:** on fixtures and on the Nov 30 copy: every invoice's projected status equals its Invoice Tracker
+  status except the invoices the report lists; the sum of legacy settlements equals what the Invoice Tracker says
+  was paid; all integrity checks pass; a second run changes nothing; a failure part-way leaves nothing.
+- **Browser tests:** the Invoice Tracker dialog before and after the move (`e2e/invoice-tracker-after-move.e2e.test.js`):
+  trash icon and editable status before; after, locked fields, the old note and author kept, Add Payment, Mark Paid,
+  and "Cancel in Purchasing" through to the reversal, which then shows as "Removed from this invoice on …: reason".
+- **Rehearsal:** the whole move on a restored copy of the latest backup before any production step.
+
+## Decisions for the owner
+
+| # | Question | Answer |
+| --- | --- | --- |
+| R2-1 | Removing a payment from the Invoice Tracker's payment log after the move | **Decided Dec 4 by the owner: B.** The trash icon is replaced by a "Cancel in Purchasing" link. Only people with the payments-reverse permission cancel a payment, with a reason; it stays in the history as reversed (old Invoice Tracker payments through FB-014) |
+| R2-2 | Vendor merges: a vendor that has payments in the ledger can't be merged today (FB-011). Do the vendor cleanup before the move, or build merging with payments | open |
+| R2-3 | Archived invoices: left out of balances and listed in the report (proposed) | open |
+| R2-4 | A typed due date on an invoice whose vendor has terms: which wins | open |

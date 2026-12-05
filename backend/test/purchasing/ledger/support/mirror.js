@@ -155,6 +155,7 @@ const createMirror = ({ sequelize, ledger }) => {
         const t = S.txns[x.txnId];
         const input = { requestId: rid("rv"), transactionId: ids.txn.get(x.txnId), mode: x.kind, reason: x.reason || "reversed", date: x.date };
         if (t && t.type === "credit_memo") await ledger.reverseCredit(input, actor);
+        else if (t && t.type === "legacy_settlement") await ledger.reverseLegacySettlement(input, actor);
         else await ledger.reversePayment(input, actor);
         return;
       }

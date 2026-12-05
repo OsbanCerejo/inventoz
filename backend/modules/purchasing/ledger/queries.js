@@ -2,7 +2,7 @@
 
 // Reads (BalanceService / PurchasingQuery): invoice summaries, vendor balances, the dashboard, aging, statements
 // and the control checks. Every money figure is a sum over obligation and application rows; nothing here
-// writes. The legacy status projection (addendum §24.5) is computed for display only and never written.
+// writes. The legacy status projection (addendum §24.5) is shown here; projection.js writes it after the move.
 
 const { toDecimal } = require("../shared/money");
 const { httpError } = require("../shared/db");
@@ -43,17 +43,8 @@ const groupBy = (list, key) => {
   return m;
 };
 
-/** The Invoice Tracker's legacy payment fields as the ledger would project them (display only). */
-const projectLegacy = ({ obligationCents, appliedCents, openCents, earliestOpenDue, lastAppliedOn }) => {
-  if (openCents <= 0) {
-    return { paymentStatus: "paid", paymentDate: lastAppliedOn || null, paymentDueBy: null, partialPaymentAmountCents: null, noBalance: obligationCents === 0 };
-  }
-  if (appliedCents > 0) {
-    return { paymentStatus: "partial", paymentDate: null, paymentDueBy: earliestOpenDue || null, partialPaymentAmountCents: appliedCents };
-  }
-  if (earliestOpenDue) return { paymentStatus: "credit", paymentDate: null, paymentDueBy: earliestOpenDue, partialPaymentAmountCents: null };
-  return { paymentStatus: "unpaid", paymentDate: null, paymentDueBy: null, partialPaymentAmountCents: null };
-};
+// The legacy status projection (addendum §24.5) lives in projection.js, which also writes it after the move.
+const { projectLegacy } = require("./projection");
 
 const compareLegacy = (projection, inv) => {
   const legacy = {
@@ -81,7 +72,7 @@ const createLedgerQueries = ({ sequelize, today = () => todayNY() }) => {
    * holds, applied amounts by transaction type and current Invoice Tracker totals.
    */
   const loadState = async ({ vendorId = null, invoiceIds = null, transaction = null } = {}) => {
-    if (invoiceIds && !invoiceIds.length) return { invoices: [], rows: [], holds: [], byType: new Map(), totals: new Map() };
+    if (invoiceIds && !invoiceIds.length) return { invoices: [], rows: [], holds: [], byType: new Map(), totals: new Map(), moved: false };
     const f = (alias) =>
       [vendorId ? `${alias}.vendorId = :vendorId` : null, invoiceIds ? `${alias}.invoiceId IN (:invoiceIds)` : null].filter(Boolean);
     const where = (parts) => (parts.length ? `AND ${parts.join(" AND ")}` : "");
@@ -126,7 +117,9 @@ const createLedgerQueries = ({ sequelize, today = () => todayNY() }) => {
     });
     const ids = invoices.map((i) => i.id);
     const totals = await invoiceTotals(sequelize, vendorId || invoiceIds ? ids : null, transaction);
+    const [authority] = await q("SELECT owner FROM purchasingAuthority WHERE writeType = 'invoice.payment_status_fields'", {}, transaction);
     return {
+      moved: Boolean(authority && authority.owner === "service"),
       invoices: invoices.map((i) => ({ ...i, terms: json(i.termsJson) })),
       rows: obligations.map((o) => shapeObligation(o, appliedBy.get(o.id))),
       holds: holds.map(shapeHold),
@@ -136,7 +129,7 @@ const createLedgerQueries = ({ sequelize, today = () => todayNY() }) => {
   };
 
   /** Engine-equivalent invoice summary from loaded state. */
-  const summarize = (inv, rows, holds, typeSums, totalCents, asOf) => {
+  const summarize = (inv, rows, holds, typeSums, totalCents, asOf, moved = false) => {
     const sorted = [...rows].sort(byDue);
     const t = typeSums || { payment: 0, credit_memo: 0, legacy_settlement: 0, lastOn: null };
     const obligationCents = sum(sorted, (r) => r.amountCents);
@@ -180,7 +173,10 @@ const createLedgerQueries = ({ sequelize, today = () => todayNY() }) => {
       nextDue: next ? { obligationId: next.id, dueDate: next.dueDate, openCents: next.openCents, dueNote: termsLib.dueNote(inv.terms, next) } : null,
       obligations: sorted.map((r) => ({ ...r, heldCents: ha.byObligation.get(r.id) || 0, bucket: bucketOf(asOf, r.dueDate), dueNote: termsLib.dueNote(inv.terms, r) })),
       holds,
-      legacyProjection: { ...projection, ...compareLegacy(projection, inv), writtenToInvoiceTracker: false },
+      // No balance: the ledger leaves the Invoice Tracker's fields as they are (projection.js).
+      legacyProjection: projection
+        ? { ...projection, noBalance: false, ...compareLegacy(projection, inv), writtenToInvoiceTracker: moved }
+        : { ...compareLegacy({}, inv).invoiceTracker, invoiceTracker: compareLegacy({}, inv).invoiceTracker, differences: [], noBalance: true, writtenToInvoiceTracker: moved },
     };
   };
 
@@ -188,7 +184,7 @@ const createLedgerQueries = ({ sequelize, today = () => todayNY() }) => {
     const rowsBy = groupBy(state.rows, "invoiceId");
     const holdsBy = groupBy(state.holds, "invoiceId");
     return state.invoices.map((inv) =>
-      summarize(inv, rowsBy.get(inv.id) || [], holdsBy.get(inv.id) || [], state.byType.get(inv.id), state.totals.get(inv.id) || 0, asOf)
+      summarize(inv, rowsBy.get(inv.id) || [], holdsBy.get(inv.id) || [], state.byType.get(inv.id), state.totals.get(inv.id) || 0, asOf, state.moved)
     );
   };
 
@@ -527,6 +523,8 @@ const createLedgerQueries = ({ sequelize, today = () => todayNY() }) => {
         l.push({ ...base, date: t.date, kind: "refund_received", refundOf: totalsSeen.get(t.refundOfId)?.number || null, amountCents: t.amountCents });
       } else if (t.type === "legacy_settlement") {
         l.push({ ...base, date: t.date, kind: "legacy_settlement", amountCents: -t.amountCents });
+        // Cancelled in Purchasing after the payment move (FB-014, decision R2-1 B): the amount is owed again.
+        if (t.status !== "posted") l.push({ ...base, date: t.reversedOn || t.failedOn || t.date, kind: "legacy_settlement_reversed", amountCents: t.amountCents });
       }
     });
     lines.forEach((l) => l.sort((a, b) => (a.date < b.date ? -1 : a.date > b.date ? 1 : 0)));
@@ -710,6 +708,25 @@ const createLedgerQueries = ({ sequelize, today = () => todayNY() }) => {
       replay.totalCents === dash.outstandingCents,
       `${money(replay.totalCents)} = ${money(dash.outstandingCents)}${Number(future.n) ? `; ${future.n} records are dated after ${d}` : ""}`
     );
+
+    // 12–13 (Release 2): after the payment move the Invoice Tracker's payment fields follow the ledger, and every
+    // invoice with a total has a schedule. Before the move the Invoice Tracker owns them: not applicable.
+    if (state.moved) {
+      const off = summaries(state, d).filter((s) => s.legacyProjection && s.legacyProjection.differences.length);
+      chk(
+        12,
+        "Invoice Tracker payment fields equal the ledger",
+        !off.length,
+        off.length ? off.map((s) => `${s.invoiceNumber} (${s.legacyProjection.differences.join(", ")})`).join("; ") : `${state.invoices.length} invoices`
+      );
+      const unscheduled = (
+        await q("SELECT i.id, i.invoiceNumber FROM invoiceTrackerInvoices i LEFT JOIN invoiceTerms t ON t.invoiceId = i.id WHERE t.invoiceId IS NULL", {}, transaction)
+      ).filter((i) => (totals.get(i.id) || 0) > 0);
+      chk(13, "Every invoice with a total has a payment schedule", !unscheduled.length, unscheduled.map((i) => i.invoiceNumber).join(", ") || "all scheduled");
+    } else {
+      chk(12, "Invoice Tracker payment fields equal the ledger", true, "not applicable until the payment move");
+      chk(13, "Every invoice with a total has a payment schedule", true, "not applicable until the payment move");
+    }
 
     return { today: d, ok: checks.every((c) => c.ok), checks, needsResync };
   };

@@ -7,6 +7,7 @@
 const { toCents, toDecimal } = require("../shared/money");
 const { httpError } = require("../shared/db");
 const { daysBetween } = require("./dates");
+const { touch } = require("./projection");
 
 /** DECIMAL from the driver (a string such as "123.45") → integer cents. */
 const cents = (v) => (v === null || v === undefined ? 0 : toCents(typeof v === "number" ? v : String(v)));
@@ -136,6 +137,8 @@ const INVOICE_COLUMNS = `id, vendorId, vendorName, invoiceNumber, isArchived,
 const lockInvoices = async (sequelize, transaction, ids) => {
   const unique = [...new Set(ids.map(Number))].sort((a, b) => a - b);
   if (!unique.length) return new Map();
+  // Every invoice a command locks is projected to the Invoice Tracker's payment fields before it commits.
+  touch(transaction, unique);
   const rows = await select(
     sequelize,
     `SELECT ${INVOICE_COLUMNS} FROM invoiceTrackerInvoices WHERE id IN (:ids) ORDER BY id FOR UPDATE`,

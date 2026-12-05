@@ -64,7 +64,7 @@ const createAuthorityRegistry = ({ sequelize, now = () => Date.now() }) => {
    * Moves a write type to a new owner. Used only by approved cutover scripts.
    * With dryRun the change is validated and described, not written.
    */
-  const transfer = async (writeType, { to, stage, approvalRef, reason, dryRun = false } = {}, actor) => {
+  const transfer = async (writeType, { to, stage, approvalRef, reason, dryRun = false, transaction: outer = null } = {}, actor) => {
     if (!WRITE_TYPES[writeType]) throw httpError(400, `Unknown write type: ${writeType}`, "unknown_write_type");
     if (!OWNERS.includes(to)) throw httpError(400, `Unknown owner: ${to}`, "bad_owner");
     if (!STAGES.includes(stage)) throw httpError(400, `Unknown stage: ${stage}`, "bad_stage");
@@ -73,7 +73,9 @@ const createAuthorityRegistry = ({ sequelize, now = () => Date.now() }) => {
     const text = String(reason || "").trim();
     if (text.length < 5) throw httpError(400, "A reason of at least 5 characters is required.", "reason_required");
 
-    return sequelize.transaction(async (transaction) => {
+    // With `transaction` the change commits or rolls back with the caller's work (the payment move).
+    const within = outer ? (work) => work(outer) : (work) => sequelize.transaction(work);
+    return within(async (transaction) => {
       const [rows] = await sequelize.query(
         "SELECT writeType, owner, stage, approvalRef, firstNewRecordAt FROM purchasingAuthority WHERE writeType = :writeType FOR UPDATE",
         { replacements: { writeType }, transaction }

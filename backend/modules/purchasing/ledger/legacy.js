@@ -10,6 +10,7 @@
 // - The derived status is the projection rule of addendum §24.5 applied to the result.
 
 const { cents, select, invoiceTotals } = require("./core");
+const { projectLegacy } = require("./projection");
 
 // Timestamps are compared as the database stores them (text, no time-zone conversion in JavaScript).
 const FIRST_ROW_SECONDS = 5;
@@ -47,11 +48,17 @@ const derive = (inv, totalCents, partialRows) => {
 
   const applied = Math.min(totalCents, settlements.reduce((s, x) => s + x.amountCents, 0));
   const open = totalCents - applied;
-  let derivedStatus;
-  if (open <= 0) derivedStatus = "paid";
-  else if (applied > 0) derivedStatus = "partial";
-  else if (inv.paymentDueBy) derivedStatus = "credit";
-  else derivedStatus = "unpaid";
+  // The same rule the ledger writes after the move (projection.js). With the Invoice Tracker's due date kept as
+  // the schedule's due date, the earliest open due date is that date. No balance: the status stays as it is.
+  const lastDate = settlements.map((x) => x.date).filter(Boolean).sort().pop() || null;
+  const projected = projectLegacy({
+    obligationCents: totalCents,
+    appliedCents: applied,
+    openCents: open,
+    earliestOpenDue: open > 0 ? inv.paymentDueBy || null : null,
+    lastAppliedOn: lastDate,
+  });
+  const derivedStatus = projected ? projected.paymentStatus : inv.paymentStatus;
   if (derivedStatus !== inv.paymentStatus) differences.push(`status ${inv.paymentStatus} becomes ${derivedStatus}`);
 
   return {
@@ -62,6 +69,7 @@ const derive = (inv, totalCents, partialRows) => {
     isArchived: Boolean(inv.isArchived),
     originalStatus: inv.paymentStatus,
     derivedStatus,
+    projected,
     totalCents,
     appliedCents: applied,
     openCents: open,

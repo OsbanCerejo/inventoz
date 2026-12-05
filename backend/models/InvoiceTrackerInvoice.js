@@ -155,6 +155,12 @@ module.exports = (sequelize, DataTypes) => {
         type: DataTypes.INTEGER,
         allowNull: true,
       },
+      // Milliseconds (Release 2, migration 060): the edit dialog's stale-save check compares updatedAt
+      // exactly. Without the (3), Sequelize writes whole seconds and two saves in one second look identical.
+      updatedAt: {
+        type: DataTypes.DATE(3),
+        allowNull: false,
+      },
     },
     {
       tableName: "invoiceTrackerInvoices",
