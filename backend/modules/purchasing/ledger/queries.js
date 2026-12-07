@@ -294,6 +294,18 @@ const createLedgerQueries = ({ sequelize, today = () => todayNY() }) => {
     };
   };
 
+  /** What "Set up schedule" would have to ask (decision R2-4), or null: a typed due date the vendor's terms don't give. */
+  const dueDateChoiceOf = async (inv, transaction) => {
+    if (!inv.paymentDueBy || !inv.vendorId) return null;
+    const vt = await vendorTerms.getEffectiveTerms(sequelize, inv.vendorId, inv.orderDate, { transaction });
+    if (!vt) return null;
+    try {
+      return termsLib.dueDateConflictOf(inv, termsLib.validateTerms(vt.terms));
+    } catch (error) {
+      return null; // invalid terms: setting up the schedule says so
+    }
+  };
+
   // ---------- public reads ----------
 
   const invoiceSummary = async (invoiceId, { asOf, transaction } = {}) => {
@@ -301,7 +313,8 @@ const createLedgerQueries = ({ sequelize, today = () => todayNY() }) => {
     const d = dateOr(asOf, today(), "asOf");
     const [inv] = await q(
       `SELECT id, vendorId, vendorName, invoiceNumber, isArchived, DATE_FORMAT(orderDate, '%Y-%m-%d') AS orderDate,
-              DATE_FORMAT(receivedDate, '%Y-%m-%d') AS receivedDate, paymentStatus FROM invoiceTrackerInvoices WHERE id = :id`,
+              DATE_FORMAT(receivedDate, '%Y-%m-%d') AS receivedDate, DATE_FORMAT(paymentDueBy, '%Y-%m-%d') AS paymentDueBy, paymentStatus
+         FROM invoiceTrackerInvoices WHERE id = :id`,
       { id },
       transaction
     );
@@ -321,6 +334,8 @@ const createLedgerQueries = ({ sequelize, today = () => todayNY() }) => {
         status: "not_scheduled",
         legacyProjection: null,
         invoiceTrackerPaymentStatus: inv.paymentStatus,
+        // R2-4: when its typed due date and the vendor's terms differ, setting up the schedule asks which to use.
+        dueDateChoice: await dueDateChoiceOf(inv, transaction),
       };
     }
     return summaries(state, d)[0];

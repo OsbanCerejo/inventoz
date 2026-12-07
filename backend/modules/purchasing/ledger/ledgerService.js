@@ -1059,6 +1059,9 @@ const createLedgerService = (options) => {
    * Captures the terms an invoice was bought on, once, and creates its schedule. The vendor's effective
    * terms on the invoice's order date apply unless `override` (termsJson) is given. With neither, the
    * Invoice Tracker's typed due date is used (legacy_due_date), else one line with no due date.
+   * When the invoice has a typed due date and the vendor's terms give something else, nobody wins (decision R2-4):
+   * `dueDateChoice` ("typed" or "terms") says which a person chose; without it the command is refused with
+   * due_date_choice_needed and both dates in its details, and nothing is written.
    * Re-capturing needs `override` and is refused once the invoice has any application.
    */
   const captureTerms = (input, actor) =>
@@ -1066,6 +1069,10 @@ const createLedgerService = (options) => {
       const invoiceId = idOf(input.invoiceId, "invoiceId");
       const hasOverride = input.override !== undefined && input.override !== null;
       const override = hasOverride ? terms.validateTerms(vendorTerms.validateAgreementTerms(input.override)) : null;
+      const choice = input.dueDateChoice === undefined || input.dueDateChoice === null || input.dueDateChoice === "" ? null : String(input.dueDateChoice);
+      if (choice !== null && !terms.DUE_DATE_CHOICES.includes(choice)) {
+        throw httpError(400, "dueDateChoice must be typed or terms.", "bad_due_date_choice");
+      }
       const { invoice } = await lockInvoiceForCommand(invoiceId, transaction);
       const existing = await loadTerms(invoiceId, transaction, { lock: true });
       if (existing && !override) throw httpError(409, "Terms are already captured for this invoice.", "already_captured");
@@ -1074,21 +1081,30 @@ const createLedgerService = (options) => {
         if (Number(apps.n) > 0) throw httpError(409, "This invoice already has payments or credits. Change its schedule instead.", "has_applications");
       }
       let chosen;
+      let conflict = null;
       if (override) chosen = { terms: override, source: "invoice_override", agreementId: null };
-      else if (input.useInvoiceDueDate === true && invoice.paymentDueBy) {
-        // The payment move keeps the due date the Invoice Tracker shows, even when the vendor has terms (R2-4).
-        chosen = { terms: terms.legacyTerms(invoice.paymentDueBy), source: "legacy_due_date", agreementId: null };
-      } else {
+      else {
         const vt = await vendorTerms.getEffectiveTerms(sequelize, invoice.vendorId, invoice.orderDate, { transaction });
+        let valid = null;
         if (vt) {
-          let valid;
           try {
             valid = terms.validateTerms(vt.terms);
           } catch (error) {
             throw httpError(409, `The vendor's terms agreement ${vt.agreementId} is invalid: ${error.message}`, "bad_vendor_terms");
           }
-          chosen = { terms: valid, source: "vendor_default", agreementId: vt.agreementId };
-        } else if (invoice.paymentDueBy) chosen = { terms: terms.legacyTerms(invoice.paymentDueBy), source: "legacy_due_date", agreementId: null };
+        }
+        conflict = valid ? terms.dueDateConflictOf(invoice, valid) : null;
+        if (conflict && !choice) {
+          throw httpError(
+            409,
+            `Choose the due date of invoice ${invoice.invoiceNumber}: ${terms.describeConflict(conflict)}.`,
+            "due_date_choice_needed",
+            { invoiceId, invoiceNumber: invoice.invoiceNumber, ...conflict }
+          );
+        }
+        if (conflict && choice === "typed") chosen = { terms: terms.legacyTerms(invoice.paymentDueBy), source: "legacy_due_date", agreementId: null };
+        else if (valid) chosen = { terms: valid, source: "vendor_default", agreementId: vt.agreementId };
+        else if (invoice.paymentDueBy) chosen = { terms: terms.legacyTerms(invoice.paymentDueBy), source: "legacy_due_date", agreementId: null };
         else chosen = { terms: terms.NO_TERMS, source: "none", agreementId: null };
       }
       // A re-capture keeps the differences someone decided to keep out of what is owed (R2-5) out of the new schedule.
@@ -1132,7 +1148,13 @@ const createLedgerService = (options) => {
         effectiveOn: invoice.orderDate,
         reason: existing ? "Terms re-captured with an invoice override" : "Terms captured",
         totalCents,
-        extra: { source: chosen.source, agreementId: chosen.agreementId, terms: chosen.terms },
+        extra: {
+          source: chosen.source,
+          agreementId: chosen.agreementId,
+          terms: chosen.terms,
+          // Who chose and when is the event itself (R2-4).
+          ...(conflict ? { dueDateChoice: { choice, typedDueDate: conflict.typedDueDate, termsLabel: conflict.termsLabel, termsDueDates: conflict.termsDueDates } } : {}),
+        },
       });
       return scheduleResult(transaction, invoiceId, {
         source: chosen.source,

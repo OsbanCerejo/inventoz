@@ -48,7 +48,9 @@ type Body = Record<string, unknown>;
 export const ledgerApi = {
   invoices: (query: InvoiceQuery) => get<InvoiceList>(`/invoices${qs({ ...query })}`),
   invoice: (id: number) => get<InvoiceDetail>(`/invoices/${id}`),
-  captureTerms: (id: number, key: string, override?: Terms) => post<Body>(`/invoices/${id}/terms`, override ? { override } : {}, withKey(key)),
+  /** `dueDateChoice` answers decision R2-4 when the typed due date and the vendor's terms differ. */
+  captureTerms: (id: number, key: string, override?: Terms, dueDateChoice?: "typed" | "terms") =>
+    post<Body>(`/invoices/${id}/terms`, { ...(override ? { override } : {}), ...(dueDateChoice ? { dueDateChoice } : {}) }, withKey(key)),
   reschedule: (id: number, key: string, body: { reason: string; rows: Array<{ amountCents: number; dueDate: string }> }) =>
     post<Body>(`/invoices/${id}/schedule`, body, withKey(key)),
   syncTotal: (id: number, key: string) => post<{ invoiceId: number; changed: boolean; totalCents?: number; reason?: string }>(`/invoices/${id}/sync-total`, {}, withKey(key)),

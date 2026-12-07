@@ -39,7 +39,8 @@ These come from the Nov 30 copy and from the tests. Each is in the code and has 
 | Invoice total is $0 (no priced lines yet). The Nov 30 copy has 40: 20 marked paid, 20 unpaid | Keeps the Invoice Tracker's status, dates and amount as they are | The ledger has nothing to say about an invoice with nothing on it. Without this rule, the 20 unpaid ones would have turned "paid" |
 | Invoice created as "partial" in the Invoice Tracker | Its first payment is dated with the day it was entered, not its due date | The Invoice Tracker dates that first payment with the due date (known quirk). A payment dated in the future breaks the as-of reports |
 | Any other payment dated after the move day | Blocks the move until the date is corrected in the Invoice Tracker | A future payment date is a typing error |
-| Invoice has a typed due date | That date becomes its schedule, even if the vendor has terms (decision R2-4 proposal) | Nothing the staff see changes at the move |
+| Invoice has a typed due date, and the vendor has no terms (or its terms give that same date) | That date becomes its schedule | Nothing the staff see changes at the move |
+| Invoice has a typed due date, and the vendor's terms give another date | Blocks the move until someone chooses which date in Purchasing ("Set up schedule" on the invoice); nothing picks one by itself (decision R2-4, see "Typed due date or vendor's terms" below) | The owner: "we dont want anyone to win". On the Nov 30 copy no vendor has terms yet, so none |
 | No typed due date, and the vendor has terms in Purchasing | Due date from the vendor's terms on the order date; "unpaid" becomes "credit" with that date. The dry run lists each one | That is what terms are for. On the Nov 30 copy no vendor has terms yet, so none |
 | Archived invoices | Moved like the others (schedule and old payments), then left out of everything owed (decision R2-3, see "Archived invoices" below) | An archived invoice can be restored, and then it needs its payments |
 | Payment rows that add up to more than the invoice, a partial amount that doesn't match its rows, or payments in both the Invoice Tracker and Purchasing | Block the move, named in the dry run | The ledger would otherwise hold a wrong balance |
@@ -64,6 +65,8 @@ These come from the Nov 30 copy and from the tests. Each is in the code and has 
 | Full run, Dec 7 (with the nightly check and the reminders test) | Backend 356 of 356, browser 68 of 68, none skipped. The first backend run had 10 failures with two causes, both fixed (see below); then the whole backend suite ran again |
 | R2-3 Archived invoices | Built and tested (Dec 7), see "Archived invoices" below. `test/purchasing/ledger/archived.test.js` (6), browser test `e2e/archived-invoices.e2e.test.js` (7). With the code as it was before, all 6 backend tests fail |
 | Full run, Dec 7 (with R2-3) | Backend 362 of 362, browser 75 of 75, none skipped. The first backend run had 3 failures, all in the sample-data test against the reference model, which still counted archived invoices; the model now follows R2-3 (see below), then the whole backend suite ran again |
+| R2-4 Typed due date or vendor's terms | Built and tested (Dec 7), see "Typed due date or vendor's terms" below. `test/purchasing/ledger/due-date-choice.test.js` (4), browser test `e2e/due-date-choice.e2e.test.js` (7). With the code as it was before, all 4 backend tests fail |
+| Full run, Dec 7 (with R2-4) | Backend 366 of 366, browser 82 of 82, none skipped; type check unchanged (93 old errors, none in Purchasing). The first backend run had 8 failures, all in `mark-paid-move.test.js`: one of its invoices had a typed due date that its vendor's terms disagree with, and the test relied on the old "typed date wins". It now chooses "the date typed" for that invoice before the move, as a person would; then the whole backend suite ran again |
 | Full run, Dec 4 night (with R2-5) | Backend 334 of 334, browser 58 of 58, none skipped. One older test had checked the exact fields of the control report's "total changed" list; it now expects the new `keptCents` field too (still an exact match) |
 
 ## Found and fixed while testing (Dec 4)
@@ -149,6 +152,28 @@ the balance", sample invoice C-5490, $1,120.00). The model now follows R2-3: the
 $1,120.00 lower (outstanding, overdue and net), and its follow-up payment, which paid C-5490 among three invoices, is
 now refused by the model and the database alike and pays the other two. The test says so where the figures are.
 
+## Typed due date or vendor's terms (decision R2-4, Dec 7)
+
+The owner: "we dont want anyone to win. just make the user alert about this situation and then the user will choose
+which to set as the due date."
+
+**Example.** Cedar Lane's terms in Purchasing are net 30 from the invoice date. An invoice ordered Dec 1 with
+"Due Dec 10" typed in the Invoice Tracker: the terms say Dec 31. The screen says so and asks; nothing is saved until
+someone chooses "the date typed (Dec 10)" or "the vendor's terms (Dec 31)".
+
+| Where | What happens |
+| --- | --- |
+| When it asks | Only when an invoice gets its first payment schedule, it has a typed due date, the vendor has terms in Purchasing, and the terms give a different date (or several installments). No typed date, no terms, or the same date: nothing to ask |
+| Purchasing, invoice page (before and after the move) | "No schedule yet" note names both dates ("Its due date in the Invoice Tracker (Nov 20, 2026) and the vendor's terms (Net 30 from invoice date: Dec 2, 2026) don't agree"). **Set up schedule** shows the two choices, neither picked; the button stays off until one is. An archived invoice can be set up too (no money goes on it; the move schedules archived invoices anyway), so one can't hold up the move |
+| The move | Refuses to run while an invoice still needs the choice; the dry run names it: "Its due date needs a choice: … Choose it in Purchasing first (Set up schedule on the invoice)." |
+| Invoice Tracker, new invoice after the move | **Create Invoice** opens "Which due date?" with both dates; nothing is saved yet. "Back to the invoice" returns to the form; "Use the date typed (Dec 10, 2026)" or "Use the vendor's terms (Dec 31, 2026)" saves with that answer. The two buttons look the same, so neither is suggested |
+| The Invoice Tracker afterwards | Shows the chosen date (choosing the terms changes its due date to theirs) |
+| History | The schedule's history event keeps the choice, both dates and who chose |
+| Server | Without a choice it refuses with `due_date_choice_needed` (409) and both dates; an unknown answer is refused (400). Nothing is written either way |
+
+Replaces the rule proposed on Dec 4 ("a typed due date wins"). Payment-log buttons (Add Payment, Mark Paid) can't
+meet this after the move: every invoice has its schedule by then.
+
 ## The nightly check (part 8, built Dec 7)
 
 The same 13 checks as Reports > Integrity checks, run by a job every night, so a problem is seen even when nobody
@@ -187,5 +212,5 @@ opens Reports, and the history shows since when.
 | R2-1 | Removing a payment from the Invoice Tracker's payment log after the move | **Decided Dec 4 by the owner: B.** The trash icon is replaced by a "Cancel in Purchasing" link. Only people with the payments-reverse permission cancel a payment, with a reason; it stays in the history as reversed (old Invoice Tracker payments through FB-014) |
 | R2-2 | Vendor merges: a vendor that has payments in the ledger can't be merged today (FB-011). Do the vendor cleanup before the move, or build merging with payments | **Decided Dec 7 by the owner: not now** ("dont merge yet"). No vendor cleanup before the move and no merging with payments for now. After the move a vendor with a schedule or payments in Purchasing can't be merged away (nearly every vendor with an invoice); FB-011 stays in the backlog |
 | R2-3 | Archived invoices: left out of balances and listed in the report (proposed) | **Decided Dec 7 by the owner: left out** ("keep the archived invoices out. they were not meant to be in the reports"). Not listed on Reports either; they stay findable with the invoice list's "Only archived". Built and tested, see "Archived invoices" |
-| R2-4 | A typed due date on an invoice whose vendor has terms: which wins | open |
+| R2-4 | A typed due date on an invoice whose vendor has terms: which wins | **Decided Dec 7 by the owner: neither** ("we dont want anyone to win. just make the user alert about this situation and then the user will choose which to set as the due date"). The screen says both dates and a person chooses; the move waits for any still open. Built and tested, see "Typed due date or vendor's terms" |
 | R2-5 | Items added later to a paid invoice | **Decided Dec 4 by the owner:** it stays paid, is flagged as "total changed", and Purchasing asks what to do (keep it, with a reason, or add the difference to what's owed). Stock for the items added later can be added once they are received |

@@ -173,4 +173,42 @@ const describeTerms = (t) => {
   }
 };
 
-module.exports = { TYPES, BASES, validateTerms, NO_TERMS, legacyTerms, basisDateFor, dueNote, generateRows, dueDateOnceKnown, describeTerms };
+/**
+ * Decision R2-4 (owner, Dec 7 2026): "we dont want anyone to win". When an invoice has a typed due date (the Invoice
+ * Tracker's paymentDueBy) and its vendor has terms that don't give exactly that one date, a person chooses which to
+ * use when the invoice gets its schedule. Returns null when there is nothing to choose (no typed date, no terms, or the
+ * terms give exactly the typed date); otherwise what both would give. Dates only: amounts don't matter here.
+ */
+const DUE_DATE_CHOICES = ["typed", "terms"];
+const dueDateConflictOf = (invoice, vendorTermsJson) => {
+  if (!invoice || !invoice.paymentDueBy || !vendorTermsJson || vendorTermsJson.type === "none") return null;
+  const rows = generateRows(invoice, vendorTermsJson, 1000000);
+  if (rows.length === 1 && rows[0].dueDate === invoice.paymentDueBy) return null;
+  return {
+    typedDueDate: invoice.paymentDueBy,
+    termsLabel: describeTerms(vendorTermsJson),
+    termsDueDates: rows.map((r) => ({ kind: r.kind, dueDate: r.dueDate || null, dueNote: dueNote(vendorTermsJson, r) })),
+  };
+};
+
+/** The two dates in words, for a message: "Dec 15 typed; Net 30 from invoice date gives 2026-12-31". */
+const describeConflict = (c) => {
+  const dates = c.termsDueDates.map((r) => r.dueDate || (r.dueNote || "no date yet").toLowerCase()).join(", ");
+  return `the typed due date is ${c.typedDueDate}; the vendor's terms (${c.termsLabel}) give ${dates}`;
+};
+
+module.exports = {
+  TYPES,
+  BASES,
+  validateTerms,
+  NO_TERMS,
+  legacyTerms,
+  basisDateFor,
+  dueNote,
+  generateRows,
+  dueDateOnceKnown,
+  describeTerms,
+  DUE_DATE_CHOICES,
+  dueDateConflictOf,
+  describeConflict,
+};

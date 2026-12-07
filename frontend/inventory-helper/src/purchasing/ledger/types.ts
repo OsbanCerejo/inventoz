@@ -146,6 +146,8 @@ export interface InvoiceDetail {
   applications?: InvoiceApplication[];
   allHolds?: Hold[];
   keptDifferences?: KeptDifference[];
+  /** Decision R2-4: not scheduled yet, and the typed due date and the vendor's terms differ; someone chooses. */
+  dueDateChoice?: DueDateChoice | null;
   items?: Array<{
     sku: string | null;
     itemName: string | null;
@@ -156,6 +158,13 @@ export interface InvoiceDetail {
     addedLater?: boolean;
     addedLaterAt?: string | null;
   }>;
+}
+
+/** The two due dates to choose between (decision R2-4). */
+export interface DueDateChoice {
+  typedDueDate: string;
+  termsLabel: string;
+  termsDueDates: Array<{ kind: string; dueDate: string | null; dueNote: string | null }>;
 }
 
 /** A decision on a changed total: the difference was kept out of what is owed (decision R2-5). */

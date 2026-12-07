@@ -1796,6 +1796,8 @@ router.post("/", auth, checkPermission("invoiceTracker", "create"), async (req, 
           paymentDate,
           paymentDueBy: typedDueBy,
           partialAmountCents: paymentStatus === "partial" && partialPaymentAmount !== null ? Math.round(partialPaymentAmount * 100) : null,
+          // R2-4: "typed" or "terms", sent once the person has chosen (the first save is refused when they differ).
+          dueDateChoice: sanitizeString(req.body?.dueDateChoice) || null,
         },
         req.user,
         transaction
@@ -2053,6 +2055,7 @@ router.put("/:id", auth, checkPermission("invoiceTracker", "edit"), async (req, 
           invoiceId: invoice.id,
           receivedDateChanged: previousReceivedDate !== (receivedDateNow || null),
           noBalance: paymentChange ? requestedPayment : null,
+          dueDateChoice: sanitizeString(req.body?.dueDateChoice) || null,
         },
         req.user,
         transaction

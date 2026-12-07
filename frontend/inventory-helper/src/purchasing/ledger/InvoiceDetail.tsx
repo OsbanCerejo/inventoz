@@ -2,7 +2,7 @@
 // Tracker's view for comparison. "Pay this invoice" opens the payment form for its payable amount.
 import { useCallback, useState } from "react";
 import { Link as RouterLink, useParams } from "react-router-dom";
-import { Alert, Box, Button, Link, Typography } from "@mui/material";
+import { Alert, Box, Button, FormControlLabel, Link, Radio, RadioGroup, Typography } from "@mui/material";
 import ArrowBackIcon from "@mui/icons-material/ArrowBack";
 import { DataTable, KpiRow, KpiTile, StatusChip, formatCents, tokens, type Column } from "../ui";
 import { usePurchasingAccess } from "../context";
@@ -23,7 +23,10 @@ import { HoldDrawer, ScheduleDrawer } from "./drawers/InvoiceDrawers";
 import { UnapplyDrawer } from "./drawers/TransactionDrawers";
 import { LedgerActionDrawer } from "./drawers/LedgerActionDrawer";
 import { KeptDifferencesPanel, LaterItemsPanel, TotalChangedPanel } from "./TotalChange";
-import type { Hold, InvoiceApplication, InvoiceDetail as Detail, Obligation } from "./types";
+import type { DueDateChoice, Hold, InvoiceApplication, InvoiceDetail as Detail, Obligation } from "./types";
+
+/** The vendor's terms dates in words: "Dec 2, 2026", or "When received" for a line still waiting for a date. */
+const termsDates = (c: DueDateChoice): string => c.termsDueDates.map((r) => (r.dueDate ? formatDate(r.dueDate) : r.dueNote || "No date yet")).join(", ");
 
 type Open = null | "pay" | "markPaid" | "credit" | "hold" | "schedule" | "capture" | "basis" | { release: Hold } | { unapply: InvoiceApplication } | { move: MoveSource };
 
@@ -35,6 +38,7 @@ export default function InvoiceDetail({ isAdmin }: { isAdmin: boolean }) {
   const loader = useCallback(() => ledgerApi.invoice(id), [id]);
   const inv = useLoad(Number.isInteger(id) && id > 0 ? loader : null);
   const [open, setOpen] = useState<Open>(null);
+  const [dueChoice, setDueChoice] = useState<"" | "typed" | "terms">("");
   const close = () => setOpen(null);
 
   const back = (
@@ -58,6 +62,9 @@ export default function InvoiceDetail({ isAdmin }: { isAdmin: boolean }) {
   // Invoice Tracker (the server refuses too). Money already on it can still be moved off or reversed.
   const live = !d.isArchived;
   const canSchedule = live && access.write("invoices") && access.can("payments", "record");
+  // Setting up the first schedule puts no money on the invoice, and the move does it for archived invoices too; an
+  // archived invoice can therefore have its due date chosen (decision R2-4) without being restored first.
+  const canCapture = access.write("invoices") && access.can("payments", "record");
   const canPay = live && access.write("payments") && access.can("payments", "record");
   const canCredit = live && access.write("payments") && access.can("credits", "record");
   const canHold = live && access.write("payments") && access.can("holds", "manage");
@@ -208,14 +215,28 @@ export default function InvoiceDetail({ isAdmin }: { isAdmin: boolean }) {
           severity="info"
           sx={{ mb: 2 }}
           action={
-            canSchedule ? (
-              <Button color="inherit" size="small" onClick={() => setOpen("capture")}>
+            canCapture ? (
+              <Button
+                color="inherit"
+                size="small"
+                onClick={() => {
+                  setDueChoice("");
+                  setOpen("capture");
+                }}
+              >
                 Set up schedule
               </Button>
             ) : undefined
           }
         >
-          This invoice has no payment schedule in Purchasing yet. Setting it up uses the vendor&apos;s terms on the order date (or the Invoice Tracker due date).
+          {d.dueDateChoice ? (
+            <span data-testid="due-date-conflict">
+              This invoice has no payment schedule in Purchasing yet. Its due date in the Invoice Tracker ({formatDate(d.dueDateChoice.typedDueDate)}) and the vendor&apos;s
+              terms ({d.dueDateChoice.termsLabel}: {termsDates(d.dueDateChoice)}) don&apos;t agree. Setting it up asks which one to use.
+            </span>
+          ) : (
+            <>This invoice has no payment schedule in Purchasing yet. Setting it up uses the vendor&apos;s terms on the order date (or the Invoice Tracker due date).</>
+          )}
         </Alert>
       )}
       {d.needsResync && live && <TotalChangedPanel invoice={d} canDecide={canSchedule} onChanged={reloadAll} />}
@@ -368,15 +389,28 @@ export default function InvoiceDetail({ isAdmin }: { isAdmin: boolean }) {
         open={open === "capture"}
         title="Set up payment schedule"
         subtitle={`Invoice ${d.invoiceNumber}`}
-        description="The schedule follows the vendor's terms in force on the order date. Without terms, the Invoice Tracker due date is used. Later changes to the vendor's terms don't change it."
+        description={
+          d.dueDateChoice
+            ? "The due date typed in the Invoice Tracker and the vendor's terms in force on the order date don't agree. Choose which one the schedule uses. Later changes to the vendor's terms don't change it."
+            : "The schedule follows the vendor's terms in force on the order date. Without terms, the Invoice Tracker due date is used. Later changes to the vendor's terms don't change it."
+        }
         confirmLabel="Set up schedule"
         writeType={null}
+        dirty={dueChoice !== ""}
+        canConfirm={!d.dueDateChoice || dueChoice !== ""}
         onClose={close}
         onConfirm={async (_, key) => {
-          await ledgerApi.captureTerms(d.invoiceId, key);
+          await ledgerApi.captureTerms(d.invoiceId, key, undefined, d.dueDateChoice && dueChoice ? dueChoice : undefined);
           reloadAll();
         }}
-      />
+      >
+        {d.dueDateChoice && (
+          <RadioGroup aria-label="Which due date" value={dueChoice} onChange={(e) => setDueChoice(e.target.value as "typed" | "terms")}>
+            <FormControlLabel value="typed" control={<Radio />} label={`The date typed in the Invoice Tracker: ${formatDate(d.dueDateChoice.typedDueDate)}`} />
+            <FormControlLabel value="terms" control={<Radio />} label={`The vendor's terms (${d.dueDateChoice.termsLabel}): ${termsDates(d.dueDateChoice)}`} />
+          </RadioGroup>
+        )}
+      </LedgerActionDrawer>
       <LedgerActionDrawer
         open={open === "basis"}
         title="Set due dates"

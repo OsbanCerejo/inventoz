@@ -102,7 +102,8 @@ before(async () => {
   ids.vendor = vendorId;
   await addTermsAgreement(sequelize, vendorId, INSTALLMENTS);
   ids.a2 = await create({ invoiceNumber: "MV-7002", items: [{ sku: "TST-ROSE-100", quantity: 6, unitPrice: 100 }] }); // $600
-  // $400, $100 paid when entered, due date typed (one line).
+  // $400, $100 paid when entered, due date typed (one line). The vendor's terms give other dates, so someone chooses
+  // before the move (decision R2-4); here, the date typed.
   ids.a3 = await create({
     invoiceNumber: "MV-7003",
     items: [{ sku: "TST-CEDAR-50", quantity: 4, unitPrice: 100 }],
@@ -110,6 +111,7 @@ before(async () => {
     paymentDueBy: "2026-12-20",
     partialPaymentAmount: 100,
   });
+  await ledger.captureTerms({ requestId: rid("keep-typed"), invoiceId: ids.a3, dueDateChoice: "typed" }, world.admin.user);
   ids.a4 = await create({ invoiceNumber: "MV-7004", items: [{ sku: "TST-CEDAR-50", quantity: 6, unitPrice: 100 }] }); // $600
   const other = await itCall("POST", "", baseInvoice({ vendorName: "Other Supply Co", invoiceNumber: "OS-8001", orderDate: "2026-11-02", items: [{ sku: "TST-ROSE-100", quantity: 3, unitPrice: 100 }] }));
   assert.equal(other.status, 201, JSON.stringify(other.body));
@@ -129,7 +131,7 @@ test("before the move both shortcuts are refused: payments are still recorded in
   assert.equal(await count(sequelize, "vendorTransactions"), 0);
 });
 
-test("the move runs; the vendor's invoices follow its installment terms, a typed due date wins", async () => {
+test("the move runs; the vendor's invoices follow its installment terms, MV-7003 keeps the typed due date chosen for it", async () => {
   const result = await createPaymentMove({ sequelize }).apply({ approvalRef: "TEST-R2-9", reason: "mark paid and move tests" });
   assert.equal(result.applied, true, JSON.stringify(result));
   assert.deepEqual(

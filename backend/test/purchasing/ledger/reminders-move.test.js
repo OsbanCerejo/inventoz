@@ -14,8 +14,8 @@ const assert = require("node:assert/strict");
 const { prepareDatabase, loadModels } = require("../../support/db");
 const schemaGuard = require("../../../core/schema/schemaGuard");
 const { mountInvoiceTracker, baseInvoice, setupWorld, utcDate } = require("../../invoiceTracker/helpers");
-const { createPaymentMove } = require("../../../modules/purchasing/ledger/public");
-const { one, addTermsAgreement } = require("./support/fixtures");
+const { createPaymentMove, createLedger } = require("../../../modules/purchasing/ledger/public");
+const { one, rid, ADMIN, addTermsAgreement } = require("./support/fixtures");
 
 let db;
 let sequelize;
@@ -102,12 +102,14 @@ before(async () => {
   await sequelize.query("UPDATE invoiceTrackerInvoices SET isArchived = 1, archivedAt = NOW() WHERE id = :id", { replacements: { id: ids.archived } });
   ids.zero = await create({ invoiceNumber: "RM-11-ZERO", items: [], paymentStatus: "credit", paymentDueBy: utcDate(2) });
 
-  // A vendor with net-30 terms in Purchasing: a typed due date wins; no due date gets one from the terms at the move.
+  // A vendor with net-30 terms in Purchasing: no due date gets one from the terms at the move. A typed due date the
+  // terms don't give needs a person's choice before the move (decision R2-4); here they keep the typed date.
   const termsVendor = (form) => create({ vendorName: "Terms Test Supply", ...form });
   ids.typed = await termsVendor({ invoiceNumber: "RM-12-TYPED", items: rose(10), paymentStatus: "credit", paymentDueBy: utcDate(4) });
   ids.fromTerms = await termsVendor({ invoiceNumber: "RM-13-FROM-TERMS", orderDate: utcDate(-23), items: rose(10), paymentStatus: "unpaid" });
   const { vendorId } = await one(sequelize, "SELECT vendorId FROM invoiceTrackerInvoices WHERE id = :id", { id: ids.typed });
   await addTermsAgreement(sequelize, vendorId, { schemaVersion: 1, type: "net", netDays: 30, basis: "invoice_date" });
+  await createLedger({ sequelize }).captureTerms({ requestId: rid("keep-typed"), invoiceId: ids.typed, dueDateChoice: "typed" }, ADMIN);
 });
 
 after(async () => {

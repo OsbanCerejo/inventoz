@@ -172,6 +172,24 @@ type Invoice = {
   updater?: UserMini | null;
 };
 
+// Decision R2-4: the server's answer when the typed due date and the vendor's terms in Purchasing differ.
+type DueDateQuestion = {
+  invoiceNumber?: string;
+  typedDueDate: string;
+  termsLabel: string;
+  termsDueDates: Array<{ kind: string; dueDate: string | null; dueNote: string | null }>;
+};
+
+const SHORT_MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+/** "2026-12-31" → "Dec 31, 2026". */
+const showDate = (ymd: string): string => {
+  const m = /^(\d{4})-(\d{2})-(\d{2})/.exec(ymd || "");
+  return m ? `${SHORT_MONTHS[Number(m[2]) - 1]} ${Number(m[3])}, ${m[1]}` : ymd;
+};
+
+const termsDueText = (q: DueDateQuestion): string =>
+  q.termsDueDates.map((r) => (r.dueDate ? showDate(r.dueDate) : (r.dueNote || "no date yet").toLowerCase())).join(", ");
+
 type VendorOption = {
   id: number;
   name: string;
@@ -325,6 +343,8 @@ function InvoiceTracker() {
   const { token, hasPermission } = useAuth();
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
+  // Decision R2-4: the typed due date and the vendor's terms in Purchasing differ; the person chooses before it saves.
+  const [dueDateQuestion, setDueDateQuestion] = useState<DueDateQuestion | null>(null);
   const [dialogOpen, setDialogOpen] = useState(false);
   const [dialogMode, setDialogMode] = useState<"create" | "edit" | "view">("create");
   const [invoices, setInvoices] = useState<Invoice[]>([]);
@@ -1289,7 +1309,7 @@ function InvoiceTracker() {
     }
   };
 
-  const saveInvoice = async () => {
+  const saveInvoice = async (dueDateChoice?: "typed" | "terms") => {
     if (!token) return;
     if ((!form.vendorId && !form.vendorName.trim()) || !form.invoiceNumber.trim() || !form.orderDate) {
       toast.error("Vendor Name, Invoice Number, and Order Date are required");
@@ -1340,6 +1360,7 @@ function InvoiceTracker() {
               partialPaymentAmount: form.paymentStatus === "partial" ? Number(form.partialPaymentAmount || 0) : null,
             }),
         receivedDate: form.shipmentStatus === "received" ? form.receivedDate : null,
+        ...(dueDateChoice ? { dueDateChoice } : {}),
         miscellaneousAmount: Number(form.miscellaneousAmount || 0),
         shippingAmount: Number(form.shippingAmount || 0),
         notes: form.notes.trim(),
@@ -1372,6 +1393,12 @@ function InvoiceTracker() {
       setSaving(true);
       await runSave();
     } catch (error: any) {
+      const data = error?.response?.data;
+      if (error?.response?.status === 409 && data?.code === "due_date_choice_needed" && data?.details?.typedDueDate) {
+        // Not a failure: nothing was saved, and the window below asks which due date to use, then saves with the answer.
+        setDueDateQuestion(data.details as DueDateQuestion);
+        return;
+      }
       console.error("Failed to save invoice:", error);
       if (error?.response?.status === 409) {
         toast.error(error?.response?.data?.error || "Invoice changed by another user. Refresh and try again.");
@@ -3141,7 +3168,7 @@ function InvoiceTracker() {
             <Button
               variant="contained"
               startIcon={<SaveIcon />}
-              onClick={saveInvoice}
+              onClick={() => saveInvoice()}
               disabled={saving}
             >
               {saving ? "Saving..." : form.id ? "Save Changes" : "Create Invoice"}
@@ -3551,6 +3578,39 @@ function InvoiceTracker() {
             sx={{ bgcolor: "#f59e0b", "&:hover": { bgcolor: "#d97706" } }}
           >
             {reopening ? "Reopening…" : "Reopen Invoice"}
+          </Button>
+        </DialogActions>
+      </Dialog>
+
+      {/* Typed due date vs the vendor's terms (decision R2-4): the person chooses; nothing picks one by itself. */}
+      <Dialog open={Boolean(dueDateQuestion)} onClose={() => { if (!saving) setDueDateQuestion(null); }} maxWidth="sm" fullWidth>
+        <DialogTitle>Which due date?</DialogTitle>
+        {dueDateQuestion && (
+          <DialogContent dividers data-testid="due-date-choice">
+            <Typography sx={{ mb: 1.5 }}>
+              You typed <strong>{showDate(dueDateQuestion.typedDueDate)}</strong> as the due date. {form.vendorName.trim() || "The vendor"}&apos;s payment terms in Purchasing ({dueDateQuestion.termsLabel}) give{" "}
+              <strong>{termsDueText(dueDateQuestion)}</strong>.
+            </Typography>
+            <Typography variant="body2" color="text.secondary">
+              Choose which one this invoice uses. Nothing is saved until you choose. If you choose the terms, the invoice's due date becomes theirs.
+            </Typography>
+          </DialogContent>
+        )}
+        <DialogActions sx={{ flexWrap: "wrap", gap: 1 }}>
+          <Button onClick={() => setDueDateQuestion(null)} disabled={saving}>Back to the invoice</Button>
+          <Button
+            variant="outlined"
+            disabled={saving}
+            onClick={() => { setDueDateQuestion(null); void saveInvoice("typed"); }}
+          >
+            {dueDateQuestion ? `Use the date typed (${showDate(dueDateQuestion.typedDueDate)})` : "Use the date typed"}
+          </Button>
+          <Button
+            variant="outlined"
+            disabled={saving}
+            onClick={() => { setDueDateQuestion(null); void saveInvoice("terms"); }}
+          >
+            {dueDateQuestion ? `Use the vendor's terms (${termsDueText(dueDateQuestion)})` : "Use the vendor's terms"}
           </Button>
         </DialogActions>
       </Dialog>

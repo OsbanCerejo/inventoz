@@ -106,10 +106,14 @@ const createInvoiceTrackerAdapter = ({ sequelize, authority, today = () => today
   const isScheduled = async (invoiceId, transaction) =>
     (await q("SELECT invoiceId FROM invoiceTerms WHERE invoiceId = :id", { id: invoiceId }, transaction)).length > 0;
 
-  /** Gives the invoice its schedule if it has none (an invoice saved by an older build after the move). */
-  const ensureScheduled = async (l, invoiceId, actor, transaction) => {
+  /**
+   * Gives the invoice its schedule if it has none (an invoice saved by an older build after the move). A typed due
+   * date that the vendor's terms don't give needs the person's choice (R2-4): refused with due_date_choice_needed
+   * until the save sends `dueDateChoice`.
+   */
+  const ensureScheduled = async (l, invoiceId, actor, transaction, dueDateChoice = null) => {
     if (await isScheduled(invoiceId, transaction)) return false;
-    await l.captureTerms({ requestId: requestIdOf(null, `it-${invoiceId}-terms`), invoiceId, useInvoiceDueDate: true }, actor);
+    await l.captureTerms({ requestId: requestIdOf(null, `it-${invoiceId}-terms`), invoiceId, dueDateChoice }, actor);
     return true;
   };
 
@@ -189,10 +193,12 @@ const createInvoiceTrackerAdapter = ({ sequelize, authority, today = () => today
    * A new invoice: its schedule, then the payment it was entered with (paid in full, or a first part). The route
    * inserts it as "credit" (typed due date) or "unpaid": the guard refuses a new invoice that is already paid.
    */
-  const onCreated = async ({ invoiceId, paymentStatus, paymentDate, paymentDueBy, partialAmountCents }, actor, transaction) => {
+  const onCreated = async ({ invoiceId, paymentStatus, paymentDate, paymentDueBy, partialAmountCents, dueDateChoice = null }, actor, transaction) => {
     const inv = await invoiceRow(invoiceId, transaction);
     const l = ledger.within(transaction);
-    await l.captureTerms({ requestId: `it-${invoiceId}-terms`, invoiceId, useInvoiceDueDate: true }, actor);
+    // A typed due date the vendor's terms don't give: the person chooses (R2-4); without a choice the whole save is
+    // refused (due_date_choice_needed, both dates in its details) and the screen asks.
+    await l.captureTerms({ requestId: `it-${invoiceId}-terms`, invoiceId, dueDateChoice }, actor);
     const s = await summaryOf(invoiceId, transaction);
     if (!s || (s.scheduledCents === 0 && s.appliedCents === 0)) {
       // No balance: kept as entered, like before the move.
@@ -242,9 +248,9 @@ const createInvoiceTrackerAdapter = ({ sequelize, authority, today = () => today
    * After an edit is written: the schedule follows the invoice's total and its received date (its vendor it follows
    * in the database); then an invoice with no balance gets the payment fields the edit asked for (`noBalance`).
    */
-  const afterEdit = async ({ invoiceId, receivedDateChanged = false, noBalance = null }, actor, transaction) => {
+  const afterEdit = async ({ invoiceId, receivedDateChanged = false, noBalance = null, dueDateChoice = null }, actor, transaction) => {
     const l = ledger.within(transaction);
-    if (!(await ensureScheduled(l, invoiceId, actor, transaction))) {
+    if (!(await ensureScheduled(l, invoiceId, actor, transaction, dueDateChoice))) {
       const s = await ledger.query.invoiceSummary(invoiceId, { transaction });
       if (s && s.needsResync) {
         try {

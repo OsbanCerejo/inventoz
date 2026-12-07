@@ -150,20 +150,31 @@ const plan = async (sequelize, { transaction = null, today = todayNY() } = {}) =
       }
     } else {
       let chosen;
-      if (inv.paymentDueBy) chosen = { terms: termsLib.legacyTerms(inv.paymentDueBy), source: "legacy_due_date" };
-      else if (inv.vendorId) {
+      let valid = null;
+      let agreementId = null;
+      if (inv.vendorId) {
         // eslint-disable-next-line no-await-in-loop
         const vt = await vendorTerms.getEffectiveTerms(sequelize, inv.vendorId, inv.orderDate, { transaction });
         if (vt) {
           try {
-            chosen = { terms: termsLib.validateTerms(vt.terms), source: "vendor_default", agreementId: vt.agreementId };
-            notes.push(`Due date from the vendor's terms: ${termsLib.describeTerms(chosen.terms)}`);
+            valid = termsLib.validateTerms(vt.terms);
+            agreementId = vt.agreementId;
           } catch (error) {
             blockers.push(`The vendor's terms agreement ${vt.agreementId} is invalid: ${error.message}`);
           }
         }
       }
-      if (!chosen) chosen = { terms: termsLib.NO_TERMS, source: "none" };
+      // Decision R2-4: a typed due date the vendor's terms don't give isn't settled by the move; a person chooses it
+      // in Purchasing first ("Set up schedule" on the invoice), and the move then keeps that schedule.
+      const conflict = valid ? termsLib.dueDateConflictOf(inv, valid) : null;
+      if (conflict) {
+        blockers.push(`Its due date needs a choice: ${termsLib.describeConflict(conflict)}. Choose it in Purchasing first (Set up schedule on the invoice).`);
+        chosen = { terms: termsLib.legacyTerms(inv.paymentDueBy), source: "legacy_due_date" };
+      } else if (valid) {
+        chosen = { terms: valid, source: "vendor_default", agreementId };
+        notes.push(`Due date from the vendor's terms: ${termsLib.describeTerms(chosen.terms)}`);
+      } else if (inv.paymentDueBy) chosen = { terms: termsLib.legacyTerms(inv.paymentDueBy), source: "legacy_due_date" };
+      else chosen = { terms: termsLib.NO_TERMS, source: "none" };
       schedule = { source: chosen.source };
       lines = termsLib.generateRows(inv, chosen.terms, totalCents).map((r, i) => ({ id: -(i + 1), seq: i + 1, dueDate: r.dueDate || null, amountCents: r.amountCents, appliedCents: 0 }));
     }
@@ -298,7 +309,7 @@ const apply = async (sequelize, { ledger, authority, query, approvalRef, reason,
     for (const item of p.items) {
       if (item.schedule.source !== "existing" && item.vendorId) {
         // eslint-disable-next-line no-await-in-loop
-        await l.captureTerms({ requestId: `paymove-${item.invoiceId}-terms`, invoiceId: item.invoiceId, useInvoiceDueDate: true }, actor);
+        await l.captureTerms({ requestId: `paymove-${item.invoiceId}-terms`, invoiceId: item.invoiceId }, actor);
       }
       for (const s of item.settlements) {
         // eslint-disable-next-line no-await-in-loop
