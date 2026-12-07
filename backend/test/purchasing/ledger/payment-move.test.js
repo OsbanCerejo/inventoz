@@ -14,11 +14,13 @@ const { mountInvoiceTracker, setupWorld } = require("../../invoiceTracker/helper
 const { run } = require("../../../scripts/purchasing/payment-move");
 const paymentMove = require("../../../modules/purchasing/ledger/paymentMove");
 const { createLedger } = require("../../../modules/purchasing/ledger/public");
-const { nyDateOfStored } = require("../../../modules/purchasing/ledger/dates");
+const { nyDateOfStored, todayNY } = require("../../../modules/purchasing/ledger/dates");
 const { createAuthorityRegistry } = require("../../../modules/purchasing/flags/authorityRegistry");
 const { createVendor, createInvoice, addTermsAgreement, rowsOf, one, count, rid, ADMIN } = require("./support/fixtures");
 
-const TODAY = "2026-12-04";
+// The real New York date. It was fixed at 2026-12-04, but MV-PARTIAL is entered through the real route, so its first
+// payment is dated with the day the test runs: from Dec 5 on the move rightly refused it as "dated after today".
+const TODAY = todayNY();
 let db;
 let sequelize;
 let app;

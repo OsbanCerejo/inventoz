@@ -23,7 +23,7 @@ its existing tests prove it. The move is one admin step with a dry run first.
 | 5 | Projection | After every ledger write, the ledger writes the Invoice Tracker's `paymentStatus`, `paymentDate`, `paymentDueBy` and `partialPaymentAmount` in the same transaction (§24.5 table). The Invoice Tracker list, its filters and the reminder emails keep working unchanged |
 | 6 | Database guard | Triggers refuse changes to those four fields, and new or changed partial-payment rows, unless the ledger's projection writes them. Protects against an older build, a script or manual SQL |
 | 7 | Stale dialogs | `invoiceTrackerInvoices.updatedAt` widened to milliseconds, so a dialog opened before a payment gets the "changed by someone else" message |
-| 8 | Nightly control | A new integrity check: the Invoice Tracker's four fields equal the projection for every scheduled invoice |
+| 8 | Nightly control | A new integrity check: the Invoice Tracker's four fields equal the projection for every scheduled invoice. All 13 of the ledger's checks run every night at 3:45 AM New York time; each night's result is kept and shown on Purchasing's Overview and Reports (see "The nightly check" below) |
 | 9 | Purchasing additions | Mark paid on an invoice (FB-012); move a payment to another invoice in one step (FB-013); reverse a legacy settlement (FB-014, needed because an employee can remove a payment row today). All three built (Dec 4) |
 | 10 | The move itself | `scripts/purchasing/payment-move.js`: `--dry-run` only reads and prints, per invoice, its schedule, its legacy settlements, its payment fields now and after, and anything blocking. `--apply --approval <ref> --reason "…"` creates the schedules and legacy settlements, moves `payments.record`, `invoice.due_dates` and `invoice.payment_status_fields` to Purchasing (S3) and writes the projection, in one transaction. Before committing it compares every invoice with the dry run and runs the ledger's control checks; any difference rolls everything back. Running it twice changes nothing. Forward only (ADR 016). `--verify` re-runs the checks later |
 
@@ -51,7 +51,8 @@ These come from the Nov 30 copy and from the tests. Each is in the code and has 
 | 5 Projection | Built and tested: every ledger command projects the invoices it locked, in its own transaction, with an `invoice.payment_fields_projected` event. Before the move it writes nothing (all 106 existing ledger and Invoice Tracker tests pass unchanged) |
 | 6 Database guard, 7 milliseconds | Built and tested (migration 060). Its undo refuses after the move. The Invoice Tracker model also declares `updatedAt` as `DATE(3)`: without it Sequelize writes whole seconds and the column change alone didn't help (the first test run caught this, 2 failures in 3 runs). The pinned one-second lock test now checks a stale save right after the first one (5 of 5 runs pass) |
 | 1, 2, 10 The move | Built and tested (`test/purchasing/ledger/payment-move.test.js`, 10 tests: dry run writes nothing; blockers; a failure part-way leaves nothing; the move matches the dry run; a second run changes nothing; guard; a ledger payment updates the Invoice Tracker; the control check catches a mismatch; undo refused) |
-| 8 Control check | Checks 12 and 13 added to the ledger's controls (fields equal the ledger; every invoice with a total has a schedule). Not yet run nightly |
+| 8 Control check | Checks 12 and 13 added to the ledger's controls (fields equal the ledger; every invoice with a total has a schedule). Run every night since Dec 7 (built and tested, see "The nightly check"): `test/purchasing/ledger/nightly-controls.test.js` (9), browser test `e2e/nightly-checks.e2e.test.js` (5) |
+| Reminders before and after the move | Tested (Dec 7): the real daily reminder job runs on the same 15 simulated days (covering every checkpoint: 30, 7, 3, 2, 1 and 0 days before, and overdue) before the move and after it. Every reminder (invoice, kind, day, recipient) and every email's text is identical, except the one invoice the dry run lists as changed (no due date, vendor with terms: it gets a due date and starts getting reminders, as listed). Credit, partial, paid, unpaid, archived, $0 and typed-due-date invoices are covered. A deliberately broken copy (a partial amount changed behind the ledger) fails it. `test/purchasing/ledger/reminders-move.test.js` (4) |
 | Rehearsal on the Nov 30 copy (local, scratch copy dropped afterwards) | 416 invoices scheduled, 331 legacy settlements for $4,350,573.83, **0** Invoice Tracker fields changed, 0 blocked, every check passed, 3.3 seconds |
 | 3, 4 Invoice Tracker buttons and screen through the ledger | Built and tested (Dec 4). Add Payment, a new **Mark Paid** button, creating and editing an invoice all save through the ledger after the move; the payment fields are locked ("Changed in Purchasing"); the trash icon is a "Cancel in Purchasing" link (R2-1 B). Before the move nothing changes: the screen asks `GET /invoice-tracker/payment-mode` and every existing Invoice Tracker test passes unchanged. Tests: `test/invoiceTracker/after-move.test.js` (14), `test/purchasing/ledger/legacy-reverse.test.js` (6), browser test `e2e/invoice-tracker-after-move.e2e.test.js` (7) |
 | 9 FB-014 Cancel an old Invoice Tracker payment in Purchasing | Built and tested: the payment's page in Purchasing shows **Reverse** for it, for people with the payments-reverse permission only, with a reason of 3 characters or more; always "reversed", never "failed". The vendor statement shows the cancellation as its own line, "Earlier payment cancelled" |
@@ -60,6 +61,7 @@ These come from the Nov 30 copy and from the tests. Each is in the code and has 
 | 9 FB-013 Move a payment to another invoice | Built and tested (Dec 4). **Move** next to each applied payment or credit, on the invoice page and the payment page: choose another open invoice of the same vendor and an amount (all of it by default), with a reason. In one transaction the moved part is undone on the first invoice (latest-due lines first, so the earliest stay paid), the rest of a line only partly moved goes back on it, and the amount is applied to the other invoice (earliest due first). Each new application points to the one it replaces; nothing is deleted. Screens show "Moved to CC-4002 Dec 4, 2026" and "Moved from CC-4001"; the Invoice Tracker shows the moved part as removed, with the reason. Not for an earlier Invoice Tracker payment (see rules). Tests: `test/purchasing/ledger/mark-paid-move.test.js` (9), browser test `e2e/mark-paid-move.e2e.test.js` (5) |
 | Full run, Dec 4 evening | Backend 318 of 318, browser 50 of 50, none skipped |
 | Full run, Dec 4 late night (with FB-012, FB-013) | Backend 343 of 343, browser 63 of 63, none skipped |
+| Full run, Dec 7 (with the nightly check and the reminders test) | Backend 356 of 356, browser 68 of 68, none skipped. The first backend run had 10 failures with two causes, both fixed (see below); then the whole backend suite ran again |
 | Full run, Dec 4 night (with R2-5) | Backend 334 of 334, browser 58 of 58, none skipped. One older test had checked the exact fields of the control report's "total changed" list; it now expects the new `keptCents` field too (still an exact match) |
 
 ## Found and fixed while testing (Dec 4)
@@ -71,6 +73,9 @@ These come from the Nov 30 copy and from the tests. Each is in the code and has 
 | Marking the existing inbound rows that came from the retroactive button: an original row with the same SKU and price, made in the same second as the item, matched too, so its stock could have been added twice | The match also requires that the row wasn't received before the item was added (an original row always was: the invoice can only be reopened after receipt). Still exactly 131 rows on the Nov 30 copy | `later-items.test.js` (the migration marks exactly the rows the button made, not the original one) |
 | The new panels showed the day of a timestamp in UTC: an item added at 10:16 PM New York time on Dec 4 showed "Added later Dec 5" | Timestamps are shown as their local day (`formatLocalDate`). Older Purchasing screens have the same slip for "Inactive since" and the vendor list's "Changed" (not changed here) | `e2e/total-change.e2e.test.js` (the date shown equals the local day of the timestamp) |
 | The Invoice Tracker decided "moved" by who records payments, while the projection and the field guard look at who owns the payment fields. Only the move changes them, together, so production could not disagree, but a Purchasing browser test that sets payments to Purchasing without the move did | The Invoice Tracker uses the projection's signal | `after-move.test.js` (a setting alone leaves the Invoice Tracker as today) and the existing Purchasing browser test, unchanged |
+
+| The payment move tests fixed "today" at Dec 4, but one invoice is entered through the real Invoice Tracker route, so its first payment is dated the day the tests run. From Dec 5 on the move rightly refused it as "dated after today", and 9 tests failed (found Dec 7) | The tests use the real New York date. The code was right | `payment-move.test.js` (10 of 10 pass) |
+| The nightly job reached into the ledger's own files; the architecture test allows code outside Purchasing to use only `modules/purchasing/index.js` | The job goes through `index.js` | `architecture.test.js` |
 
 ## Rules chosen while building the Invoice Tracker part (Dec 4)
 
@@ -116,6 +121,20 @@ Tests: `test/purchasing/ledger/total-change.test.js` (9), `test/purchasing/recei
 browser test `e2e/total-change.e2e.test.js` (8: the Invoice Tracker note before and after, the question, keep with
 a reason, add to stock, undo, add to what's owed).
 
+## The nightly check (part 8, built Dec 7)
+
+The same 13 checks as Reports > Integrity checks, run by a job every night, so a problem is seen even when nobody
+opens Reports, and the history shows since when.
+
+| Part | What it does |
+| --- | --- |
+| When | Every night at 3:45 AM New York time (after the 3:15 backup and the 3:30 TikTok rebuild). `PURCHASING_CONTROLS_CRON` changes the time; `off` turns it off. Like every job, `INVENTOZ_JOBS=off` stops it on a copy that isn't production |
+| What it does | Runs the checks in one read-only snapshot (a payment saved meanwhile can't make two figures disagree), then saves one row: passed, failed (every check with its detail) or could not run (the error's message only, never the SQL). Also counts invoices whose total changed and wait for a decision; they are not failures |
+| When it does nothing | While database migrations are pending, and while no invoice has a payment schedule yet (the ledger is empty). Only one row per night: a second server or a restart the same night adds nothing |
+| Where it shows | Overview: one line under the figures, red when the last night failed ("Nightly check Dec 7, 2026: 1 check failing since Dec 6, 2026: …"), amber when the job hasn't run for two days. Reports: a "Nightly checks" panel with the last 30 nights. Same permission as Reports. The live check on both pages still runs when the page opens |
+| Not in it | No email when it fails (it shows in the app and the server log). Can be added: it would go to the owner only, through the existing email settings |
+| Database (migration 080) | New table `purchasingControlRuns` (night, time, how long, result, checks, failing check numbers, invoices waiting, error message). Unique per night. Its undo refuses once a night has been saved |
+
 ## How it is tested
 
 - **Before the move:** every existing Invoice Tracker test passes unchanged against the new code.
@@ -123,7 +142,8 @@ a reason, add to stock, undo, add to what's owed).
   replays instead of paying twice, and a refusal leaves nothing behind.
 - **Guard:** a direct `UPDATE` of a payment field, and the old build's routes, are refused after the move and
   allowed before it.
-- **Reminders:** the same invoices get reminders before and after the move, on the same days.
+- **Reminders:** the same invoices get reminders before and after the move, on the same days, with the same text
+  (`reminders-move.test.js`). Only invoices the dry run lists as changed may differ.
 - **The move:** on fixtures and on the Nov 30 copy: every invoice's projected status equals its Invoice Tracker
   status except the invoices the report lists; the sum of legacy settlements equals what the Invoice Tracker says
   was paid; all integrity checks pass; a second run changes nothing; a failure part-way leaves nothing.

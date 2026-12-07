@@ -1,4 +1,5 @@
-// Reports: aging as of any date, the integrity checks, a vendor statement, and CSV exports for the bookkeeper.
+// Reports: aging as of any date, the integrity checks (now and each night), a vendor statement, and CSV exports for
+// the bookkeeper.
 import { useCallback, useState } from "react";
 import { Alert, Box, Button, Typography } from "@mui/material";
 import DownloadIcon from "@mui/icons-material/Download";
@@ -15,6 +16,7 @@ import { saveBlob } from "../shared/download";
 import { ledgerApi } from "./ledgerApi";
 import { AGING_LABELS, STATEMENT_KINDS } from "./format";
 import { VendorPicker, type VendorOption } from "./VendorPicker";
+import { NightlyPanel } from "./NightlyChecks";
 import type { AgingKey, AgingReport, StatementLine } from "./types";
 
 const isDate = (s: string) => /^\d{4}-\d{2}-\d{2}$/.test(s);
@@ -27,6 +29,7 @@ export default function ReportsPage() {
       <Box sx={{ display: "grid", gap: 2 }}>
         <AgingPanel />
         <ControlsPanel />
+        <NightlyPanel />
         <StatementPanel />
         <ExportsPanel />
       </Box>

@@ -8,12 +8,14 @@
 //   writes; its legacy status projection is for display only.
 // - buildLegacyReport(sequelize): the read-only legacy settlements reconciliation.
 // - createPaymentMove({ sequelize }): the payment move (Release 2): plan (read-only), apply, verify.
+// - createControlRuns({ sequelize }): the nightly integrity check (Release 2): runNightly, list.
 
 const { createLedgerService } = require("./ledgerService");
 const { createLedgerQueries, projectLegacy } = require("./queries");
 const { buildLegacyReport } = require("./legacy");
 const { validateTerms, describeTerms } = require("./terms");
 const paymentMove = require("./paymentMove");
+const { createControlRuns } = require("./controlRuns");
 const { createAuthorityRegistry } = require("../flags/authorityRegistry");
 const { todayNY } = require("./dates");
 
@@ -60,4 +62,4 @@ const createPaymentMove = ({ sequelize, today = () => todayNY(), clock = null } 
   };
 };
 
-module.exports = { createLedger, PurchasingQuery, projectLegacy, buildLegacyReport, validateTerms, describeTerms, createPaymentMove };
+module.exports = { createLedger, PurchasingQuery, projectLegacy, buildLegacyReport, validateTerms, describeTerms, createPaymentMove, createControlRuns };

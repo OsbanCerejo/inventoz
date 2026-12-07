@@ -14,7 +14,7 @@
 const express = require("express");
 const { guard, can } = require("../shared/access");
 const { httpError } = require("../shared/db");
-const { createLedger } = require("./public");
+const { createLedger, createControlRuns } = require("./public");
 const { createLedgerExports } = require("./exports");
 const { isDate } = require("./dates");
 
@@ -23,6 +23,7 @@ const createLedgerRouter = ({ featureFlags, authority, sequelize }) => {
   const ledger = createLedger({ sequelize, authority });
   const q = ledger.query;
   const exportsOf = createLedgerExports({ sequelize, query: q });
+  const nightly = createControlRuns({ sequelize, query: q });
 
   const g = (area, need, resource, action) => guard(featureFlags, { area, need, resource, action });
   const wrap = (fn) => async (req, res, next) => {
@@ -210,6 +211,8 @@ const createLedgerRouter = ({ featureFlags, authority, sequelize }) => {
   );
   router.get("/reports/aging", g("reports", "read", "payments", "view"), wrap((req) => q.aging({ asOf: asOfOf(req), vendorId: req.query.vendorId })));
   router.get("/reports/controls", g("reports", "read", "payments", "view"), wrap((req) => q.controls({ today: req.query.today })));
+  // The nightly runs of the same checks (Release 2 part 8), newest first. Read-only: only the nightly job runs them.
+  router.get("/reports/controls/nightly", g("reports", "read", "payments", "view"), wrap((req) => nightly.list({ limit: req.query.limit })));
 
   // ---------- CSV exports, each with its control total in the last row ----------
   const csv = (name, fn) =>

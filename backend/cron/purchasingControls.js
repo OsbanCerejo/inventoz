@@ -1,0 +1,32 @@
+const cron = require("node-cron");
+
+// Release 2, part 8: Purchasing's integrity checks, every night after the 3:15 database backup and the 3:30 TikTok
+// summary rebuild. Read-only apart from one result row per night (modules/purchasing/ledger/controlRuns.js); does
+// nothing until an invoice has a payment schedule. The result shows in Purchasing > Overview and Reports.
+// PURCHASING_CONTROLS_CRON=off turns it off. Like every job here, INVENTOZ_JOBS=off stops it on a non-production copy.
+const cronExpression = process.env.PURCHASING_CONTROLS_CRON || "45 3 * * *";
+const timezone = process.env.PURCHASING_CONTROLS_TIMEZONE || "America/New_York";
+
+const runOnce = async ({ sequelize, log = console, schema = () => require("../core/schema/schemaGuard").current() } = {}) => {
+  try {
+    // Like Purchasing's routes, nothing runs while database migrations are pending (the result table may not exist).
+    const report = schema();
+    if (!report || !report.ok) {
+      log.log("Purchasing nightly checks skipped: the database schema is not current (pending migrations).");
+      return { skipped: "schema_not_current" };
+    }
+    // Loaded when the job runs, not when the server starts.
+    const { createControlRuns } = require("../modules/purchasing").ledger;
+    const db = sequelize || require("../models").sequelize;
+    return await createControlRuns({ sequelize: db, log }).runNightly();
+  } catch (error) {
+    log.error("Purchasing nightly checks job error:", error.message);
+    return { error: error.message };
+  }
+};
+
+if (String(cronExpression).trim().toLowerCase() !== "off") {
+  cron.schedule(cronExpression, () => runOnce(), { timezone });
+}
+
+module.exports = { cron, cronExpression, timezone, runOnce };

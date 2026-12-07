@@ -11,6 +11,7 @@ import { Panel, SectionHeader } from "../shared/Panel";
 import { formatDate } from "../shared/dates";
 import { ledgerApi } from "./ledgerApi";
 import { BUCKETS, BUCKET_LABELS } from "./format";
+import { NightlyLine } from "./NightlyChecks";
 import type { DueBucket, VendorBalance } from "./types";
 
 export default function OverviewPage() {
@@ -91,6 +92,7 @@ export default function OverviewPage() {
           {controls.data.ok ? "All integrity checks pass." : `${controls.data.checks.filter((c) => !c.ok).length} integrity check(s) failing. See Reports.`}
         </Typography>
       )}
+      {access.read("reports") && <NightlyLine />}
       <Box sx={{ display: "grid", gap: 2, mt: 2, gridTemplateColumns: { xs: "1fr", lg: "minmax(0, 1fr) minmax(0, 2.2fr)" }, alignItems: "start" }}>
         <Panel title="When it is due" flush>
           <Box sx={{ p: 1.5 }}>

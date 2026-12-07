@@ -319,6 +319,32 @@ export interface Controls {
   needsResync: Array<Record<string, unknown>>;
 }
 
+/** One night of the nightly integrity check (Release 2 part 8). */
+export interface NightlyRun {
+  id: number;
+  runDate: string;
+  ranAt: string;
+  durationMs: number;
+  result: "passed" | "failed" | "error";
+  checks: Array<{ key: number; name: string; ok: boolean; detail: string }>;
+  failedKeys: number[];
+  /** Invoices whose total changed and wait for a decision: counted, not a failure. */
+  waitingCount: number;
+  waiting: Array<{ invoiceId: number; invoiceNumber: string; differenceCents: number }>;
+  errorMessage: string | null;
+}
+
+export interface NightlyChecks {
+  today: string;
+  latest: NightlyRun | null;
+  /** First night of the current run of nights that did not pass; null when the latest passed. */
+  failingSince: string | null;
+  daysSinceLatest: number | null;
+  /** The latest run is two or more days old: the job has stopped. */
+  stale: boolean;
+  runs: NightlyRun[];
+}
+
 export interface StatementLine {
   date: string | null;
   kind: string;

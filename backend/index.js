@@ -14,6 +14,7 @@ const orderProcessingCron = require("./cron/orderProcessing");
 const invoiceTrackerPaymentReminderCron = require("./cron/invoiceTrackerPaymentReminders");
 const customerServiceOverdueCron = require("./cron/customerServiceOverdue");
 const tiktokAnalyticsSummaryCron = require("./cron/tiktokAnalyticsSummary");
+const purchasingControlsCron = require("./cron/purchasingControls");
 const tiktokAnalyticsSummary = require("./Services/TikTokAnalyticsSummary");
 const { aggregateSalesSummary } = require("./cron/salesSummary");
 const path = require("path");
@@ -286,6 +287,7 @@ sequelize
     // invoiceTrackerPaymentReminderCron;
     customerServiceOverdueCron;
     tiktokAnalyticsSummaryCron;
+    purchasingControlsCron;
 
     // Channel-independent notifications (core/notifications). Off unless explicitly switched on, and never
     // in an environment where INVENTOZ_JOBS or INVENTOZ_SIDE_EFFECTS is off. Existing reminder emails are

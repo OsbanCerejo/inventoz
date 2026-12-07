@@ -11,6 +11,7 @@ import type {
   InvoiceDetail,
   InvoiceList,
   LaterItems,
+  NightlyChecks,
   Statement,
   Transaction,
   TransactionDetail,
@@ -96,6 +97,7 @@ export const ledgerApi = {
   dashboard: () => get<Dashboard>("/dashboard"),
   aging: (asOf?: string, vendorId?: number | string) => get<AgingReport>(`/reports/aging${qs({ asOf, vendorId })}`),
   controls: () => get<Controls>("/reports/controls"),
+  nightlyChecks: (limit?: number) => get<NightlyChecks>(`/reports/controls/nightly${qs({ limit })}`),
   /** CSV exports need the sign-in header, so they are fetched as a file and saved from memory. */
   exportCsv: async (name: "payments" | "open-obligations" | "aging", params: Record<string, string | undefined> = {}): Promise<Blob> => {
     try {
