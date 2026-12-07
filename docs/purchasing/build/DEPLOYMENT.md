@@ -26,11 +26,15 @@ Never create test data in production during these steps: no test receipts, vendo
 ### Step 0. Get ready (10 minutes)
 
 1. Pick a time when nobody is receiving stock or editing invoices for the next hour, and tell the staff.
-2. In Easypanel, open the **backend** service. Under **Source**, check that **Branch** is `production`. Under
-   **Deployments**, note whether **Auto Deploy** is on. Do the same for the **frontend** service. Step 3 depends on
-   what you find.
-3. In S3, open `inventoz-db/status/latest.json`. It should say `"ok": true` with a recent time.
-4. In PowerShell:
+2. In Easypanel, open the **backend** service. Under **Source**, check that **Branch** is `production`. Do the same
+   for the **frontend** service.
+3. Optional: find out whether **Auto Deploy** is on. It isn't a tab: it is one of the small icon buttons next to
+   **Deploy** at the top of the service page. Hover over each icon:
+   - **Enable Auto Deploy** means it is off.
+   - **Disable Auto Deploy** means it is on.
+   Don't change it. If you can't find it, that's fine: step 3 tells you how to see what happened.
+4. In S3, open `inventoz-db/status/latest.json`. It should say `"ok": true` with a recent time.
+5. In PowerShell:
    - `cd "C:\Inventoz\inventoz\.claude\worktrees\purchasing-phase0"`
    - `git fetch origin`
    - `git log --oneline -1 origin/production` must show `92fc2b5 Remove the old Listing Management module …`.
@@ -58,10 +62,10 @@ This only moves the `production` branch forward. The live site changes when Easy
 
 ### Step 3. Deploy the backend (5 to 10 minutes)
 
-1. Start the deployment:
-   - **Auto Deploy on:** the push already started it, and the frontend's too. Open the backend's **Deployments**
-     and watch the newest one.
-   - **Auto Deploy off:** backend service → **Deploy**.
+1. Start the deployment. Open the backend service and wait one minute after the push.
+   - **A new deployment appears and starts on its own:** Auto Deploy is on. The frontend's deployment has started
+     too. Watch the backend's newest deployment.
+   - **Nothing new appears:** Auto Deploy is off. Click **Deploy** on the backend service.
 2. Wait until the deployment is done. If the build fails, the old version keeps running. Send only the lines above
    `Command failed` (the last line holds your settings).
 3. Open the backend's **Logs**. Expected:
@@ -79,14 +83,21 @@ Now everything works as before, and `/purchasing` says it is being updated.
 1. Backend service → **Console** (the `>_` icon).
 2. Check that you are in the backend folder: `ls` should list `package.json`, `index.js` and `migrations`.
    If not, `cd backend` (or into the folder that has them).
-3. List the database changes: `npx sequelize-cli db:migrate:status`.
+3. Check that the database user may make the changes: `node scripts/verify/db-privileges.js`. It only reads.
+   - Expected last line: `ok: this user can run the Purchasing migrations (tables, foreign keys and triggers)`.
+   - `NOT READY: binary logging is on and log_bin_trust_function_creators is 0`: stop here; nothing was
+     changed. The migrations create database triggers, which RDS refuses without that setting. It is set in the
+     RDS parameter group (LM needed the same for its triggers, so it is probably on already). Ask before
+     changing it.
+   - `NOT READY: this user lacks: …`: stop and ask.
+4. List the database changes: `npx sequelize-cli db:migrate:status`.
    - Every line should say `up`, except six lines that say `down`. Those six must all start with
      `20261204_purchasing_`.
    - If any other line says `down`, stop and ask.
-4. Apply them: `npm run migrate`.
+5. Apply them: `npm run migrate`.
    - Each of the six prints `== 20261204_purchasing_0…: migrating =======`, then `== …: migrated (0.0xxs)`.
    - All six together take a second or two; on the Nov 30 copy, about 1 second.
-5. Check: `npx sequelize-cli db:migrate:status`. Every line now says `up`.
+6. Check: `npx sequelize-cli db:migrate:status`. Every line now says `up`.
 
 If an error appears, **don't run it again**. The site keeps working and Purchasing stays "being updated". Copy the
 error lines (they contain no passwords), then see the rollback table in section 4.
