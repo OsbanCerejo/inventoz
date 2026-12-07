@@ -16,9 +16,11 @@ import { TYPE_LABELS, categoryLabel, methodLabel, transactionStatus } from "./fo
 import { NotMovedBanner } from "./LedgerNotice";
 import { useAuthority, writeTypeOf } from "./authority";
 import { AllocateDrawer, RefundDrawer, ReverseDrawer, UnapplyDrawer } from "./drawers/TransactionDrawers";
+import { MoveDrawer, type MoveSource } from "./drawers/MoveDrawer";
+import { ApplicationStatus } from "./ApplicationStatus";
 import type { TransactionApplication } from "./types";
 
-type Open = null | "allocate" | "refund" | "reverse" | { unapply: TransactionApplication };
+type Open = null | "allocate" | "refund" | "reverse" | { unapply: TransactionApplication } | { move: MoveSource };
 
 export default function PaymentDetail({ isAdmin }: { isAdmin: boolean }) {
   const { paymentId } = useParams();
@@ -75,6 +77,18 @@ export default function PaymentDetail({ isAdmin }: { isAdmin: boolean }) {
   const canReverse =
     mayWrite && access.can("payments", "reverse") && posted && (t.type === "payment" || t.type === "legacy_settlement" || isCredit) && t.refundedCents === 0;
   const canUnapply = mayWrite && access.can(isCredit ? "credits" : "payments", "record") && t.type !== "legacy_settlement";
+  // FB-013: what it has on one invoice moves to another invoice of the vendor in one step (not an earlier Invoice
+  // Tracker payment: that is cancelled and recorded again on the right invoice).
+  const canMove = canUnapply && posted && t.type !== "refund";
+  const moveSourceOf = (a: TransactionApplication): MoveSource => ({
+    transactionId: t.id,
+    transactionNumber: t.number,
+    transactionType: t.type,
+    vendorId: t.vendorId,
+    fromInvoiceId: a.invoiceId,
+    fromInvoiceNumber: a.invoiceNumber,
+    appliedCents: t.applications.filter((x) => x.status === "active" && x.invoiceId === a.invoiceId).reduce((s, x) => s + x.amountCents, 0),
+  });
   const close = () => setOpen(null);
 
   const appColumns: Column<TransactionApplication>[] = [
@@ -92,21 +106,29 @@ export default function PaymentDetail({ isAdmin }: { isAdmin: boolean }) {
     {
       key: "status",
       label: "Status",
-      render: (a) => (a.status === "active" ? <StatusChip tone="ok" label="Applied" /> : <StatusChip tone="neutral" label={`Undone ${formatDate(a.reversedOn)}`} title={a.reversalReason ?? undefined} />),
+      render: (a) => <ApplicationStatus a={a} />,
     },
     {
       key: "act",
       label: "",
       render: (a) =>
         a.status === "active" && canUnapply ? (
-          <Button size="small" color="error" disabled={locked} onClick={() => setOpen({ unapply: a })} aria-label={`Undo application to ${a.invoiceNumber}`}>
-            Undo
-          </Button>
+          <Box sx={{ display: "flex", gap: 0.5, justifyContent: "flex-end" }}>
+            {canMove && (
+              <Button size="small" disabled={locked} onClick={() => setOpen({ move: moveSourceOf(a) })} aria-label={`Move from ${a.invoiceNumber} to another invoice`}>
+                Move
+              </Button>
+            )}
+            <Button size="small" color="error" disabled={locked} onClick={() => setOpen({ unapply: a })} aria-label={`Undo application to ${a.invoiceNumber}`}>
+              Undo
+            </Button>
+          </Box>
         ) : null,
     },
   ];
 
-  const unapply = open !== null && typeof open === "object" ? open.unapply : null;
+  const unapply = open !== null && typeof open === "object" && "unapply" in open ? open.unapply : null;
+  const moving = open !== null && typeof open === "object" && "move" in open ? open.move : null;
 
   return (
     <Box>
@@ -193,6 +215,7 @@ export default function PaymentDetail({ isAdmin }: { isAdmin: boolean }) {
       <AllocateDrawer open={open === "allocate"} txn={t} onClose={close} onSaved={txn.reload} />
       <RefundDrawer open={open === "refund"} txn={t} onClose={close} onSaved={txn.reload} />
       <ReverseDrawer open={open === "reverse"} txn={t} isAdmin={isAdmin} onClose={close} onSaved={txn.reload} />
+      <MoveDrawer open={moving !== null} source={moving} isAdmin={isAdmin} onClose={close} onSaved={txn.reload} />
       <UnapplyDrawer
         open={unapply !== null}
         application={unapply ? { id: unapply.id, invoiceNumber: unapply.invoiceNumber, amountCents: unapply.amountCents, appliedOn: unapply.appliedOn } : null}

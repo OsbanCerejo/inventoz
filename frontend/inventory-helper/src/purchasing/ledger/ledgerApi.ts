@@ -75,6 +75,12 @@ export const ledgerApi = {
     post<{ transaction: Transaction }>(`/payments/${id}/reverse`, body, withKey(key)),
   unapply: (applicationId: number, key: string, body: { mode: "effective_today" | "correct_history"; reason: string }) =>
     post<Body>(`/applications/${applicationId}/reverse`, body, withKey(key)),
+  /** "Mark paid" (FB-012): one payment for everything open on the invoice, dated today. */
+  markPaid: (invoiceId: number, key: string, body: { method?: string; reference?: string }) =>
+    post<{ transaction: Transaction; applications: unknown[] }>(`/invoices/${invoiceId}/mark-paid`, body, withKey(key)),
+  /** Moves what a payment or credit has on one invoice to another invoice of the vendor (FB-013). */
+  moveToInvoice: (id: number, key: string, body: { fromInvoiceId: number; toInvoiceId: number; amountCents?: number; reason: string; date?: string }) =>
+    post<{ transaction: Transaction; moved: { fromInvoiceNumber: string; toInvoiceNumber: string; amountCents: number; date: string } }>(`/payments/${id}/move`, body, withKey(key)),
   recordCredit: (
     key: string,
     body: { vendorId: number; amountCents: number; date?: string; categoryCode: string; memoNumber?: string; reference?: string; note?: string; allocations?: Allocation[] }

@@ -272,7 +272,7 @@ const createLedgerService = (options) => {
     return out;
   };
 
-  const applyAllocations = async (transaction, ctx, txn, expanded, rows, date) => {
+  const applyAllocations = async (transaction, ctx, txn, expanded, rows, date, { replacesId = null } = {}) => {
     if (!expanded.length) return [];
     if (txn.status !== "posted") throw httpError(409, `${txn.number} is ${txn.status} and can't be applied.`, "not_posted");
     if (txn.type === "refund") throw httpError(409, "A refund can't be applied to invoices.", "refund_not_applicable");
@@ -292,9 +292,10 @@ const createLedgerService = (options) => {
       }
       // eslint-disable-next-line no-await-in-loop
       const id = await insert(
-        `INSERT INTO vendorApplications (transactionId, obligationId, invoiceId, vendorId, amount, appliedOn, status, requestId, createdBy)
-         VALUES (:txn, :obl, :inv, :vendor, :amount, :date, 'active', :requestId, :userId)`,
+        `INSERT INTO vendorApplications (transactionId, obligationId, invoiceId, vendorId, amount, appliedOn, status, replacesId, requestId, createdBy)
+         VALUES (:txn, :obl, :inv, :vendor, :amount, :date, 'active', :replacesId, :requestId, :userId)`,
         {
+          replacesId,
           txn: txn.id,
           obl: o.id,
           inv: o.invoiceId,
@@ -307,7 +308,7 @@ const createLedgerService = (options) => {
         transaction
       );
       o.openCents -= x.amountCents;
-      created.push({ id, transactionId: txn.id, obligationId: o.id, invoiceId: o.invoiceId, amountCents: x.amountCents, appliedOn: date });
+      created.push({ id, transactionId: txn.id, obligationId: o.id, invoiceId: o.invoiceId, amountCents: x.amountCents, appliedOn: date, ...(replacesId ? { replacesId } : {}) });
     }
     return created;
   };
@@ -348,39 +349,85 @@ const createLedgerService = (options) => {
 
   // ---------- money commands ----------
 
+  /** Posts a payment and its allocations inside a command (recordPayment, markInvoicePaid). */
+  const postPayment = async (transaction, ctx, { vendorId, amountCents, date, method, reference, note, list, markedPaid = false }) => {
+    const vendor = await lockVendor(sequelize, transaction, vendorId);
+    await vendorTerms.assertVendorUsable(sequelize, vendor.id, { transaction });
+    const prep = await prepareAllocations(transaction, vendor.id, list);
+    const expanded = expandAllocations(list, prep);
+    const txn = await insertTransaction(transaction, ctx, { vendorId, type: "payment", amountCents, date, method, reference, reason: note });
+    await fault("recordPayment.afterTransaction");
+    const applications = await applyAllocations(transaction, ctx, txn, expanded, prep.rows, date);
+    await fault("recordPayment.afterApplications");
+    await recalcObligations(sequelize, transaction, applications.map((a) => a.obligationId));
+    await recalcTransactions(sequelize, transaction, [txn.id]);
+    await fault("recordPayment.afterRecalc");
+    const after = await reloadTransaction(transaction, txn.id);
+    await event(transaction, ctx, {
+      action: "payment.recorded",
+      entityType: "vendorTransaction",
+      entityId: txn.id,
+      vendorId,
+      after: { number: after.number, amountCents, date, method, reference, applications, unappliedCents: after.unappliedCents, ...(markedPaid ? { markedPaid: true } : {}) },
+    });
+    await markFirstRecord("payments.record", transaction);
+    await fault("recordPayment.beforeCommit");
+    return { transaction: after, applications };
+  };
+
   /** Payment with optional allocations; any remainder stays unapplied as an advance. */
   const recordPayment = (input, actor) =>
-    command("recordPayment", input, actor, async (transaction, ctx) => {
-      const vendorId = idOf(input.vendorId, "vendorId");
-      const amountCents = positiveCents(input.amountCents);
-      const date = businessDate(input.date, "date", today());
+    command("recordPayment", input, actor, async (transaction, ctx) =>
+      postPayment(transaction, ctx, {
+        vendorId: idOf(input.vendorId, "vendorId"),
+        amountCents: positiveCents(input.amountCents),
+        date: businessDate(input.date, "date", today()),
+        method: methodOf(input.method),
+        reference: textOf(input.reference, 120, "Reference"),
+        note: textOf(input.note, 500, "Note"),
+        list: allocationList(input.allocations),
+      })
+    );
+
+  /**
+   * "Mark paid" (FB-012): one payment, dated today, for everything open on the invoice. Refused while part of it is on
+   * hold (a hold is there to stop that amount being paid) and while its total changed and nobody has decided whether
+   * the difference is owed (decision R2-5), so "paid" never hides either question.
+   */
+  const markInvoicePaid = (input, actor) =>
+    command("markInvoicePaid", input, actor, async (transaction, ctx) => {
+      const invoiceId = idOf(input.invoiceId, "invoiceId");
       const method = methodOf(input.method);
       const reference = textOf(input.reference, 120, "Reference");
-      const note = textOf(input.note, 500, "Note");
-      const list = allocationList(input.allocations);
-
-      const vendor = await lockVendor(sequelize, transaction, vendorId);
-      await vendorTerms.assertVendorUsable(sequelize, vendor.id, { transaction });
-      const prep = await prepareAllocations(transaction, vendor.id, list);
-      const expanded = expandAllocations(list, prep);
-      const txn = await insertTransaction(transaction, ctx, { vendorId, type: "payment", amountCents, date, method, reference, reason: note });
-      await fault("recordPayment.afterTransaction");
-      const applications = await applyAllocations(transaction, ctx, txn, expanded, prep.rows, date);
-      await fault("recordPayment.afterApplications");
-      await recalcObligations(sequelize, transaction, applications.map((a) => a.obligationId));
-      await recalcTransactions(sequelize, transaction, [txn.id]);
-      await fault("recordPayment.afterRecalc");
-      const after = await reloadTransaction(transaction, txn.id);
-      await event(transaction, ctx, {
-        action: "payment.recorded",
-        entityType: "vendorTransaction",
-        entityId: txn.id,
-        vendorId,
-        after: { number: after.number, amountCents, date, method, reference, applications, unappliedCents: after.unappliedCents },
+      const { invoice } = await lockInvoiceForCommand(invoiceId, transaction);
+      await requireTerms(invoiceId, transaction);
+      const rows = await loadObligations(sequelize, transaction, [invoiceId], { lock: true });
+      const scheduled = sum(rows, (r) => r.amountCents);
+      const keptCents = (await keptTotals(sequelize, [invoiceId], transaction)).get(invoiceId) || 0;
+      const totalCents = (await invoiceTotals(sequelize, [invoiceId], transaction)).get(invoiceId) || 0;
+      if (totalCents - keptCents !== scheduled) {
+        throw httpError(
+          409,
+          `The invoice total changed (${money(totalCents - keptCents - scheduled)}) and nobody has decided yet whether that is owed. Decide on the invoice first, then mark it paid.`,
+          "total_changed_undecided"
+        );
+      }
+      const holds = holdAllocation(rows, await loadActiveHolds(sequelize, transaction, [invoiceId]));
+      if (holds.total > 0) {
+        throw httpError(409, `${money(holds.total)} of this invoice is on hold. Release the hold first, or pay what is payable now.`, "on_hold");
+      }
+      const openCents = sum(rows, (r) => r.openCents);
+      if (openCents <= 0) throw httpError(409, "Nothing is open on this invoice.", "nothing_open");
+      return postPayment(transaction, ctx, {
+        vendorId: invoice.vendorId,
+        amountCents: openCents,
+        date: today(),
+        method,
+        reference,
+        note: "Marked paid in Purchasing",
+        list: [{ invoiceId, amountCents: openCents }],
+        markedPaid: true,
       });
-      await markFirstRecord("payments.record", transaction);
-      await fault("recordPayment.beforeCommit");
-      return { transaction: after, applications };
     });
 
   /** Credit memo: category, memo number unique per vendor, links (why), optional allocations (where). */
@@ -538,6 +585,121 @@ const createLedgerService = (options) => {
       return {
         application: { id: applicationId, transactionId: head.transactionId, obligationId: head.obligationId, invoiceId: head.invoiceId, amountCents: cents(app.amount), status: "reversed", reversedOn, mode },
         transaction: await reloadTransaction(transaction, head.transactionId),
+      };
+    });
+
+  /**
+   * Moves what a payment or credit has on one invoice to another invoice of the same vendor, in one step (FB-013):
+   * all of it, or an amount. Its applications on the first invoice are undone from the date given (latest-due lines
+   * first, so the earliest lines stay paid), the part not moved goes back on the same line, and the moved amount is
+   * applied to the other invoice (earliest due first). Each new application points to the one it replaces
+   * (replacesId); nothing is deleted. An old Invoice Tracker payment (legacy settlement) isn't moved: it records
+   * what was paid on that invoice; cancel it there and record the payment on the right invoice.
+   */
+  const moveToInvoice = (input, actor) =>
+    command("moveToInvoice", input, actor, async (transaction, ctx) => {
+      const transactionId = idOf(input.transactionId, "transactionId");
+      const fromInvoiceId = idOf(input.fromInvoiceId, "fromInvoiceId");
+      const toInvoiceId = idOf(input.toInvoiceId, "toInvoiceId");
+      if (fromInvoiceId === toInvoiceId) throw httpError(400, "Choose a different invoice to move it to.", "same_invoice");
+      const reason = textOf(input.reason, 400, "Reason", { required: true, min: 3 });
+      const wanted = input.amountCents === undefined || input.amountCents === null ? null : positiveCents(input.amountCents);
+      const [head] = await q("SELECT id, vendorId, type FROM vendorTransactions WHERE id = :id", { id: transactionId }, transaction);
+      if (!head) throw httpError(404, "Transaction not found.", "transaction_not_found");
+      if (head.type === "legacy_settlement") {
+        throw httpError(
+          409,
+          "An earlier Invoice Tracker payment isn't moved: it records what was paid on that invoice. Reverse it, then record the payment on the right invoice.",
+          "legacy_settlement_fixed"
+        );
+      }
+      if (head.type === "refund") throw httpError(409, "A refund isn't applied to invoices.", "refund_not_applicable");
+      const vendor = await lockVendor(sequelize, transaction, head.vendorId);
+      const prep = await prepareAllocations(transaction, vendor.id, [{ invoiceId: fromInvoiceId }, { invoiceId: toInvoiceId }]);
+      const from = prep.invoices.get(fromInvoiceId);
+      const to = prep.invoices.get(toInvoiceId);
+      const txn = (await loadTransactions(sequelize, transaction, [transactionId], { lock: true })).get(transactionId);
+      if (txn.status !== "posted") throw httpError(409, `${txn.number} is ${txn.status} and can't be moved.`, "not_posted");
+
+      const lineOf = new Map(prep.rows.map((r) => [r.id, r]));
+      const apps = (
+        await q(
+          `SELECT id, obligationId, amount, DATE_FORMAT(appliedOn, '%Y-%m-%d') AS appliedOn FROM vendorApplications
+            WHERE transactionId = :txn AND invoiceId = :inv AND status = 'active' ORDER BY id FOR UPDATE`,
+          { txn: transactionId, inv: fromInvoiceId },
+          transaction
+        )
+      )
+        .map((a) => ({ ...a, amountCents: cents(a.amount), line: lineOf.get(a.obligationId) }))
+        // Latest-due line first, so the earliest lines stay paid; the newest application first on the same line.
+        .sort((a, b) => (a.line && b.line ? byDue(b.line, a.line) : 0) || b.id - a.id);
+      const onFrom = sum(apps, (a) => a.amountCents);
+      if (onFrom === 0) throw httpError(409, `${txn.number} isn't applied to invoice ${from.invoiceNumber}.`, "not_applied");
+      const amountCents = wanted === null ? onFrom : wanted;
+      if (amountCents > onFrom) {
+        throw httpError(409, `${txn.number} has ${money(onFrom)} on invoice ${from.invoiceNumber}; ${money(amountCents)} was entered.`, "exceeds_applied");
+      }
+      const date = businessDate(input.date, "date", today());
+      assertNotBackdated(date, ctx, "A move");
+
+      // Undo what is moved, latest-due first; a line only partly moved gets the rest back.
+      let left = amountCents;
+      const portions = [];
+      for (const a of apps) {
+        if (left <= 0) break;
+        const take = Math.min(left, a.amountCents);
+        left -= take;
+        if (date < a.appliedOn) throw httpError(400, "The move can't be dated before the payment was applied.", "bad_date");
+        portions.push({ app: a, take, rest: a.amountCents - take });
+      }
+      for (const p of portions) {
+        // eslint-disable-next-line no-await-in-loop
+        await run(
+          `UPDATE vendorApplications SET status = 'reversed', reversedOn = :date, reversalMode = 'effective_today', reversalReason = :why,
+                  updatedAt = CURRENT_TIMESTAMP(3) WHERE id = :id`,
+          { id: p.app.id, date, why: `Moved to invoice ${to.invoiceNumber}: ${reason}` },
+          transaction
+        );
+      }
+      await fault("moveToInvoice.afterUndo");
+      const touched = portions.map((p) => p.app.obligationId);
+      await recalcObligations(sequelize, transaction, touched);
+      await recalcTransactions(sequelize, transaction, [transactionId]);
+      const rows = await loadObligations(sequelize, transaction, [fromInvoiceId, toInvoiceId], { lock: true });
+      const fresh = (await loadTransactions(sequelize, transaction, [transactionId], { lock: true })).get(transactionId);
+      const created = [];
+      for (const p of portions) {
+        if (p.rest > 0) {
+          // eslint-disable-next-line no-await-in-loop
+          created.push(...(await applyAllocations(transaction, ctx, fresh, [{ obligationId: p.app.obligationId, amountCents: p.rest }], rows, date, { replacesId: p.app.id })));
+        }
+      }
+      const toApps = [];
+      for (const p of portions) {
+        const expanded = expandAllocations([{ invoiceId: toInvoiceId, amountCents: p.take }], { invoices: prep.invoices, rows, holds: prep.holds });
+        // eslint-disable-next-line no-await-in-loop
+        toApps.push(...(await applyAllocations(transaction, ctx, fresh, expanded, rows, date, { replacesId: p.app.id })));
+      }
+      await fault("moveToInvoice.afterApply");
+      await recalcObligations(sequelize, transaction, [...touched, ...created.map((a) => a.obligationId), ...toApps.map((a) => a.obligationId)]);
+      await recalcTransactions(sequelize, transaction, [transactionId]);
+      const after = await reloadTransaction(transaction, transactionId);
+      if (after.unappliedCents !== unappliedOf(txn)) throw httpError(500, "The move didn't balance. Nothing was saved.", "move_unbalanced");
+      await event(transaction, ctx, {
+        action: "application.moved",
+        entityType: "vendorTransaction",
+        entityId: transactionId,
+        vendorId: vendor.id,
+        invoiceId: fromInvoiceId,
+        before: { invoiceId: fromInvoiceId, invoiceNumber: from.invoiceNumber, applications: portions.map((p) => ({ id: p.app.id, obligationId: p.app.obligationId, amountCents: p.app.amountCents })) },
+        after: { invoiceId: toInvoiceId, invoiceNumber: to.invoiceNumber, amountCents, date, applications: toApps, keptOnFrom: created },
+        reason,
+      });
+      return {
+        transaction: after,
+        moved: { fromInvoiceId, fromInvoiceNumber: from.invoiceNumber, toInvoiceId, toInvoiceNumber: to.invoiceNumber, amountCents, date },
+        reversed: portions.map((p) => p.app.id),
+        applications: [...created, ...toApps],
       };
     });
 
@@ -1187,6 +1349,8 @@ const createLedgerService = (options) => {
     reverseLegacySettlement,
     keepTotalDifference,
     cancelKeptDifference,
+    markInvoicePaid,
+    moveToInvoice,
     placeHold,
     releaseHold,
     recordLegacySettlement,

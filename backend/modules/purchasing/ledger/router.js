@@ -119,6 +119,23 @@ const createLedgerRouter = ({ featureFlags, authority, sequelize }) => {
       return ledger.recordPayment(input(req), req.user);
     })
   );
+  // "Mark paid" (FB-012): one payment for everything open on the invoice, dated today.
+  router.post(
+    "/invoices/:id/mark-paid",
+    g("payments", "write", "payments", "record"),
+    requireAuthority("payments.record"),
+    wrap(async (req, res) => {
+      res.status(201);
+      return ledger.markInvoicePaid(input(req, { invoiceId: idParam(req) }), req.user);
+    })
+  );
+  // Move what a payment (or credit) has on one invoice to another invoice of the vendor, in one step (FB-013).
+  router.post(
+    "/payments/:id/move",
+    g("payments", "write"),
+    byTransactionType("SELECT type FROM vendorTransactions WHERE id = :id", { payment: ["payments", "record"], credit: ["credits", "record"] }),
+    wrap((req) => ledger.moveToInvoice(input(req, { transactionId: idParam(req) }), req.user))
+  );
   router.post(
     "/payments/:id/allocations",
     g("payments", "write"),

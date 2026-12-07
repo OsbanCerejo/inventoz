@@ -23,7 +23,7 @@ const { deriveLegacy } = require("./legacy");
 const termsLib = require("./terms");
 const vendorTerms = require("./vendorTerms");
 const { projectLegacy, projectInvoices } = require("./projection");
-const { todayNY } = require("./dates");
+const { todayNY, nyDateOfStored } = require("./dates");
 const { httpError, recordEvent } = require("../shared/db");
 
 const MOVED_TYPES = ["payments.record", "invoice.due_dates", "invoice.payment_status_fields"];
@@ -118,7 +118,8 @@ const plan = async (sequelize, { transaction = null, today = todayNY() } = {}) =
     const first = d.flags.includes("first_payment_dated_with_due_date") ? [...rows].sort((a, b) => a.id - b.id)[0] : null;
     const settlements = d.proposedSettlements.map((s, i) => {
       if (first && s.source === `partial-payment row ${first.id}`) {
-        const entered = String(first.createdAt).slice(0, 10);
+        // The New York day it was entered: stored at the app's fixed offset, it reads a day late after 11 PM in winter.
+        const entered = nyDateOfStored(first.createdAt, sequelize.options.timezone) || String(first.createdAt).slice(0, 10);
         if (entered < s.date) {
           notes.push(`First payment ${s.amountCents / 100} dated ${entered}, the day it was entered, not the due date ${s.date}`);
           return { ...s, date: entered, n: i + 1 };

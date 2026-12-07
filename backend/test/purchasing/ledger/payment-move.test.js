@@ -14,6 +14,7 @@ const { mountInvoiceTracker, setupWorld } = require("../../invoiceTracker/helper
 const { run } = require("../../../scripts/purchasing/payment-move");
 const paymentMove = require("../../../modules/purchasing/ledger/paymentMove");
 const { createLedger } = require("../../../modules/purchasing/ledger/public");
+const { nyDateOfStored } = require("../../../modules/purchasing/ledger/dates");
 const { createAuthorityRegistry } = require("../../../modules/purchasing/flags/authorityRegistry");
 const { createVendor, createInvoice, addTermsAgreement, rowsOf, one, count, rid, ADMIN } = require("./support/fixtures");
 
@@ -136,7 +137,10 @@ test("--dry-run writes nothing and predicts every invoice", async () => {
   assert.deepEqual(at(ids.zeroPaid).changes, []);
   assert.deepEqual(at(ids.archived).changes, []);
   // The route dated MV-PARTIAL's first payment with its due date (2026-12-15); the move uses the day it was entered.
-  const entered = (await one(sequelize, "SELECT DATE_FORMAT(createdAt, '%Y-%m-%d') AS d FROM invoiceTrackerPartialPayments WHERE invoiceId = :id", { id: ids.partial })).d;
+  // The New York day it was entered (stored at the app's fixed -04:00 offset, so after 11 PM in winter the stored
+  // date is the next day).
+  const stored = (await one(sequelize, "SELECT DATE_FORMAT(createdAt, '%Y-%m-%dT%H:%i:%s') AS d FROM invoiceTrackerPartialPayments WHERE invoiceId = :id", { id: ids.partial })).d;
+  const entered = nyDateOfStored(stored, sequelize.options.timezone);
   assert.deepEqual(at(ids.partial).settlements.map((x) => [x.amountCents, x.date]), [[3000, entered]]);
   assert.match(at(ids.partial).notes[0], /dated .*, the day it was entered, not the due date 2026-12-15/);
   assert.equal(plan.settlements, 5);

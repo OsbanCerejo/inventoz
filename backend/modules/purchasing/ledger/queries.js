@@ -838,6 +838,12 @@ const createLedgerQueries = ({ sequelize, today = () => todayNY() }) => {
     };
   };
 
+  /** Where a moved application went (movedTo) or came from (movedFrom), FB-013; nothing for any other application. */
+  const movedOf = (a) => ({
+    ...(a.movedToInvoiceId ? { movedTo: { invoiceId: a.movedToInvoiceId, invoiceNumber: a.movedToInvoiceNumber } } : {}),
+    ...(a.movedFromInvoiceId ? { movedFrom: { invoiceId: a.movedFromInvoiceId, invoiceNumber: a.movedFromInvoiceNumber } } : {}),
+  });
+
   /** One invoice: summary, every schedule version, applications, holds, terms, items. */
   const invoiceDetail = async (invoiceId, { asOf, includeUnitPrices = false, transaction } = {}) => {
     const id = Number(invoiceId);
@@ -845,8 +851,14 @@ const createLedgerQueries = ({ sequelize, today = () => todayNY() }) => {
     const all = await q(`SELECT ${OBLIGATION_COLUMNS} FROM invoiceObligations o WHERE o.invoiceId = :id ORDER BY o.scheduleVersion, o.seq`, { id }, transaction);
     const apps = await q(
       `SELECT a.id, a.transactionId, t.number, t.type, a.obligationId, a.amount, a.status, DATE_FORMAT(a.appliedOn, '%Y-%m-%d') AS appliedOn,
-              DATE_FORMAT(a.reversedOn, '%Y-%m-%d') AS reversedOn, a.reversalMode, a.reversalReason
-         FROM vendorApplications a JOIN vendorTransactions t ON t.id = a.transactionId WHERE a.invoiceId = :id ORDER BY a.id`,
+              DATE_FORMAT(a.reversedOn, '%Y-%m-%d') AS reversedOn, a.reversalMode, a.reversalReason,
+              (SELECT r.invoiceId FROM vendorApplications r WHERE r.replacesId = a.id AND r.invoiceId <> a.invoiceId ORDER BY r.id LIMIT 1) AS movedToInvoiceId,
+              (SELECT ri.invoiceNumber FROM vendorApplications r JOIN invoiceTrackerInvoices ri ON ri.id = r.invoiceId
+                WHERE r.replacesId = a.id AND r.invoiceId <> a.invoiceId ORDER BY r.id LIMIT 1) AS movedToInvoiceNumber,
+              p.invoiceId AS movedFromInvoiceId, pi.invoiceNumber AS movedFromInvoiceNumber
+         FROM vendorApplications a JOIN vendorTransactions t ON t.id = a.transactionId LEFT JOIN vendorApplications p ON p.id = a.replacesId AND p.invoiceId <> a.invoiceId
+         LEFT JOIN invoiceTrackerInvoices pi ON pi.id = p.invoiceId
+        WHERE a.invoiceId = :id ORDER BY a.id`,
       { id },
       transaction
     );
@@ -883,6 +895,7 @@ const createLedgerQueries = ({ sequelize, today = () => todayNY() }) => {
         reversedOn: a.reversedOn,
         reversalMode: a.reversalMode,
         reversalReason: a.reversalReason,
+        ...movedOf(a),
       })),
       allHolds: holds.map(shapeHold),
       // Decisions on a changed total (R2-5): differences kept out of what is owed, active and cancelled.
@@ -967,8 +980,14 @@ const createLedgerQueries = ({ sequelize, today = () => todayNY() }) => {
     if (!row) throw httpError(404, "Transaction not found.", "transaction_not_found");
     const apps = await q(
       `SELECT a.id, a.obligationId, a.invoiceId, i.invoiceNumber, a.amount, a.status, DATE_FORMAT(a.appliedOn, '%Y-%m-%d') AS appliedOn,
-              DATE_FORMAT(a.reversedOn, '%Y-%m-%d') AS reversedOn, a.reversalMode, a.reversalReason
-         FROM vendorApplications a JOIN invoiceTrackerInvoices i ON i.id = a.invoiceId WHERE a.transactionId = :id ORDER BY a.id`,
+              DATE_FORMAT(a.reversedOn, '%Y-%m-%d') AS reversedOn, a.reversalMode, a.reversalReason,
+              (SELECT r.invoiceId FROM vendorApplications r WHERE r.replacesId = a.id AND r.invoiceId <> a.invoiceId ORDER BY r.id LIMIT 1) AS movedToInvoiceId,
+              (SELECT ri.invoiceNumber FROM vendorApplications r JOIN invoiceTrackerInvoices ri ON ri.id = r.invoiceId
+                WHERE r.replacesId = a.id AND r.invoiceId <> a.invoiceId ORDER BY r.id LIMIT 1) AS movedToInvoiceNumber,
+              p.invoiceId AS movedFromInvoiceId, pi.invoiceNumber AS movedFromInvoiceNumber
+         FROM vendorApplications a JOIN invoiceTrackerInvoices i ON i.id = a.invoiceId LEFT JOIN vendorApplications p ON p.id = a.replacesId AND p.invoiceId <> a.invoiceId
+         LEFT JOIN invoiceTrackerInvoices pi ON pi.id = p.invoiceId
+        WHERE a.transactionId = :id ORDER BY a.id`,
       { id },
       transaction
     );
@@ -982,7 +1001,12 @@ const createLedgerQueries = ({ sequelize, today = () => todayNY() }) => {
     return {
       ...shapeTransaction(row, applied, cents(refunds[0].s)),
       vendorName: vendor ? vendor.name : null,
-      applications: apps.map((a) => ({ ...a, amountCents: cents(a.amount), amount: undefined })),
+      applications: apps.map(({ movedToInvoiceId, movedToInvoiceNumber, movedFromInvoiceId, movedFromInvoiceNumber, ...a }) => ({
+        ...a,
+        amountCents: cents(a.amount),
+        amount: undefined,
+        ...movedOf({ movedToInvoiceId, movedToInvoiceNumber, movedFromInvoiceId, movedFromInvoiceNumber }),
+      })),
       links: links.map((l) => ({ targetType: l.targetType, targetId: l.targetId, amountCents: l.amount === null ? null : cents(l.amount), note: l.note })),
     };
   };

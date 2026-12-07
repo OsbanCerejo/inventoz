@@ -90,6 +90,15 @@ export interface InvoiceApplication {
   reversedOn: string | null;
   reversalMode: string | null;
   reversalReason: string | null;
+  /** FB-013: undone by a move to this invoice. */
+  movedTo?: MovedInvoice;
+  /** FB-013: made by a move from this invoice. */
+  movedFrom?: MovedInvoice;
+}
+
+export interface MovedInvoice {
+  invoiceId: number;
+  invoiceNumber: string;
 }
 
 export interface LegacyProjection {
@@ -230,6 +239,8 @@ export interface TransactionApplication {
   reversedOn: string | null;
   reversalMode: string | null;
   reversalReason: string | null;
+  movedTo?: MovedInvoice;
+  movedFrom?: MovedInvoice;
 }
 
 export interface TransactionDetail extends Transaction {

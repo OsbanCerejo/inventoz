@@ -383,9 +383,16 @@ test("every command writes its audit event in the same transaction", async () =>
 });
 
 test("business dates are written and read back unchanged (DST edges); system times come from the database clock", async () => {
-  const { todayNY, addDays } = require("../../../modules/purchasing/ledger/dates");
+  const { todayNY, addDays, nyDateOfStored } = require("../../../modules/purchasing/ledger/dates");
   // New York's date, not the machine's: 03:30 UTC on Dec 5 is still Dec 4 in New York.
   assert.equal(todayNY(new Date("2026-12-05T03:30:00Z")), "2026-12-04");
+  // A time the app stored at its fixed -04:00 offset: 00:07 on Dec 5 there is 11:07 PM on Dec 4 in New York (winter,
+  // -05:00); in summer the offsets agree. Found by the Release 2 tests on Dec 4 at 11:07 PM.
+  assert.equal(nyDateOfStored("2026-12-05T00:07:43", "-04:00"), "2026-12-04");
+  assert.equal(nyDateOfStored("2026-12-05T01:00:00", "-04:00"), "2026-12-05");
+  assert.equal(nyDateOfStored("2026-07-05T00:30:00", "-04:00"), "2026-07-05");
+  assert.equal(nyDateOfStored("2026-12-05 04:07:43", "+00:00"), "2026-12-04");
+  assert.equal(nyDateOfStored("not a date", "-04:00"), null);
   assert.equal(todayNY(new Date("2026-03-08T07:30:00Z")), "2026-03-08");
   assert.equal(addDays("2026-03-07", 1), "2026-03-08");
   assert.equal(addDays("2026-10-31", 1), "2026-11-01");

@@ -15,8 +15,8 @@ Future features, one entry each (template in the addendum §23). Status: propose
 | FB-009 | Approval workflows with thresholds | Addendum §22 | backlog (P3e) | | Bank-detail changes already need a second person (maker-checker) |
 | FB-010 | QuickBooks sync | Addendum §18 | backlog | `externalRefs`, exports | |
 | FB-011 | Merging vendors that already have ledger records | Build, Dec 4 | proposed | Vendor merge | Merge is refused today when the source vendor has payments or obligations |
-| FB-012 | "Mark paid" shortcut on an invoice | Build, Dec 4 | proposed | `POST /payments` | Today the payment form is prefilled from the invoice's payable-now amount; a one-click shortcut would post the same payment |
-| FB-013 | Reallocate a payment or credit in one step | Build, Dec 4 | proposed | `vendorApplications.replacesId` (column exists, unused) | Today: reverse the application, then allocate again |
-| FB-014 | Reverse a refund; reverse a legacy settlement | Build, Dec 4 | proposed | Ledger reversals | Both are refused today (a legacy settlement is fixed history) |
+| FB-012 | "Mark paid" shortcut on an invoice | Build, Dec 4 | done (Release 2, local) | `POST /payments` | Today the payment form is prefilled from the invoice's payable-now amount; a one-click shortcut would post the same payment |
+| FB-013 | Reallocate a payment or credit in one step | Build, Dec 4 | done (Release 2, local): payments and credits; not legacy settlements | `vendorApplications.replacesId` (column exists, unused) | Today: reverse the application, then allocate again |
+| FB-014 | Reverse a refund; reverse a legacy settlement | Build, Dec 4 | legacy settlement done (Release 2, local); refund still proposed | Ledger reversals | Both are refused today (a legacy settlement is fixed history) |
 | FB-015 | Vendor merge screen | Build, Dec 4 | proposed | `POST /vendors/:id/merge` (built and tested) | The merge works through the API; there is no screen for it yet |
 | FB-016 | Invoice terms override screen | Build, Dec 4 | proposed | `POST /invoices/:id/terms` with an override (built and tested) | Invoices use the vendor's default terms on screen; changing one invoice's terms has no screen yet |

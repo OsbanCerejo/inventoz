@@ -15,6 +15,9 @@ import { BUCKET_LABELS, TERMS_SOURCE, TYPE_LABELS, bucketStatus, holdReasonLabel
 import { NotMovedBanner } from "./LedgerNotice";
 import { useAuthority } from "./authority";
 import { PaymentDrawer } from "./drawers/PaymentDrawer";
+import { MarkPaidDrawer } from "./drawers/MarkPaidDrawer";
+import { MoveDrawer, type MoveSource } from "./drawers/MoveDrawer";
+import { ApplicationStatus } from "./ApplicationStatus";
 import { CreditDrawer } from "./drawers/CreditDrawer";
 import { HoldDrawer, ScheduleDrawer } from "./drawers/InvoiceDrawers";
 import { UnapplyDrawer } from "./drawers/TransactionDrawers";
@@ -22,7 +25,7 @@ import { LedgerActionDrawer } from "./drawers/LedgerActionDrawer";
 import { KeptDifferencesPanel, LaterItemsPanel, TotalChangedPanel } from "./TotalChange";
 import type { Hold, InvoiceApplication, InvoiceDetail as Detail, Obligation } from "./types";
 
-type Open = null | "pay" | "credit" | "hold" | "schedule" | "capture" | "basis" | { release: Hold } | { unapply: InvoiceApplication };
+type Open = null | "pay" | "markPaid" | "credit" | "hold" | "schedule" | "capture" | "basis" | { release: Hold } | { unapply: InvoiceApplication } | { move: MoveSource };
 
 export default function InvoiceDetail({ isAdmin }: { isAdmin: boolean }) {
   const { invoiceId } = useParams();
@@ -57,6 +60,8 @@ export default function InvoiceDetail({ isAdmin }: { isAdmin: boolean }) {
   const canHold = access.write("payments") && access.can("holds", "manage");
   const payLocked = authority.owner("payments.record") === "legacy";
   const holdLocked = authority.owner("credits.refunds_holds") === "legacy";
+  // FB-012: not while part of it is on hold, nor while a changed total waits for a decision (the server refuses both).
+  const canMarkPaid = canPay && Boolean(d.vendorId) && (d.openCents ?? 0) > 0 && (d.heldCents ?? 0) === 0 && !d.needsResync;
   const vendor = d.vendorId ? { id: d.vendorId, name: d.vendorName ?? `Vendor ${d.vendorId}`, vendorCode: "" } : null;
   const obligations = d.obligations ?? [];
   const waiting = obligations.some((o) => !o.dueDate && o.openCents > 0);
@@ -126,8 +131,7 @@ export default function InvoiceDetail({ isAdmin }: { isAdmin: boolean }) {
     {
       key: "status",
       label: "Status",
-      render: (a) =>
-        a.status === "active" ? <StatusChip tone="ok" label="Applied" /> : <StatusChip tone="neutral" label={`Undone ${formatDate(a.reversedOn)}`} title={a.reversalReason ?? undefined} />,
+      render: (a) => <ApplicationStatus a={a} />,
     },
     {
       key: "act",
@@ -136,13 +140,30 @@ export default function InvoiceDetail({ isAdmin }: { isAdmin: boolean }) {
         const allowed = a.transactionType === "credit_memo" ? canCredit : canPay;
         const locked = authority.owner(a.transactionType === "credit_memo" ? "credits.refunds_holds" : "payments.record") === "legacy";
         return a.status === "active" && a.transactionType !== "legacy_settlement" && allowed ? (
-          <Button size="small" color="error" disabled={locked} onClick={() => setOpen({ unapply: a })} aria-label={`Undo ${a.transactionNumber}`}>
-            Undo
-          </Button>
+          <Box sx={{ display: "flex", gap: 0.5, justifyContent: "flex-end" }}>
+            {d.vendorId && (
+              <Button size="small" disabled={locked} onClick={() => setOpen({ move: moveSourceOf(a) })} aria-label={`Move ${a.transactionNumber} to another invoice`}>
+                Move
+              </Button>
+            )}
+            <Button size="small" color="error" disabled={locked} onClick={() => setOpen({ unapply: a })} aria-label={`Undo ${a.transactionNumber}`}>
+              Undo
+            </Button>
+          </Box>
         ) : null;
       },
     },
   ];
+  // FB-013: everything this payment or credit has on this invoice (all its active applications here).
+  const moveSourceOf = (a: InvoiceApplication): MoveSource => ({
+    transactionId: a.transactionId,
+    transactionNumber: a.transactionNumber,
+    transactionType: a.transactionType,
+    vendorId: d.vendorId ?? 0,
+    fromInvoiceId: d.invoiceId,
+    fromInvoiceNumber: d.invoiceNumber,
+    appliedCents: (d.applications ?? []).filter((x) => x.status === "active" && x.transactionId === a.transactionId).reduce((s, x) => s + x.amountCents, 0),
+  });
 
   const legacy = d.legacyProjection;
   const objOpen = open !== null && typeof open === "object";
@@ -207,6 +228,11 @@ export default function InvoiceDetail({ isAdmin }: { isAdmin: boolean }) {
             {canPay && (d.payableNowCents ?? 0) > 0 && vendor && (
               <Button variant="contained" disabled={payLocked} onClick={() => setOpen("pay")}>
                 Pay this invoice
+              </Button>
+            )}
+            {canMarkPaid && (
+              <Button variant="outlined" disabled={payLocked} onClick={() => setOpen("markPaid")}>
+                Mark paid
               </Button>
             )}
             {canCredit && vendor && (d.openCents ?? 0) > 0 && (
@@ -324,6 +350,8 @@ export default function InvoiceDetail({ isAdmin }: { isAdmin: boolean }) {
           onSaved={reloadAll}
         />
       )}
+      {d.scheduled && <MarkPaidDrawer open={open === "markPaid"} invoice={{ invoiceId: d.invoiceId, invoiceNumber: d.invoiceNumber, openCents: d.openCents ?? 0 }} onClose={close} onSaved={reloadAll} />}
+      <MoveDrawer open={objOpen && "move" in open} source={objOpen && "move" in open ? open.move : null} isAdmin={isAdmin} onClose={close} onSaved={reloadAll} />
       {vendor && <CreditDrawer open={open === "credit"} vendorPreset={vendor} onClose={close} onSaved={reloadAll} />}
       {d.scheduled && <HoldDrawer open={open === "hold"} invoice={d} onClose={close} onSaved={reloadAll} />}
       {d.scheduled && <ScheduleDrawer open={open === "schedule"} invoice={d} onClose={close} onSaved={reloadAll} />}
