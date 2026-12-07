@@ -1,4 +1,8 @@
-# Release 2 deployment: the payment move (draft, Dec 7 2026)
+# Release 2 deployment: the payment move (Dec 7 2026)
+
+**Done Dec 7 2026 by the owner: Part A and Part B, both checks clean** (details in `RELEASE-2.md`, Progress). Still to
+do: step B5 (first real payment, the nightly check every morning, two weeks) and step B6 (delete both snapshots about
+Jan 6, 2027).
 
 Nothing here runs without the owner's explicit authorization. The owner runs every production step; Claude never
 connects to production.
