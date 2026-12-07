@@ -72,7 +72,7 @@ export default function InvoiceDetail({ isAdmin }: { isAdmin: boolean }) {
   const holdLocked = authority.owner("credits.refunds_holds") === "legacy";
   // FB-012: not while part of it is on hold, nor while a changed total waits for a decision (the server refuses both).
   const canMarkPaid = canPay && Boolean(d.vendorId) && (d.openCents ?? 0) > 0 && (d.heldCents ?? 0) === 0 && !d.needsResync;
-  const vendor = d.vendorId ? { id: d.vendorId, name: d.vendorName ?? `Vendor ${d.vendorId}`, vendorCode: "" } : null;
+  const vendor = d.vendorId ? { id: d.vendorId, name: d.vendorName ?? `Vendor ${d.vendorId}`, vendorCode: d.vendorCode ?? "" } : null;
   const obligations = d.obligations ?? [];
   const waiting = obligations.some((o) => !o.dueDate && o.openCents > 0);
   const reloadAll = () => inv.reload();

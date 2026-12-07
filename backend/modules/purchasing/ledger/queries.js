@@ -319,6 +319,9 @@ const createLedgerQueries = ({ sequelize, today = () => todayNY() }) => {
       transaction
     );
     if (!inv) throw httpError(404, "Invoice not found.", "invoice_not_found");
+    // The vendor master's code, so a form that preselects this invoice's vendor (Pay this invoice) can show it.
+    const master = inv.vendorId ? (await vendorRows([inv.vendorId], transaction)).get(inv.vendorId) : null;
+    const code = master ? vendorCode(master) : null;
     const state = await loadState({ invoiceIds: [id], transaction });
     if (!state.invoices.length) {
       const totalCents = (await invoiceTotals(sequelize, [id], transaction)).get(id) || 0;
@@ -326,6 +329,7 @@ const createLedgerQueries = ({ sequelize, today = () => todayNY() }) => {
         invoiceId: id,
         vendorId: inv.vendorId,
         vendorName: inv.vendorName,
+        vendorCode: code,
         invoiceNumber: inv.invoiceNumber,
         orderDate: inv.orderDate,
         isArchived: Boolean(inv.isArchived),
@@ -338,7 +342,7 @@ const createLedgerQueries = ({ sequelize, today = () => todayNY() }) => {
         dueDateChoice: await dueDateChoiceOf(inv, transaction),
       };
     }
-    return summaries(state, d)[0];
+    return { ...summaries(state, d)[0], vendorCode: code };
   };
 
   /** Summaries of every scheduled invoice (optionally one vendor's), in invoice id order. */

@@ -292,3 +292,79 @@ test("the job: scheduled at 3:45 AM New York time unless turned off; skips while
   assert.equal(ran.runDate, todayNY());
   assert.equal(ran.result, "passed", JSON.stringify(ran));
 });
+
+test("a night that fails or can't run emails PURCHASING_ALERT_EMAILS once; passed nights, repeats and no addresses send nothing", async () => {
+  // Owner, Dec 7: an email when the nightly check fails, so nobody has to open Reports every morning.
+  const { createNightlyAlert } = require("../../../modules/purchasing/ledger/public");
+  const show = (ymd) => new Date(`${ymd}T12:00:00Z`).toLocaleDateString("en-US", { month: "short", day: "numeric", year: "numeric", timeZone: "UTC" });
+  const sent = [];
+  const env = { PURCHASING_ALERT_EMAILS: "Owner@Example.test, accounts@example.test, owner@example.test, not-an-address" };
+  const recorder = async (m) => {
+    sent.push(m);
+    return true;
+  };
+  const alertWith = (e, send = recorder) => createNightlyAlert({ env: e, log: quiet, send });
+
+  assert.equal((await runsOn(night(20), { alert: alertWith(env) }).runNightly()).result, "passed");
+  assert.equal(sent.length, 0, "a passed night sends nothing");
+
+  await breakFields(ids.credit, "unpaid");
+  assert.equal((await runsOn(night(21), { alert: alertWith(env) }).runNightly()).result, "failed");
+  assert.equal(sent.length, 1);
+  assert.deepEqual(sent[0].to, ["owner@example.test", "accounts@example.test"], "valid addresses, each once");
+  assert.equal(sent[0].subject, `Inventoz: Purchasing nightly check failed (${show(night(21))})`);
+  const { latest } = await runsOn(night(21)).list();
+  const twelve = latest.checks.find((c) => c.key === 12);
+  assert.ok(sent[0].text.includes(`found 1 failing check:\n\n- 12. ${twelve.name}\n`), sent[0].text);
+  assert.ok(sent[0].html.includes(`12. ${twelve.name.replace(/&/g, "&amp;").replace(/'/g, "&#39;")}`), sent[0].html);
+  for (const secret of ["NC-9001", "$", twelve.detail]) assert.ok(!sent[0].text.includes(secret) && !sent[0].html.includes(secret), `the email leaves out ${secret}`);
+
+  assert.equal((await runsOn(night(21), { alert: alertWith(env) }).runNightly()).skipped, "already_ran");
+  assert.equal(sent.length, 1, "a restart or a second server the same night sends no second email");
+
+  logged.length = 0;
+  await runsOn(night(22), { alert: createNightlyAlert({ env: {}, log: capture, send: recorder }) }).runNightly();
+  assert.equal(sent.length, 1, "no addresses, no email");
+  assert.deepEqual(logged, [["log", `Purchasing nightly checks ${night(22)}: no alert email sent (PURCHASING_ALERT_EMAILS is not set).`]]);
+
+  const down = alertWith(env, async () => {
+    throw new Error("SMTP down");
+  });
+  assert.equal((await runsOn(night(23), { alert: down }).runNightly()).result, "failed", "a failed send never fails the job");
+  assert.equal((await one(sequelize, "SELECT result FROM purchasingControlRuns WHERE runDate = :d", { d: night(23) })).result, "failed");
+
+  const crashes = {
+    controls: async () => {
+      throw new Error("Lock wait timeout exceeded; try restarting transaction");
+    },
+  };
+  await createControlRuns({ sequelize, today: () => night(24), query: crashes, log: quiet, alert: alertWith(env) }).runNightly();
+  assert.equal(sent.length, 2);
+  assert.equal(sent[1].subject, `Inventoz: the Purchasing nightly check could not run (${show(night(24))})`);
+  assert.ok(!sent[1].text.includes("Lock wait"), "the error's text stays on Reports");
+
+  // The real job sends through EmailService to the addresses in the server's settings.
+  const EmailService = require("../../../Services/EmailService");
+  const file = path.join(__dirname, "..", "..", "..", "cron", "purchasingControls.js");
+  const saved = { cron: process.env.PURCHASING_CONTROLS_CRON, to: process.env.PURCHASING_ALERT_EMAILS, send: EmailService.sendEmail };
+  process.env.PURCHASING_CONTROLS_CRON = "off";
+  process.env.PURCHASING_ALERT_EMAILS = "owner@example.test";
+  EmailService.sendEmail = recorder;
+  try {
+    delete require.cache[file];
+    const job = require(file);
+    await sequelize.query("DELETE FROM purchasingControlRuns WHERE runDate = :d", { replacements: { d: todayNY() } });
+    const r = await job.runOnce({ sequelize, log: quiet, schema: () => ({ ok: true }) });
+    assert.equal(r.result, "failed");
+    assert.equal(sent.length, 3);
+    assert.deepEqual(sent[2].to, ["owner@example.test"]);
+  } finally {
+    EmailService.sendEmail = saved.send;
+    for (const [k, v] of [["PURCHASING_CONTROLS_CRON", saved.cron], ["PURCHASING_ALERT_EMAILS", saved.to]]) {
+      if (v === undefined) delete process.env[k];
+      else process.env[k] = v;
+    }
+    delete require.cache[file];
+    await breakFields(ids.credit, "credit");
+  }
+});

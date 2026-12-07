@@ -210,3 +210,15 @@ test("a migrated invoice's balance shows as unconfirmed until it is confirmed", 
   await sequelize.query("UPDATE invoiceTrackerInvoices SET balanceConfirmedAt = CURRENT_TIMESTAMP, balanceConfirmedBy = 1 WHERE id = :inv", { replacements: { inv } });
   assert.equal((await ledger.query.invoiceSummary(inv)).balanceUnconfirmed, false);
 });
+
+test("an invoice's page carries its vendor's code (stored, else derived), scheduled or not, for Pay this invoice", async () => {
+  // Before Dec 7 the page passed an empty code to the payment form, which showed "Reads Vendor ()".
+  const derived = `V${String(v).padStart(5, "0")}`;
+  const inv = await scheduled(v, 5000, { override: { schemaVersion: 1, type: "prepaid" } });
+  assert.equal((await ledger.query.invoiceSummary(inv)).vendorCode, derived);
+  const unscheduled = await createInvoice(sequelize, { vendorId: v, orderDate: "2026-11-01", totalCents: 700 });
+  const u = await ledger.query.invoiceSummary(unscheduled);
+  assert.deepEqual([u.scheduled, u.vendorCode], [false, derived]);
+  await sequelize.query("UPDATE invoiceTrackerVendors SET vendorCode = 'RV-7' WHERE id = :v", { replacements: { v } });
+  assert.equal((await ledger.query.invoiceSummary(inv)).vendorCode, "RV-7");
+});

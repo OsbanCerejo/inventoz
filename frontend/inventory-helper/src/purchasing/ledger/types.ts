@@ -115,6 +115,8 @@ export interface InvoiceDetail {
   invoiceId: number;
   vendorId: number | null;
   vendorName: string | null;
+  /** The vendor master's code (V00012), for forms that preselect this vendor. */
+  vendorCode?: string | null;
   invoiceNumber: string;
   orderDate: string | null;
   receivedDate?: string | null;

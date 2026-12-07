@@ -9,6 +9,7 @@
 // - buildLegacyReport(sequelize): the read-only legacy settlements reconciliation.
 // - createPaymentMove({ sequelize }): the payment move (Release 2): plan (read-only), apply, verify.
 // - createControlRuns({ sequelize }): the nightly integrity check (Release 2): runNightly, list.
+// - createNightlyAlert(): the email sent when a night does not pass (PURCHASING_ALERT_EMAILS).
 
 const { createLedgerService } = require("./ledgerService");
 const { createLedgerQueries, projectLegacy } = require("./queries");
@@ -16,6 +17,7 @@ const { buildLegacyReport } = require("./legacy");
 const { validateTerms, describeTerms } = require("./terms");
 const paymentMove = require("./paymentMove");
 const { createControlRuns } = require("./controlRuns");
+const { createNightlyAlert } = require("./controlAlerts");
 const { createAuthorityRegistry } = require("../flags/authorityRegistry");
 const { todayNY } = require("./dates");
 
@@ -62,4 +64,4 @@ const createPaymentMove = ({ sequelize, today = () => todayNY(), clock = null } 
   };
 };
 
-module.exports = { createLedger, PurchasingQuery, projectLegacy, buildLegacyReport, validateTerms, describeTerms, createPaymentMove, createControlRuns };
+module.exports = { createLedger, PurchasingQuery, projectLegacy, buildLegacyReport, validateTerms, describeTerms, createPaymentMove, createControlRuns, createNightlyAlert };

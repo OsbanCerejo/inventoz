@@ -542,6 +542,31 @@ test("no sideways scrolling at 1366 and 1024 on the list and every profile tab; 
   await page.resize(1366, 900);
 });
 
+test("a change made late in the evening shows the New York day, not the next day (Changed, Inactive since)", async () => {
+  // The API sends times in UTC. These two screens used to show the UTC day, so a vendor deactivated at 11:30 PM on
+  // Dec 5 in New York (04:30 UTC on Dec 6) read "Dec 6".
+  await page.send("Emulation.setTimezoneOverride", { timezoneId: "America/New_York" });
+  // The app's database session runs at a fixed -04:00, so NOW() at 11:30 PM EST on Dec 5 (04:30 UTC on Dec 6) is
+  // stored as 00:30 on Dec 6. Written here exactly as production would write it.
+  await stack.db.sequelize.query(
+    "UPDATE invoiceTrackerVendors SET status = 'inactive', deactivatedAt = '2026-12-06 00:30:00', deactivationReason = 'Closed for the season', updatedAt = '2026-12-06 00:30:00' WHERE id = :id",
+    { replacements: { id: ids.cedar } }
+  );
+  const api = await admin.get(`/vendors/${ids.cedar}`);
+  const vendor = api.vendor || api;
+  assert.equal(new Date(vendor.deactivatedAt).toISOString(), "2026-12-06T04:30:00.000Z", "the API sends 11:30 PM EST on Dec 5, in UTC");
+
+  await signInAs(ADMIN);
+  await page.goto(`${stack.appUrl}/purchasing/vendors?view=inactive`);
+  await page.waitForText("Cedar Lane Labs");
+  const row = (await P.rowsOf(page, "Vendors")).find((r) => r.includes("Cedar Lane Labs"));
+  assert.ok(row && row.includes("Dec 5, 2026") && !row.includes("Dec 6, 2026"), `Changed shows Dec 5: ${row}`);
+
+  await openVendor(ids.cedar);
+  await page.waitForText("Inactive since Dec 5, 2026");
+  assert.ok(!(await page.text()).includes("Inactive since Dec 6, 2026"));
+});
+
 test("no uncaught page errors during these flows", () => {
   assert.deepEqual(page.errors, []);
 });

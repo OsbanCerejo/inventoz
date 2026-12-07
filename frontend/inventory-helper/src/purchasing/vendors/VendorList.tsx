@@ -13,7 +13,7 @@ import { ErrorState, EmptyState } from "../shared/states";
 import { SectionHeader } from "../shared/Panel";
 import { SelectField } from "../shared/fields";
 import { Pager } from "../shared/Pager";
-import { formatDate } from "../shared/dates";
+import { formatLocalDate } from "../shared/dates";
 import { saveBlob } from "../shared/download";
 import { vendorApi } from "./vendorApi";
 import { useLookups, labelOf } from "./useLookups";
@@ -129,7 +129,7 @@ export default function VendorList() {
       },
       { key: "method", label: "Pays by", render: (r) => (r.preferredPaymentMethod ? PAYMENT_METHOD_LABELS[r.preferredPaymentMethod] ?? r.preferredPaymentMethod : "—") },
       { key: "invoices", label: "Invoices", align: "right", render: (r) => r.invoiceCount },
-      { key: "updated", label: "Changed", render: (r) => formatDate(r.updatedAt?.slice(0, 10)) },
+      { key: "updated", label: "Changed", render: (r) => formatLocalDate(r.updatedAt) },
     ],
     [lookups.categories]
   );

@@ -8,7 +8,7 @@ import { StatusChip, tokens } from "../ui";
 import { usePurchasingAccess } from "../context";
 import { useLoad } from "../shared/useLoad";
 import { ErrorState, LoadingState } from "../shared/states";
-import { formatDate } from "../shared/dates";
+import { formatLocalDate } from "../shared/dates";
 import { vendorApi } from "./vendorApi";
 import { useLookups, labelOf } from "./useLookups";
 import { PAYMENT_METHOD_LABELS, termsText, vendorStatus } from "./format";
@@ -122,7 +122,7 @@ export default function VendorDetail() {
       )}
       {v.status === "inactive" && (
         <Alert severity="warning" sx={{ mb: 1.5 }}>
-          Inactive since {formatDate(v.deactivatedAt?.slice(0, 10))}
+          Inactive since {formatLocalDate(v.deactivatedAt)}
           {v.deactivationReason ? `: ${v.deactivationReason}` : ""}. Its history is kept; Purchasing won&apos;t accept new invoices for it until it is reactivated.
         </Alert>
       )}

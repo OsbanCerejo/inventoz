@@ -58,7 +58,7 @@ export function VendorPicker({
       inputValue={input}
       onInputChange={(_, v) => setInput(v)}
       options={value && !options.some((o) => o.id === value.id) ? [value, ...options] : options}
-      getOptionLabel={(o) => `${o.name} (${o.vendorCode})`}
+      getOptionLabel={(o) => (o.vendorCode ? `${o.name} (${o.vendorCode})` : o.name)}
       isOptionEqualToValue={(a, b) => a.id === b.id}
       filterOptions={(x) => x}
       loading={loading}

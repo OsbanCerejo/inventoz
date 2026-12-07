@@ -176,8 +176,11 @@ test("pay this invoice: the payment form opens filled in for it, and the invoice
   const values = await page.evaluate(`(() => {
     const d = document.querySelector('.MuiDrawer-paper');
     const field = (name) => { const l = [...d.querySelectorAll('label')].find((x) => x.innerText.trim().replace(/\\s*\\*$/, '') === name); return l && document.getElementById(l.htmlFor).value; };
-    return { amount: field('Amount paid'), apply: field('Apply to LB-1001') }; })()`);
-  assert.deepEqual(values, { amount: "100.00", apply: "100.00" });
+    return { amount: field('Amount paid'), apply: field('Apply to LB-1001'), vendor: field('Vendor') }; })()`);
+  // The vendor comes preselected with its code (before Dec 7 it read "Lakeside Beauty Wholesale ()").
+  const code = (await admin.get(`/vendors/${vendorId}`)).vendorCode;
+  assert.ok(code, "the vendor has a code");
+  assert.deepEqual(values, { amount: "100.00", apply: "100.00", vendor: `${VENDOR} (${code})` });
   await inDrawer(`Record ${P.money(10000)}`);
   await P.waitDrawerClosed(page);
   await waitKpi("Open", P.money(0));

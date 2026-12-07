@@ -31,7 +31,10 @@ const clip = (text, max) => {
 
 const isDuplicate = (error) => error && (error.name === "SequelizeUniqueConstraintError" || (error.original && error.original.code === "ER_DUP_ENTRY"));
 
-const createControlRuns = ({ sequelize, today = () => todayNY(), query = null, clock = () => Date.now(), log = console } = {}) => {
+// `alert` (optional): called once, after a night is saved as failed or error, with { runDate, result, failed } (the
+// failing checks' keys and names). The nightly job passes controlAlerts.createNightlyAlert(); a failing alert is
+// logged and never changes the saved result.
+const createControlRuns = ({ sequelize, today = () => todayNY(), query = null, clock = () => Date.now(), log = console, alert = null } = {}) => {
   const q = query || createLedgerQueries({ sequelize });
   const rows = async (sql, replacements = {}) => (await sequelize.query(sql, { replacements }))[0];
 
@@ -85,6 +88,14 @@ const createControlRuns = ({ sequelize, today = () => todayNY(), query = null, c
       if (row.result === "passed") log.log(`Purchasing nightly checks ${runDate}: passed (${report.checks.length} checks, ${row.waitingCount} invoice(s) waiting for a decision, ${durationMs} ms)`);
       else if (row.result === "failed") log.error(`Purchasing nightly checks ${runDate}: FAILED, check(s) ${row.failedKeys}. See Purchasing > Reports.`);
       else log.error(`Purchasing nightly checks ${runDate}: could not run (${row.errorMessage})`);
+      if (alert && row.result !== "passed") {
+        try {
+          const failed = report ? report.checks.filter((c) => !c.ok).map((c) => ({ key: c.key, name: c.name })) : [];
+          await alert({ runDate, result: row.result, failed });
+        } catch (error) {
+          log.error(`Purchasing nightly checks ${runDate}: the alert failed: ${error.message}`);
+        }
+      }
       return out;
     } catch (error) {
       if (isDuplicate(error)) {
