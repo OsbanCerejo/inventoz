@@ -14,7 +14,7 @@ Future features, one entry each (template in the addendum §23). Status: propose
 | FB-008 | Landed cost; costing method change | Addendum §22 | backlog | stock data project | |
 | FB-009 | Approval workflows with thresholds | Addendum §22 | backlog (P3e) | | Bank-detail changes already need a second person (maker-checker) |
 | FB-010 | QuickBooks sync | Addendum §18 | backlog | `externalRefs`, exports | |
-| FB-011 | Merging vendors that already have ledger records | Build, Dec 4 | proposed | Vendor merge | Merge is refused today when the source vendor has payments or obligations |
+| FB-011 | Merging vendors that already have ledger records | Build, Dec 4 | deferred (owner, Dec 7: "dont merge yet") | Vendor merge | Merge is refused today when the source vendor has payments or obligations |
 | FB-012 | "Mark paid" shortcut on an invoice | Build, Dec 4 | done (Release 2, local) | `POST /payments` | Today the payment form is prefilled from the invoice's payable-now amount; a one-click shortcut would post the same payment |
 | FB-013 | Reallocate a payment or credit in one step | Build, Dec 4 | done (Release 2, local): payments and credits; not legacy settlements | `vendorApplications.replacesId` (column exists, unused) | Today: reverse the application, then allocate again |
 | FB-014 | Reverse a refund; reverse a legacy settlement | Build, Dec 4 | legacy settlement done (Release 2, local); refund still proposed | Ledger reversals | Both are refused today (a legacy settlement is fixed history) |

@@ -113,4 +113,7 @@ export const STATEMENT_KINDS: Record<string, string> = {
   refund_received: "Refund received",
   legacy_settlement: "Earlier payment",
   legacy_settlement_reversed: "Earlier payment cancelled",
+  // Decision R2-3: the part of a payment or credit that went to invoices archived since; added back so the
+  // statement ends at what is owed while the payment keeps its full amount.
+  applied_to_archived: "Part applied to archived invoices",
 };

@@ -3,6 +3,10 @@
 // Reads (BalanceService / PurchasingQuery): invoice summaries, vendor balances, the dashboard, aging, statements
 // and the control checks. Every money figure is a sum over obligation and application rows; nothing here
 // writes. The legacy status projection (addendum §24.5) is shown here; projection.js writes it after the move.
+//
+// Archived invoices (decision R2-3): an invoice archived in the Invoice Tracker (its "Delete") keeps its records but
+// is left out of everything shown as owed: the dashboard, vendor balances, aging (for any date), statements, the
+// open-obligations export, the control checks and the "total changed, waiting" list. Restoring it brings it back.
 
 const { toDecimal } = require("../shared/money");
 const { httpError } = require("../shared/db");
@@ -200,6 +204,8 @@ const createLedgerQueries = ({ sequelize, today = () => todayNY() }) => {
     const invBy = new Map(state.invoices.map((i) => [i.id, i]));
     const out = [];
     rowsBy.forEach((rows, invoiceId) => {
+      // Archived invoices are out of what is owed (R2-3).
+      if (invBy.get(invoiceId)?.isArchived) return;
       const ha = holdAllocation(rows, holdsBy.get(invoiceId) || []);
       rows.forEach((r) => {
         if (r.openCents <= 0) return;
@@ -354,7 +360,9 @@ const createLedgerQueries = ({ sequelize, today = () => todayNY() }) => {
       { since, d },
       transaction
     );
-    const vendorIds = [...new Set([...rows.map((r) => r.vendorId), ...free.keys(), ...state.invoices.map((i) => i.vendorId)])].sort((a, b) => a - b);
+    const vendorIds = [...new Set([...rows.map((r) => r.vendorId), ...free.keys(), ...state.invoices.filter((i) => !i.isArchived).map((i) => i.vendorId)])].sort(
+      (a, b) => a - b
+    );
     const vendors = await vendorRows(vendorIds, transaction);
     const facilities = await vendorTerms.getCreditFacilities(sequelize, d, { transaction });
     const confirmations = await vendorTerms.latestConfirmations(sequelize, vendorIds, d, { transaction });
@@ -404,7 +412,7 @@ const createLedgerQueries = ({ sequelize, today = () => todayNY() }) => {
     const invoices = await q(
       `SELECT i.id, i.vendorId, i.invoiceNumber, DATE_FORMAT(i.orderDate, '%Y-%m-%d') AS orderDate
          FROM invoiceTrackerInvoices i JOIN invoiceTerms it ON it.invoiceId = i.id
-        WHERE i.orderDate <= :d ${vid ? "AND i.vendorId = :vid" : ""}`,
+        WHERE i.orderDate <= :d AND i.isArchived = 0 ${vid ? "AND i.vendorId = :vid" : ""}`,
       { d, vid },
       transaction
     );
@@ -496,18 +504,31 @@ const createLedgerQueries = ({ sequelize, today = () => todayNY() }) => {
   };
 
   /** Statement lines for vendors: invoices add (their scheduled amount), money sent and credits subtract,
-   *  refunds and failed or reversed payments add back. Ends at net exposure. */
+   *  refunds and failed or reversed payments add back. Ends at net exposure.
+   *  Archived invoices (R2-3) aren't on it, nor is a payment or credit that went wholly to archived invoices. One
+   *  that went partly to them keeps its full amount (as at the bank), followed by an "applied to archived invoices"
+   *  line adding that part back, so the statement still ends at what is owed. */
   const statementLines = async (vendorIds, transaction) => {
     if (!vendorIds.length) return new Map();
     const invs = await q(
       `SELECT i.id, i.vendorId, i.invoiceNumber, DATE_FORMAT(i.orderDate, '%Y-%m-%d') AS orderDate, COALESCE(SUM(o.amount), 0) AS scheduled
          FROM invoiceTrackerInvoices i JOIN invoiceTerms it ON it.invoiceId = i.id
          LEFT JOIN invoiceObligations o ON o.invoiceId = i.id AND o.status = 'active'
-        WHERE i.vendorId IN (:ids) GROUP BY i.id ORDER BY i.id`,
+        WHERE i.vendorId IN (:ids) AND i.isArchived = 0 GROUP BY i.id ORDER BY i.id`,
       { ids: vendorIds },
       transaction
     );
     const txns = await q(`SELECT ${TXN_COLUMNS} FROM vendorTransactions WHERE vendorId IN (:ids) ORDER BY id`, { ids: vendorIds }, transaction);
+    const onArchived = new Map(
+      (
+        await q(
+          `SELECT a.transactionId, SUM(a.amount) AS s FROM vendorApplications a JOIN invoiceTrackerInvoices i ON i.id = a.invoiceId
+            WHERE a.status = 'active' AND i.isArchived = 1 AND a.vendorId IN (:ids) GROUP BY a.transactionId`,
+          { ids: vendorIds },
+          transaction
+        )
+      ).map((r) => [r.transactionId, cents(r.s)])
+    );
     const lines = new Map(vendorIds.map((id) => [id, []]));
     invs.forEach((i) =>
       lines.get(i.vendorId).push({ date: i.orderDate, kind: "invoice", reference: i.invoiceNumber, invoiceId: i.id, amountCents: cents(i.scheduled) })
@@ -517,6 +538,8 @@ const createLedgerQueries = ({ sequelize, today = () => todayNY() }) => {
       const t = shapeTransaction(r, 0, 0);
       const l = lines.get(t.vendorId);
       const base = { transactionId: t.id, reference: t.number };
+      const archivedCents = onArchived.get(t.id) || 0;
+      if (archivedCents > 0 && archivedCents === t.amountCents && t.status === "posted") return; // wholly on archived invoices
       if (t.type === "payment") {
         l.push({ ...base, date: t.date, kind: "payment", amountCents: -t.amountCents });
         if (t.status === "failed") l.push({ ...base, date: t.failedOn, kind: "payment_failed", amountCents: t.amountCents });
@@ -531,6 +554,7 @@ const createLedgerQueries = ({ sequelize, today = () => todayNY() }) => {
         // Cancelled in Purchasing after the payment move (FB-014, decision R2-1 B): the amount is owed again.
         if (t.status !== "posted") l.push({ ...base, date: t.reversedOn || t.failedOn || t.date, kind: "legacy_settlement_reversed", amountCents: t.amountCents });
       }
+      if (archivedCents > 0) l.push({ ...base, date: t.date, kind: "applied_to_archived", amountCents: archivedCents });
     });
     lines.forEach((l) => l.sort((a, b) => (a.date < b.date ? -1 : a.date > b.date ? 1 : 0)));
     return lines;
@@ -581,12 +605,15 @@ const createLedgerQueries = ({ sequelize, today = () => todayNY() }) => {
     const agTotal = sum(AGING, (k) => agingCurrent[k]);
     chk(3, "Aging report total equals the dashboard total", agTotal === dash.outstandingCents, `${money(agTotal)} = ${money(dash.outstandingCents)}`);
 
-    // 4: per-invoice open from a separate aggregate (obligation total minus every active application of the invoice).
+    // 4: per-invoice open from a separate aggregate (obligation total minus every active application of the invoice),
+    // archived invoices left out (R2-3).
     const inv = await q(
       `SELECT COALESCE(SUM(x.ob), 0) - COALESCE((SELECT SUM(a.amount) FROM vendorApplications a
-                JOIN invoiceTerms it2 ON it2.invoiceId = a.invoiceId WHERE a.status = 'active'), 0) AS open
+                JOIN invoiceTerms it2 ON it2.invoiceId = a.invoiceId JOIN invoiceTrackerInvoices i2 ON i2.id = a.invoiceId
+                WHERE a.status = 'active' AND i2.isArchived = 0), 0) AS open
          FROM (SELECT o.invoiceId, SUM(o.amount) AS ob FROM invoiceObligations o JOIN invoiceTerms it ON it.invoiceId = o.invoiceId
-                WHERE o.status = 'active' GROUP BY o.invoiceId) x`,
+                JOIN invoiceTrackerInvoices i ON i.id = o.invoiceId
+                WHERE o.status = 'active' AND i.isArchived = 0 GROUP BY o.invoiceId) x`,
       {},
       transaction
     );
@@ -662,10 +689,10 @@ const createLedgerQueries = ({ sequelize, today = () => todayNY() }) => {
       if (after && Number.isSafeInteger(after.totalCents)) lastTotal.set(e.invoiceId, after.totalCents);
     });
     const schedSums = await q(
-      `SELECT it.invoiceId, i.invoiceNumber, i.vendorId, COALESCE(SUM(o.amount), 0) AS s
+      `SELECT it.invoiceId, i.invoiceNumber, i.vendorId, i.isArchived, COALESCE(SUM(o.amount), 0) AS s
          FROM invoiceTerms it JOIN invoiceTrackerInvoices i ON i.id = it.invoiceId
          LEFT JOIN invoiceObligations o ON o.invoiceId = it.invoiceId AND o.status = 'active'
-        GROUP BY it.invoiceId, i.invoiceNumber, i.vendorId`,
+        GROUP BY it.invoiceId, i.invoiceNumber, i.vendorId, i.isArchived`,
       {},
       transaction
     );
@@ -678,7 +705,9 @@ const createLedgerQueries = ({ sequelize, today = () => todayNY() }) => {
     );
     const totals = await invoiceTotals(sequelize, null, transaction);
     const keptBy = await keptTotals(sequelize, null, transaction);
+    // An archived invoice's changed total doesn't wait for a decision (R2-3); restored, it waits again.
     const needsResync = schedSums
+      .filter((s) => !s.isArchived)
       .map((s) => ({
         invoiceId: s.invoiceId,
         invoiceNumber: s.invoiceNumber,
@@ -754,7 +783,8 @@ const createLedgerQueries = ({ sequelize, today = () => todayNY() }) => {
     const page = Math.max(1, Number(filters.page) || 1);
     const pageSize = Math.min(200, Math.max(1, Number(filters.pageSize) || 50));
     if (filters.status && !STATUSES.includes(filters.status)) throw httpError(400, `status must be one of: ${STATUSES.join(", ")}.`, "bad_status");
-    const archived = filters.archived || "include";
+    // Archived invoices are hidden unless asked for, as in the Invoice Tracker's own list (R2-3).
+    const archived = filters.archived || "exclude";
     if (!["include", "exclude", "only"].includes(archived)) throw httpError(400, "archived must be include, exclude or only.", "bad_filter");
     const where = ["1 = 1"];
     const r = {};

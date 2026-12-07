@@ -41,7 +41,7 @@ These come from the Nov 30 copy and from the tests. Each is in the code and has 
 | Any other payment dated after the move day | Blocks the move until the date is corrected in the Invoice Tracker | A future payment date is a typing error |
 | Invoice has a typed due date | That date becomes its schedule, even if the vendor has terms (decision R2-4 proposal) | Nothing the staff see changes at the move |
 | No typed due date, and the vendor has terms in Purchasing | Due date from the vendor's terms on the order date; "unpaid" becomes "credit" with that date. The dry run lists each one | That is what terms are for. On the Nov 30 copy no vendor has terms yet, so none |
-| Archived invoices | Moved like the others (decision R2-3 is now only about whether Purchasing's balances count them) | An archived invoice can be restored, and then it needs its payments |
+| Archived invoices | Moved like the others (schedule and old payments), then left out of everything owed (decision R2-3, see "Archived invoices" below) | An archived invoice can be restored, and then it needs its payments |
 | Payment rows that add up to more than the invoice, a partial amount that doesn't match its rows, or payments in both the Invoice Tracker and Purchasing | Block the move, named in the dry run | The ledger would otherwise hold a wrong balance |
 
 ## Progress (local only)
@@ -62,6 +62,8 @@ These come from the Nov 30 copy and from the tests. Each is in the code and has 
 | Full run, Dec 4 evening | Backend 318 of 318, browser 50 of 50, none skipped |
 | Full run, Dec 4 late night (with FB-012, FB-013) | Backend 343 of 343, browser 63 of 63, none skipped |
 | Full run, Dec 7 (with the nightly check and the reminders test) | Backend 356 of 356, browser 68 of 68, none skipped. The first backend run had 10 failures with two causes, both fixed (see below); then the whole backend suite ran again |
+| R2-3 Archived invoices | Built and tested (Dec 7), see "Archived invoices" below. `test/purchasing/ledger/archived.test.js` (6), browser test `e2e/archived-invoices.e2e.test.js` (7). With the code as it was before, all 6 backend tests fail |
+| Full run, Dec 7 (with R2-3) | Backend 362 of 362, browser 75 of 75, none skipped. The first backend run had 3 failures, all in the sample-data test against the reference model, which still counted archived invoices; the model now follows R2-3 (see below), then the whole backend suite ran again |
 | Full run, Dec 4 night (with R2-5) | Backend 334 of 334, browser 58 of 58, none skipped. One older test had checked the exact fields of the control report's "total changed" list; it now expects the new `keptCents` field too (still an exact match) |
 
 ## Found and fixed while testing (Dec 4)
@@ -121,6 +123,32 @@ Tests: `test/purchasing/ledger/total-change.test.js` (9), `test/purchasing/recei
 browser test `e2e/total-change.e2e.test.js` (8: the Invoice Tracker note before and after, the question, keep with
 a reason, add to stock, undo, add to what's owed).
 
+## Archived invoices (decision R2-3, Dec 7)
+
+The owner: "keep the archived invoices out. they were not meant to be in the reports." In the Invoice Tracker,
+"Delete" archives an invoice, and its list already hides archived invoices.
+
+**Example from the Nov 30 copy.** 18 invoices are archived. One has money open on it: Lux America LXASI166563,
+$5,328.00, received, never marked paid, archived Apr 28. After the move it is not in the Overview's outstanding total,
+Lux America's balance, aging or the statement. If it was in fact paid, marking it paid in the Invoice Tracker before
+the move records that.
+
+| Part | What happens |
+| --- | --- |
+| What is owed | Archived invoices are left out of the Overview, vendor balances (and the credit-limit figures built on them), aging for any date, the vendor statement, the open-amounts export and the 13 integrity checks (nightly too). A vendor whose invoices are all archived owes nothing and isn't on the Overview |
+| Their records | Kept. The move gives them a schedule and brings over their old payments like any other invoice, so restoring one just works. An archived invoice still opens in Purchasing with its own figures and a note: "This invoice is archived in the Invoice Tracker, so it is left out of balances, aging and statements…" |
+| Invoice list | Hides archived invoices unless "Include archived" or "Only archived" is chosen (the server now hides them by default too, so the payment form never offers one) |
+| Putting money on one | Refused, on the screen and by the server: no payment, credit, hold or schedule change on an archived invoice ("Restore it there to pay, credit, hold or reschedule it"), otherwise the money would vanish from every balance. Money already on one can still be moved off it or reversed |
+| Statement | No archived invoice. A payment or credit that went wholly to archived invoices isn't on it either (an old Invoice Tracker payment of an archived paid invoice, for example). One that went partly to them keeps its full amount, as at the bank, followed by "Part applied to archived invoices" adding that part back, so the statement still ends at what is owed |
+| Changed totals | An archived invoice whose total changed doesn't wait for a decision; restored, it waits again |
+| Restoring | Restoring an invoice in the Invoice Tracker brings it back everywhere at once |
+| Reminders | Unchanged: the reminder emails already skip archived invoices |
+
+**Earlier rule replaced.** The reference model approved in Phase 1 counted archived invoices ("archiving never removes
+the balance", sample invoice C-5490, $1,120.00). The model now follows R2-3: the approved sample totals are each
+$1,120.00 lower (outstanding, overdue and net), and its follow-up payment, which paid C-5490 among three invoices, is
+now refused by the model and the database alike and pays the other two. The test says so where the figures are.
+
 ## The nightly check (part 8, built Dec 7)
 
 The same 13 checks as Reports > Integrity checks, run by a job every night, so a problem is seen even when nobody
@@ -157,7 +185,7 @@ opens Reports, and the history shows since when.
 | # | Question | Answer |
 | --- | --- | --- |
 | R2-1 | Removing a payment from the Invoice Tracker's payment log after the move | **Decided Dec 4 by the owner: B.** The trash icon is replaced by a "Cancel in Purchasing" link. Only people with the payments-reverse permission cancel a payment, with a reason; it stays in the history as reversed (old Invoice Tracker payments through FB-014) |
-| R2-2 | Vendor merges: a vendor that has payments in the ledger can't be merged today (FB-011). Do the vendor cleanup before the move, or build merging with payments | open |
-| R2-3 | Archived invoices: left out of balances and listed in the report (proposed) | open |
+| R2-2 | Vendor merges: a vendor that has payments in the ledger can't be merged today (FB-011). Do the vendor cleanup before the move, or build merging with payments | **Decided Dec 7 by the owner: not now** ("dont merge yet"). No vendor cleanup before the move and no merging with payments for now. After the move a vendor with a schedule or payments in Purchasing can't be merged away (nearly every vendor with an invoice); FB-011 stays in the backlog |
+| R2-3 | Archived invoices: left out of balances and listed in the report (proposed) | **Decided Dec 7 by the owner: left out** ("keep the archived invoices out. they were not meant to be in the reports"). Not listed on Reports either; they stay findable with the invoice list's "Only archived". Built and tested, see "Archived invoices" |
 | R2-4 | A typed due date on an invoice whose vendor has terms: which wins | open |
 | R2-5 | Items added later to a paid invoice | **Decided Dec 4 by the owner:** it stays paid, is flagged as "total changed", and Purchasing asks what to do (keep it, with a reason, or add the difference to what's owed). Stock for the items added later can be added once they are received |

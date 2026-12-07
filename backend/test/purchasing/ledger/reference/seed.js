@@ -70,7 +70,7 @@ var FinSeed = (function () {
     { id: "Failed", inv: "C-5520", text: "Failed ACH payment restored the balance; the invoice is overdue again" },
     { id: "Reversal", inv: "S-7712", text: "Payment recorded in error and reversed with a reason; history kept" },
     { id: "Legacy", inv: "M-760", text: "Legacy settlement from migration: paid, but not reported as verified cash" },
-    { id: "Archived", inv: "C-5490", text: "Archived invoice that is still owed: archiving never removes the balance" },
+    { id: "Archived", inv: "C-5490", text: "Archived invoice with an open balance: left out of what is owed (decision R2-3, Dec 7; it replaced \"archiving never removes the balance\"); its records stay" },
     { id: "No date", inv: "C-5541", text: "No received date yet, so no due date is invented ('Waiting for received date')" }
   ];
   function build(E) {

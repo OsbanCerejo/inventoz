@@ -159,7 +159,7 @@ export default function InvoiceList() {
         render: (i) => (
           <Box sx={{ display: "flex", gap: 0.5, flexWrap: "wrap" }}>
             <StatusChip {...invoiceStatus[i.status]} />
-            {i.needsResync && <StatusChip tone="warn" label="Total changed" title="The total changed after the schedule was set. Open the invoice to decide whether the difference is owed." />}
+            {i.needsResync && !i.isArchived && <StatusChip tone="warn" label="Total changed" title="The total changed after the schedule was set. Open the invoice to decide whether the difference is owed." />}
             {i.balanceUnconfirmed && <StatusChip tone="neutral" label="Balance unconfirmed" />}
             {i.isArchived && <StatusChip tone="neutral" label="Archived" />}
           </Box>

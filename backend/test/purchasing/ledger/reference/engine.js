@@ -71,9 +71,12 @@ var FinEngine = (function () {
   }
 
   // Every open obligation row with its derived facts. Every money figure on every screen is a sum over these rows.
+  // Decision R2-3 (owner, Dec 7 2026): an archived invoice is left out of what is owed (it replaces the prototype's
+  // "archiving never removes the balance"). Its own figures stay; restoring it brings it back.
   function openRows(S) {
     var rows = [];
     S.invoiceOrder.forEach(function (invId) {
+      if (S.invoices[invId].archived) return;
       var inv = S.invoices[invId], ha = holdAlloc(S, invId);
       invObls(S, invId).forEach(function (o) {
         var open = oblOpen(S, o); if (open <= 0) return;
@@ -137,14 +140,18 @@ var FinEngine = (function () {
 
   // Vendor statement: invoices add, money sent and credits subtract, refunds and failed or reversed payments add back.
   // The ending balance must equal net exposure (open invoices minus unapplied credits and advances).
+  // R2-3: no archived invoice; a transaction wholly on archived invoices is left out, one partly on them keeps its full
+  // amount and the archived part is added back on its own line.
   function statement(S, vId) {
     var lines = [];
     S.invoiceOrder.forEach(function (id) {
-      var inv = S.invoices[id]; if (inv.vendorId !== vId) return;
+      var inv = S.invoices[id]; if (inv.vendorId !== vId || inv.archived) return;
       lines.push({ date: inv.invoiceDate, kind: "Invoice", ref: inv.number, amount: inv.total });
     });
     S.txnOrder.forEach(function (id) {
       var t = S.txns[id]; if (t.vendorId !== vId) return;
+      var onArchived = sum(activeApps(S, function (a) { return a.txnId === t.id && S.invoices[a.invoiceId].archived; }), function (a) { return a.amount; });
+      if (onArchived > 0 && onArchived === t.amount && t.status === "posted") return;
       if (t.type === "payment") {
         lines.push({ date: t.date, kind: "Payment", ref: t.id, amount: -t.amount });
         if (t.status !== "posted") lines.push({ date: t.statusDate, kind: t.status === "failed" ? "Payment failed" : "Payment reversed", ref: t.id, amount: t.amount });
@@ -157,6 +164,7 @@ var FinEngine = (function () {
         lines.push({ date: t.date, kind: "Legacy settlement", ref: t.id, amount: -t.amount });
         if (t.status !== "posted") lines.push({ date: t.statusDate, kind: "Legacy settlement reversed", ref: t.id, amount: t.amount });
       }
+      if (onArchived > 0) lines.push({ date: t.date, kind: "Applied to archived invoices", ref: t.id, amount: onArchived });
     });
     lines.sort(function (a, b) { return a.date < b.date ? -1 : a.date > b.date ? 1 : 0; });
     var bal = 0; lines.forEach(function (l) { bal += l.amount; l.balance = bal; });
@@ -180,7 +188,7 @@ var FinEngine = (function () {
     var bsum = sum(Object.keys(d.buckets), function (k) { return d.buckets[k]; });
     chk("Due-date buckets do not overlap and add up to the total", bsum === d.outstanding, money(bsum) + " = " + money(d.outstanding));
     chk("Aging report total equals the dashboard total", ag.total === d.outstanding, money(ag.total) + " = " + money(d.outstanding));
-    var invTot = sum(S.invoiceOrder, function (id) { return invoiceSummary(S, id).open; });
+    var invTot = sum(S.invoiceOrder.filter(function (id) { return !S.invoices[id].archived; }), function (id) { return invoiceSummary(S, id).open; });
     chk("Invoice list open total equals the dashboard total", invTot === d.outstanding, money(invTot) + " = " + money(d.outstanding));
     var badCounter = [];
     S.txnOrder.forEach(function (id) { var t = S.txns[id]; if (t.appliedAmount !== txnApplied(S, t)) badCounter.push(id); });
@@ -263,6 +271,8 @@ var FinEngine = (function () {
       var o = S.obls.filter(function (r) { return r.id === x.oblId; })[0];
       if (!o || o.status !== "active") fail("That schedule line is no longer active");
       if (o.vendorId !== t.vendorId) fail("Cross-vendor allocation refused: " + t.id + " belongs to another vendor");
+      // R2-3: nothing new goes on an archived invoice (an old Invoice Tracker payment brought over at the move still does).
+      if (S.invoices[o.invoiceId].archived && t.type !== "legacy_settlement") fail("Invoice " + S.invoices[o.invoiceId].number + " is archived");
       var open = oblOpen(S, o); if (x.amount > open) fail("Allocation of " + money(x.amount) + " exceeds the open " + money(open) + " on " + S.invoices[o.invoiceId].number);
       S.n.app++;
       S.apps.push({ id: S.n.app, txnId: t.id, oblId: o.id, invoiceId: o.invoiceId, vendorId: t.vendorId, amount: x.amount, date: date, status: "active", note: note || null });
@@ -287,7 +297,7 @@ var FinEngine = (function () {
     S.invoices[inv.id] = inv; S.invoiceOrder.push(inv.id);
     addObls(S, inv, genRows(inv, terms, inv.total), 1, "terms");
     ev(S, x.invoiceDate, "invoice", "Invoice " + inv.number + " entered, " + money(inv.total) + ", terms " + terms.label, inv.id);
-    if (inv.archived) ev(S, inv.archivedOn, "invoice", "Invoice " + inv.number + " archived (visibility only; balance still owed)", inv.id);
+    if (inv.archived) ev(S, inv.archivedOn, "invoice", "Invoice " + inv.number + " archived (left out of what is owed, R2-3)", inv.id);
   };
   C.setDate = function (S, x) {
     var inv = needInv(S, x.invoiceId);

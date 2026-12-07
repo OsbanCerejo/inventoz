@@ -49,12 +49,14 @@ const summaryOf = (engineInvoiceId) => ledger.query.invoiceSummary(dbId("invoice
 
 test("the seed replays through the database and the dashboard shows the approved figures", async () => {
   const d = await ledger.query.dashboard({ today: Seed.TODAY, paidDays: 30 });
-  assert.equal(d.outstandingCents, 9286565);
-  assert.deepEqual(d.buckets, { overdue: 2293540, today: 327550, d7: 2478000, d30: 2084475, later: 980000, nodate: 1123000 });
+  // Approved Dec 4 as 92,865.65 outstanding, 22,935.40 overdue, 86,115.65 net. Decision R2-3 (owner, Dec 7) leaves the
+  // archived invoice C-5490 (1,120.00 open, overdue) out of what is owed, so each is 1,120.00 lower; nothing else changed.
+  assert.equal(d.outstandingCents, 9286565 - 112000);
+  assert.deepEqual(d.buckets, { overdue: 2293540 - 112000, today: 327550, d7: 2478000, d30: 2084475, later: 980000, nodate: 1123000 });
   assert.equal(d.heldCents, 245000);
   assert.equal(d.creditsCents, 175000);
   assert.equal(d.advancesCents, 500000);
-  assert.equal(d.netCents, 8611565);
+  assert.equal(d.netCents, 8611565 - 112000);
   assert.equal(d.paidCents, 2500000);
 });
 
@@ -149,7 +151,7 @@ test("failed ACH and payment recorded in error: balances restored, history and r
   assert.deepEqual(apps, [{ status: "reversed", reversedOn: "2026-11-29", reversalReason: "Recorded in error; the payment was never sent" }]);
 });
 
-test("legacy settlement, archived invoice still owed, and no due date invented while waiting for the received date", async () => {
+test("legacy settlement, an archived invoice out of what is owed (R2-3), and no due date invented while waiting for the received date", async () => {
   const m = await summaryOf("M-760");
   assert.equal(m.status, "paid");
   assert.equal(m.appliedByType.legacySettlementCents, 1240000);
@@ -157,9 +159,14 @@ test("legacy settlement, archived invoice still owed, and no due date invented w
   const ls = await one(sequelize, "SELECT type, isLegacy, number FROM vendorTransactions WHERE id = :id", { id: dbId("txn", "LS-0337") });
   assert.equal(ls.type, "legacy_settlement");
   assert.equal(ls.isLegacy, 1);
+  // Its own figures stay (it can still be opened); the vendor's balance, aging and statement leave it out.
   const c = await summaryOf("C-5490");
   assert.equal(c.isArchived, true);
   assert.equal(c.openCents, 112000);
+  const v2 = dbId("vendor", "V2");
+  assert.equal((await ledger.query.vendorBalance(v2, { asOf: Seed.TODAY })).outstandingCents, E.vendorSummary(S, "V2").outstanding);
+  assert.ok(!(await ledger.query.aging({ asOf: Seed.TODAY, vendorId: v2 })).rows.some((r) => r.invoiceId === c.invoiceId));
+  assert.ok(!(await ledger.query.statement(v2)).lines.some((l) => l.reference === "C-5490"));
   const w = await summaryOf("C-5541");
   assert.equal(w.nextDue.dueDate, null);
   assert.equal(w.nextDue.dueNote, "Waiting for received date");
@@ -197,7 +204,9 @@ test("the reference's refused commands are refused by the database too, and chan
 
 test("the reference's follow-up operations give the same balances: multi-invoice payment, reversal, received date, release then credit", async () => {
   const today = Seed.TODAY;
-  await step("postTxn", {
+  // The approved follow-up paid three invoices, one of them the archived C-5490. Since decision R2-3 (Dec 7) nothing new
+  // goes on an archived invoice: the reference and the database both refuse it, and nothing is written.
+  const withArchived = {
     id: "PAY-201",
     type: "payment",
     vendorId: "V2",
@@ -208,10 +217,16 @@ test("the reference's follow-up operations give the same balances: multi-invoice
       { invoiceId: "C-5520", amount: 781540 },
       { invoiceId: "C-5534", amount: 1000000 },
     ],
-  });
+  };
+  assert.throws(() => E.run(S, "postTxn", withArchived), /C-5490 is archived/);
+  const before = await ledgerSnapshot(sequelize);
+  await assert.rejects(() => mirror.apply(S, "postTxn", withArchived), (e) => e.status === 409 && e.code === "invoice_archived");
+  assert.deepEqual(await ledgerSnapshot(sequelize), before);
+  // The same payment on the two invoices that aren't archived; the rest stays as an advance.
+  await step("postTxn", { ...withArchived, allocations: withArchived.allocations.slice(1) });
   S.today = today;
   assert.deepEqual(await mirror.compare(S), []);
-  assert.equal((await ledger.query.vendorBalance(dbId("vendor", "V2"), { asOf: today })).advancesCents, 500000 + 106460);
+  assert.equal((await ledger.query.vendorBalance(dbId("vendor", "V2"), { asOf: today })).advancesCents, 500000 + 106460 + 112000);
   await step("reverseTxn", { txnId: "PAY-201", kind: "reversed", date: today, reason: "test" });
   await step("setDate", { invoiceId: "C-5541", field: "receivedDate", date: today });
   assert.equal((await summaryOf("C-5541")).nextDue.dueDate, "2026-12-18");

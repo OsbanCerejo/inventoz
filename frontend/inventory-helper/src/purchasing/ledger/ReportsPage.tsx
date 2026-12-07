@@ -147,7 +147,7 @@ function StatementPanel() {
     { key: "bal", label: "Balance", align: "right", render: (l) => formatCents(l.balanceCents) },
   ];
   return (
-    <Panel title="Vendor statement" subtitle="Invoices add to the balance; payments and credits take it down. It ends at what we owe net of credits." flush>
+    <Panel title="Vendor statement" subtitle="Invoices add to the balance; payments and credits take it down. It ends at what we owe net of credits. Invoices archived in the Invoice Tracker aren't on it." flush>
       <Box sx={{ p: 1.5 }}>
         <Box sx={{ display: "flex", gap: 1.5, flexWrap: "wrap", mb: 1.5 }}>
           <Box sx={{ width: { xs: "100%", sm: 280 } }}>

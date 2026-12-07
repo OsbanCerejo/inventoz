@@ -54,10 +54,13 @@ export default function InvoiceDetail({ isAdmin }: { isAdmin: boolean }) {
   if (!inv.data) return <Box>{back}<LoadingState label="Loading invoice" /></Box>;
   const d: Detail = inv.data;
 
-  const canSchedule = access.write("invoices") && access.can("payments", "record");
-  const canPay = access.write("payments") && access.can("payments", "record");
-  const canCredit = access.write("payments") && access.can("credits", "record");
-  const canHold = access.write("payments") && access.can("holds", "manage");
+  // Decision R2-3: an archived invoice is out of what is owed; nothing new goes on it until it is restored in the
+  // Invoice Tracker (the server refuses too). Money already on it can still be moved off or reversed.
+  const live = !d.isArchived;
+  const canSchedule = live && access.write("invoices") && access.can("payments", "record");
+  const canPay = live && access.write("payments") && access.can("payments", "record");
+  const canCredit = live && access.write("payments") && access.can("credits", "record");
+  const canHold = live && access.write("payments") && access.can("holds", "manage");
   const payLocked = authority.owner("payments.record") === "legacy";
   const holdLocked = authority.owner("credits.refunds_holds") === "legacy";
   // FB-012: not while part of it is on hold, nor while a changed total waits for a decision (the server refuses both).
@@ -68,7 +71,7 @@ export default function InvoiceDetail({ isAdmin }: { isAdmin: boolean }) {
   const reloadAll = () => inv.reload();
   // Items added later (decision R2-5): their stock is added with the permission employees receive with.
   const hasLaterItems = (d.items ?? []).some((i) => i.addedLater);
-  const canAddStock = access.write("invoices") && access.can("invoiceTracker", "edit");
+  const canAddStock = live && access.write("invoices") && access.can("invoiceTracker", "edit");
 
   const lineColumns: Column<Obligation>[] = [
     { key: "seq", label: "Line", render: (o) => o.seq },
@@ -194,6 +197,12 @@ export default function InvoiceDetail({ isAdmin }: { isAdmin: boolean }) {
 
       {(canPay || canHold) && <NotMovedBanner writeType="payments.record" />}
 
+      {d.isArchived && (
+        <Alert severity="info" sx={{ mb: 2 }} data-testid="archived-note">
+          This invoice is archived in the Invoice Tracker, so it is left out of balances, aging and statements. Restore it there to pay it, credit it, put it on hold or change its schedule.
+        </Alert>
+      )}
+
       {!d.scheduled && (
         <Alert
           severity="info"
@@ -209,7 +218,7 @@ export default function InvoiceDetail({ isAdmin }: { isAdmin: boolean }) {
           This invoice has no payment schedule in Purchasing yet. Setting it up uses the vendor&apos;s terms on the order date (or the Invoice Tracker due date).
         </Alert>
       )}
-      {d.needsResync && <TotalChangedPanel invoice={d} canDecide={canSchedule} onChanged={reloadAll} />}
+      {d.needsResync && live && <TotalChangedPanel invoice={d} canDecide={canSchedule} onChanged={reloadAll} />}
       {d.balanceUnconfirmed && (
         <Alert severity="info" sx={{ mb: 2 }}>
           This balance was brought over from the Invoice Tracker and hasn&apos;t been confirmed yet.

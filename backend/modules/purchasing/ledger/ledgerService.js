@@ -208,10 +208,28 @@ const createLedgerService = (options) => {
     return after.effectiveOn > invoice.orderDate ? after.effectiveOn : invoice.orderDate;
   };
 
+  /**
+   * Decision R2-3: an invoice archived in the Invoice Tracker is out of what is owed, so Purchasing puts no new payment,
+   * credit, hold or schedule on it (the money would vanish from every balance). Money already on it can still be moved
+   * off or reversed. Restoring it in the Invoice Tracker lifts this.
+   */
+  const refuseArchived = (invoice) => {
+    if (invoice && invoice.isArchived) {
+      throw httpError(
+        409,
+        `Invoice ${invoice.invoiceNumber} is archived in the Invoice Tracker. Restore it there to pay, credit, hold or reschedule it.`,
+        "invoice_archived"
+      );
+    }
+  };
+
   // ---------- allocations (shared by payments, credits, allocate, legacy settlements) ----------
 
-  /** Locks the invoices the allocations touch (after the vendor), then their active lines; refuses other vendors. */
-  const prepareAllocations = async (transaction, vendorId, list) => {
+  /**
+   * Locks the invoices the allocations touch (after the vendor), then their active lines; refuses other vendors and
+   * archived invoices (except those in archivedOk: the invoice money is moved off).
+   */
+  const prepareAllocations = async (transaction, vendorId, list, { archivedOk = [] } = {}) => {
     const oblIds = list.filter((a) => a.obligationId).map((a) => a.obligationId);
     const oblInfo = oblIds.length
       ? await q("SELECT id, invoiceId, vendorId FROM invoiceObligations WHERE id IN (:ids)", { ids: oblIds }, transaction)
@@ -228,6 +246,7 @@ const createLedgerService = (options) => {
       if (inv.vendorId !== vendorId) {
         throw httpError(409, `Invoice ${inv.invoiceNumber} belongs to another vendor. Allocations can't cross vendors.`, "cross_vendor");
       }
+      if (!archivedOk.includes(id)) refuseArchived(inv);
     });
     const rows = await loadObligations(sequelize, transaction, invoiceIds, { lock: true });
     const holds = await loadActiveHolds(sequelize, transaction, invoiceIds);
@@ -400,6 +419,7 @@ const createLedgerService = (options) => {
       const method = methodOf(input.method);
       const reference = textOf(input.reference, 120, "Reference");
       const { invoice } = await lockInvoiceForCommand(invoiceId, transaction);
+      refuseArchived(invoice);
       await requireTerms(invoiceId, transaction);
       const rows = await loadObligations(sequelize, transaction, [invoiceId], { lock: true });
       const scheduled = sum(rows, (r) => r.amountCents);
@@ -615,7 +635,7 @@ const createLedgerService = (options) => {
       }
       if (head.type === "refund") throw httpError(409, "A refund isn't applied to invoices.", "refund_not_applicable");
       const vendor = await lockVendor(sequelize, transaction, head.vendorId);
-      const prep = await prepareAllocations(transaction, vendor.id, [{ invoiceId: fromInvoiceId }, { invoiceId: toInvoiceId }]);
+      const prep = await prepareAllocations(transaction, vendor.id, [{ invoiceId: fromInvoiceId }, { invoiceId: toInvoiceId }], { archivedOk: [fromInvoiceId] });
       const from = prep.invoices.get(fromInvoiceId);
       const to = prep.invoices.get(toInvoiceId);
       const txn = (await loadTransactions(sequelize, transaction, [transactionId], { lock: true })).get(transactionId);
@@ -834,6 +854,7 @@ const createLedgerService = (options) => {
       const notes = textOf(input.notes, 500, "Notes");
       const date = businessDate(input.date, "date", today());
       const { vendor, invoice } = await lockInvoiceForCommand(invoiceId, transaction);
+      refuseArchived(invoice);
       await requireTerms(invoiceId, transaction);
       const rows = await loadObligations(sequelize, transaction, [invoiceId], { lock: true });
       if (obligationId && !rows.find((r) => r.id === obligationId)) {
@@ -1136,6 +1157,7 @@ const createLedgerService = (options) => {
         return { kind: "installment", amountCents: positiveCents(r.amountCents, `Line ${i + 1} amountCents`), dueDate: r.dueDate, dueDateSource: "extension" };
       });
       const { invoice } = await lockInvoiceForCommand(invoiceId, transaction);
+      refuseArchived(invoice);
       await requireTerms(invoiceId, transaction);
       const date = businessDate(input.date, "date", today());
       if (date < (await lastScheduleDate(invoice, transaction))) {
