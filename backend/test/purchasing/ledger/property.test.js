@@ -164,9 +164,10 @@ test(`random command sequences: database equals the reference engine after every
       case "reverse": {
         // Earlier Invoice Tracker payments (legacy settlements) can be cancelled too after the payment move (FB-014);
         // they are only ever "reversed".
-        const txn = pick(S.txnOrder.map((id) => S.txns[id]).filter((x) => x.type === "payment" || x.type === "credit_memo" || x.type === "legacy_settlement"));
+        const txn = pick(S.txnOrder.map((id) => S.txns[id]).filter((x) => x.type === "payment" || x.type === "credit_memo" || x.type === "legacy_settlement" || x.type === "refund"));
         if (!txn) return null;
-        const kindOf = txn.type === "payment" ? pick(["failed", "reversed"]) : txn.type === "legacy_settlement" ? "reversed" : chance(0.1) ? "failed" : "reversed";
+        // A refund (R3-5) is only ever "reversed" too.
+        const kindOf = txn.type === "payment" ? pick(["failed", "reversed"]) : txn.type === "legacy_settlement" || txn.type === "refund" ? "reversed" : chance(0.1) ? "failed" : "reversed";
         return ["reverseTxn", { txnId: txn.id, kind: kindOf, date, reason: "property test reversal" }];
       }
       case "placeHold": {

@@ -111,6 +111,8 @@ export const STATEMENT_KINDS: Record<string, string> = {
   credit: "Credit",
   credit_reversed: "Credit reversed",
   refund_received: "Refund received",
+  // Release 3 (R3-5): a refund undone; the money is owed to you again as credit.
+  refund_reversed: "Refund undone",
   legacy_settlement: "Earlier payment",
   legacy_settlement_reversed: "Earlier payment cancelled",
   // Decision R2-3: the part of a payment or credit that went to invoices archived since; added back so the

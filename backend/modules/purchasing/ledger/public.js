@@ -10,12 +10,14 @@
 // - createPaymentMove({ sequelize }): the payment move (Release 2): plan (read-only), apply, verify.
 // - createControlRuns({ sequelize }): the nightly integrity check (Release 2): runNightly, list.
 // - createNightlyAlert(): the email sent when a night does not pass (PURCHASING_ALERT_EMAILS).
+// - createCreditsOpening({ sequelize }): opening credits, refunds and holds (Release 3): plan, apply, verify.
 
 const { createLedgerService } = require("./ledgerService");
 const { createLedgerQueries, projectLegacy } = require("./queries");
 const { buildLegacyReport } = require("./legacy");
 const { validateTerms, describeTerms } = require("./terms");
 const paymentMove = require("./paymentMove");
+const creditsOpening = require("./creditsOpening");
 const { createControlRuns } = require("./controlRuns");
 const { createNightlyAlert } = require("./controlAlerts");
 const { createAuthorityRegistry } = require("../flags/authorityRegistry");
@@ -52,6 +54,17 @@ const READS = [
 ];
 const PurchasingQuery = Object.freeze(Object.fromEntries(READS.map((name) => [name, (...args) => queries()[name](...args)])));
 
+/** Opening credits, refunds and holds (Release 3): plan (read-only), apply, verify. */
+const createCreditsOpening = ({ sequelize, today = () => todayNY() } = {}) => {
+  const authority = createAuthorityRegistry({ sequelize });
+  const query = createLedgerQueries({ sequelize, today });
+  return {
+    plan: () => creditsOpening.plan(sequelize, { query, today: today() }),
+    apply: ({ approvalRef, reason, actor }) => creditsOpening.apply(sequelize, { authority, query, approvalRef, reason, today: today(), ...(actor ? { actor } : {}) }),
+    verify: () => creditsOpening.verify(sequelize, { query, today: today() }),
+  };
+};
+
 /** The payment move on the given database. `today` (() => 'YYYY-MM-DD') and `clock` are injectable for tests. */
 const createPaymentMove = ({ sequelize, today = () => todayNY(), clock = null } = {}) => {
   const authority = createAuthorityRegistry({ sequelize });
@@ -64,4 +77,4 @@ const createPaymentMove = ({ sequelize, today = () => todayNY(), clock = null } 
   };
 };
 
-module.exports = { createLedger, PurchasingQuery, projectLegacy, buildLegacyReport, validateTerms, describeTerms, createPaymentMove, createControlRuns, createNightlyAlert };
+module.exports = { createLedger, PurchasingQuery, projectLegacy, buildLegacyReport, validateTerms, describeTerms, createPaymentMove, createCreditsOpening, createControlRuns, createNightlyAlert };

@@ -819,16 +819,32 @@ const createLedgerService = (options) => {
         { id: transactionId, status: mode, date, reason },
         transaction
       );
+      // A refund undone (R3-5): its amount is free again on the payment or credit it came from. Only posted refunds
+      // count, so recalculating the source after the status change gives it back.
+      let source = null;
+      if (txn.refundOfId) {
+        await recalcTransactions(sequelize, transaction, [txn.refundOfId]);
+        source = await reloadTransaction(transaction, txn.refundOfId);
+      }
       await event(transaction, ctx, {
         action: mode === "failed" ? `${expectType}.failed` : `${expectType}.reversed`,
         entityType: "vendorTransaction",
         entityId: transactionId,
         vendorId: vendor.id,
         before: { status: "posted", appliedCents: txn.appliedCents },
-        after: { status: mode, date, reversedApplications: live.map((a) => ({ id: a.id, invoiceId: a.invoiceId, amountCents: cents(a.amount) })) },
+        after: {
+          status: mode,
+          date,
+          reversedApplications: live.map((a) => ({ id: a.id, invoiceId: a.invoiceId, amountCents: cents(a.amount) })),
+          ...(source ? { refundOf: source.number, sourceUnappliedCents: source.unappliedCents } : {}),
+        },
         reason,
       });
-      return { transaction: await reloadTransaction(transaction, transactionId), reversedApplications: live.map((a) => a.id) };
+      return {
+        transaction: await reloadTransaction(transaction, transactionId),
+        reversedApplications: live.map((a) => a.id),
+        ...(source ? { source } : {}),
+      };
     });
 
   /** Payment failed (bank return) or reversed (recorded in error): its applications are reversed. */
@@ -842,6 +858,12 @@ const createLedgerService = (options) => {
    */
   const reverseLegacySettlement = (input, actor) =>
     reverseTransaction("reverseLegacySettlement", "legacy_settlement", { ...input, mode: input.mode === "failed" ? "failed" : "reversed" }, actor);
+  /**
+   * A refund recorded in error, or one that never arrived (a bounced check): undone with a reason (decision R3-5,
+   * FB-014). Its amount goes back to the payment or credit it came from, free to apply or refund again; the refund
+   * stays in the history as reversed. Only ever "reversed": "failed" is for payments returned by the bank.
+   */
+  const reverseRefund = (input, actor) => reverseTransaction("reverseRefund", "refund", { ...input, mode: input.mode || "reversed" }, actor);
 
   /** Holds withhold from what is payable; they never change what is owed (ADR 012). */
   const placeHold = (input, actor) =>
@@ -1391,6 +1413,7 @@ const createLedgerService = (options) => {
     reversePayment,
     reverseCredit,
     reverseLegacySettlement,
+    reverseRefund,
     keepTotalDifference,
     cancelKeptDifference,
     markInvoicePaid,

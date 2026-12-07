@@ -89,6 +89,8 @@ const withLedgerPayments = async (serialized, { transaction = null } = {}) => {
         createdAt: p.createdAt || null,
         creatorDisplay: p.creatorName || (p.createdBy ? `User ${p.createdBy}` : null),
         purchasingUrl: p.purchasingUrl,
+        // Decision R3-1 B: a vendor credit applied here counts as paid; the row says it is a credit.
+        isVendorCredit: p.type === "credit_memo",
       })),
     ledgerPayments: ledger.payments.map((p) => ({ ...p, amount: toDollars(p.amountCents) })),
     totalPaid: toDollars(ledger.totalPaidCents),
@@ -97,6 +99,8 @@ const withLedgerPayments = async (serialized, { transaction = null } = {}) => {
     // what is owed.
     totalChangeAwaitingDecision: ledger.totalChangeCents === null ? null : toDollars(ledger.totalChangeCents),
     keptNotOwed: toDollars(ledger.keptCents),
+    // Release 3, decision R3-1 B: how much of what counts as paid is vendor credit ("Includes a $500 vendor credit").
+    vendorCreditApplied: toDollars(ledger.creditCents),
   };
 };
 

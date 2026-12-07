@@ -568,6 +568,8 @@ const createLedgerQueries = ({ sequelize, today = () => todayNY() }) => {
         if (t.status !== "posted") l.push({ ...base, date: t.reversedOn || t.date, kind: "credit_reversed", amountCents: t.amountCents });
       } else if (t.type === "refund") {
         l.push({ ...base, date: t.date, kind: "refund_received", refundOf: totalsSeen.get(t.refundOfId)?.number || null, amountCents: t.amountCents });
+        // Undone (R3-5): the money didn't come back after all, so it is owed to you again as credit.
+        if (t.status !== "posted") l.push({ ...base, date: t.reversedOn || t.date, kind: "refund_reversed", refundOf: totalsSeen.get(t.refundOfId)?.number || null, amountCents: -t.amountCents });
       } else if (t.type === "legacy_settlement") {
         l.push({ ...base, date: t.date, kind: "legacy_settlement", amountCents: -t.amountCents });
         // Cancelled in Purchasing after the payment move (FB-014, decision R2-1 B): the amount is owed again.
@@ -1040,16 +1042,23 @@ const createLedgerQueries = ({ sequelize, today = () => todayNY() }) => {
       { id },
       transaction
     );
-    const [refunds] = await sequelize.query(
-      "SELECT COALESCE(SUM(amount), 0) AS s FROM vendorTransactions WHERE refundOfId = :id AND type = 'refund' AND status = 'posted'",
-      { replacements: { id }, transaction }
+    // Its refunds, undone ones too (R3-5: the page lists them so one recorded in error can be found and undone).
+    const refundRows = await q(
+      `SELECT id, number, amount, status, DATE_FORMAT(transactionDate, '%Y-%m-%d') AS date, DATE_FORMAT(reversedOn, '%Y-%m-%d') AS reversedOn
+         FROM vendorTransactions WHERE refundOfId = :id AND type = 'refund' ORDER BY id`,
+      { id },
+      transaction
     );
+    const refundedCents = sum(refundRows.filter((r) => r.status === "posted"), (r) => cents(r.amount));
+    const [source] = row.refundOfId ? await q("SELECT number FROM vendorTransactions WHERE id = :id", { id: row.refundOfId }, transaction) : [];
     const links = await q("SELECT targetType, targetId, amount, note FROM vendorTransactionLinks WHERE transactionId = :id ORDER BY id", { id }, transaction);
     const [vendor] = await q("SELECT name FROM invoiceTrackerVendors WHERE id = :vendorId", { vendorId: row.vendorId }, transaction);
     const applied = sum(apps.filter((a) => a.status === "active"), (a) => cents(a.amount));
     return {
-      ...shapeTransaction(row, applied, cents(refunds[0].s)),
+      ...shapeTransaction(row, applied, refundedCents),
       vendorName: vendor ? vendor.name : null,
+      refundOfNumber: source ? source.number : null,
+      refunds: refundRows.map((r) => ({ id: r.id, number: r.number, amountCents: cents(r.amount), status: r.status, date: r.date, reversedOn: r.reversedOn })),
       applications: apps.map(({ movedToInvoiceId, movedToInvoiceNumber, movedFromInvoiceId, movedFromInvoiceNumber, ...a }) => ({
         ...a,
         amountCents: cents(a.amount),

@@ -145,6 +145,9 @@ export function ReverseDrawer({ open, txn, isAdmin, onClose, onSaved }: { open: 
   const wt = writeTypeOf(txn);
   const form = useWrite(open, wt);
   const isPayment = txn.type === "payment";
+  // Release 3 (R3-5): a refund recorded in error, or one that never arrived, is undone here.
+  const isRefund = txn.type === "refund";
+  const noun = isRefund ? "refund" : txn.type === "credit_memo" ? "credit" : "payment";
   const [mode, setMode] = useState<"failed" | "reversed">("reversed");
   const [reason, setReason] = useState("");
   const [date, setDate] = useState(todayIso());
@@ -163,11 +166,12 @@ export function ReverseDrawer({ open, txn, isAdmin, onClose, onSaved }: { open: 
       onClose();
     }
   };
-  const what = mode === "failed" ? "failed (returned by the bank)" : "reversed (recorded in error or cancelled)";
+  const what =
+    mode === "failed" ? "failed (returned by the bank)" : isRefund ? "undone (recorded in error or never received)" : "reversed (recorded in error or cancelled)";
   return (
     <SideDrawer
       open={open}
-      title={`Reverse ${txn.number}`}
+      title={isRefund ? `Undo refund ${txn.number}` : `Reverse ${txn.number}`}
       subtitle={`${TYPE_LABELS[txn.type]} of ${formatCents(txn.amountCents)} on ${formatDate(txn.date)}`}
       dirty={reason.trim() !== "" && !form.busy && !form.locked}
       onClose={onClose}
@@ -183,7 +187,7 @@ export function ReverseDrawer({ open, txn, isAdmin, onClose, onSaved }: { open: 
               Back
             </Button>
             <Button variant="contained" color="error" disabled={form.busy || form.locked} onClick={save}>
-              {form.busy ? "Reversing…" : "Confirm reversal"}
+              {form.busy ? (isRefund ? "Undoing…" : "Reversing…") : isRefund ? "Confirm undo" : "Confirm reversal"}
             </Button>
           </>
         )
@@ -219,7 +223,9 @@ export function ReverseDrawer({ open, txn, isAdmin, onClose, onSaved }: { open: 
             {txn.number} for {formatCents(txn.amountCents)} will be marked {what} from {formatDate(date)}.
           </Alert>
           <Typography variant="body2">
-            {active.length === 0
+            {isRefund
+              ? `${formatCents(txn.amountCents)} goes back to ${txn.refundOfNumber ?? "the payment or credit it came from"}, ready to apply to an invoice or refund again. No invoice balance changes.`
+              : active.length === 0
               ? "It isn't applied to any invoice, so no invoice balance changes."
               : `It is applied to ${active.length === 1 ? "1 invoice" : `${active.length} invoices`}: ${active.map((a) => `${a.invoiceNumber} (${formatCents(a.amountCents)})`).join(", ")}. Those amounts become open again.`}
           </Typography>
@@ -227,7 +233,7 @@ export function ReverseDrawer({ open, txn, isAdmin, onClose, onSaved }: { open: 
             Reason: {reason.trim()}
           </Typography>
           <Typography variant="body2" sx={{ color: tokens.color.muted }}>
-            This can't be undone. Record a new {isPayment ? "payment" : "credit"} if it was right after all.
+            This can't be undone. Record a new {noun} if it was right after all.
           </Typography>
         </Box>
       )}

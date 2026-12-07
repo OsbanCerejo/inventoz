@@ -151,6 +151,8 @@ const createLedgerRouter = ({ featureFlags, authority, sequelize }) => {
       const body = input(req, { transactionId: idParam(req) });
       if (req.ledgerTransactionType === "credit_memo") return ledger.reverseCredit(body, req.user);
       if (req.ledgerTransactionType === "legacy_settlement") return ledger.reverseLegacySettlement(body, req.user);
+      // Undo a refund (R3-5): payments-reverse permission, and credits.refunds_holds must be open in Purchasing.
+      if (req.ledgerTransactionType === "refund") return ledger.reverseRefund(body, req.user);
       return ledger.reversePayment(body, req.user);
     })
   );

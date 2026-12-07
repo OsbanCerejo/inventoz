@@ -104,12 +104,71 @@ const serializeInvoiceForReminder = (invoice) => {
   };
 };
 
-const buildReminderEmailContent = (invoice, reminderLabel, dayOffset, triggerSource) => {
+// Release 3 (credits, refunds and holds in Purchasing). After the payment move the ledger knows two things the
+// Invoice Tracker's fields don't say:
+// - decision R3-1 B: how much of the "partial payment" is a vendor credit. The email says so on that line, so a
+//   credit is never read as money paid;
+// - decision R3-2 B: what is on hold. Reminders are only for money that can be paid now: when everything still owed
+//   is on hold the automatic reminder isn't sent (it starts again the morning after the hold is released); when part
+//   is on hold the email adds "On hold: $1,200.00 (goods missing). Pay now: $3,800.00."
+// Before the move, for an invoice without a schedule, or when the ledger can't be read, nothing changes: the email
+// is exactly as before (better one reminder too many than one missed).
+const HOLD_REASON_TEXT = {
+  missing: "goods missing",
+  damaged: "goods damaged",
+  price: "price difference",
+  disputed_total: "total disputed",
+  pending_credit: "waiting for a credit",
+  pending_approval: "waiting for approval",
+  other: "other",
+};
+
+let ledgerFactsReader = null;
+/** Tests replace how the ledger is read; null restores the default. */
+const setLedgerFactsReader = (fn) => {
+  ledgerFactsReader = fn;
+};
+
+/** { creditCents, heldCents, payableNowCents, openCents, holdReasons } from the ledger, or null (old behaviour). */
+const getLedgerFacts = async (invoiceId) => {
+  try {
+    if (ledgerFactsReader) return await ledgerFactsReader(invoiceId);
+    // eslint-disable-next-line global-require
+    const facts = await require("../modules/purchasing").invoiceTrackerPayments.forInvoice(invoiceId);
+    if (!facts || !facts.scheduled) return null;
+    return {
+      creditCents: facts.creditCents,
+      heldCents: facts.heldCents,
+      payableNowCents: facts.payableNowCents,
+      openCents: facts.openCents,
+      holdReasons: facts.holdReasons,
+    };
+  } catch (error) {
+    console.error(`Payment reminder for invoice ${invoiceId}: the ledger could not be read, sending the usual email:`, error.message);
+    return null;
+  }
+};
+
+/** Everything still owed is on hold: nothing can be paid now (decision R3-2 B). */
+const isAllOnHold = (facts) => Boolean(facts && facts.openCents > 0 && facts.heldCents > 0 && facts.payableNowCents <= 0);
+
+const centsText = (c) => (Number(c || 0) / 100).toFixed(2);
+
+const holdLineOf = (facts) => {
+  if (!facts || !(facts.heldCents > 0)) return null;
+  const why = (facts.holdReasons || []).map((r) => HOLD_REASON_TEXT[r] || r).join(", ");
+  return `$${centsText(facts.heldCents)}${why ? ` (${why})` : ""}. Pay now: $${centsText(Math.max(0, facts.payableNowCents))}.`;
+};
+
+const buildReminderEmailContent = (invoice, reminderLabel, dayOffset, triggerSource, facts = null) => {
   const totalAmount = Number(invoice.totalAmount || 0).toFixed(2);
   const partialPaymentAmount =
     invoice.partialPaymentAmount === null || invoice.partialPaymentAmount === undefined
       ? null
-      : Number(invoice.partialPaymentAmount || 0).toFixed(2);
+      : `${Number(invoice.partialPaymentAmount || 0).toFixed(2)}${
+          facts && facts.creditCents > 0 ? ` (includes a $${centsText(facts.creditCents)} vendor credit; see Purchasing)` : ""
+        }`;
+  const holdLine = holdLineOf(facts);
   const paymentDueBy = sanitizeString(invoice.paymentDueBy) || "N/A";
   const orderDate = sanitizeString(invoice.orderDate) || "N/A";
   const subject = `${reminderLabel}: Invoice ${invoice.invoiceNumber} (${invoice.vendorName})`;
@@ -148,6 +207,11 @@ const buildReminderEmailContent = (invoice, reminderLabel, dayOffset, triggerSou
               ? `<tr><td style="padding:6px 0;font-weight:bold;">Partial Payment Received</td><td style="padding:6px 0;">$${partialPaymentAmount}</td></tr>`
               : ""
           }
+          ${
+            holdLine !== null
+              ? `<tr><td style="padding:6px 0;font-weight:bold;">On Hold</td><td style="padding:6px 0;">${holdLine}</td></tr>`
+              : ""
+          }
           <tr><td style="padding:6px 0;font-weight:bold;">Reminder Status</td><td style="padding:6px 0;">${reminderLabel}</td></tr>
           <tr><td style="padding:6px 0;font-weight:bold;">Total Amount</td><td style="padding:6px 0;">$${totalAmount}</td></tr>
         </table>
@@ -181,6 +245,7 @@ const buildReminderEmailContent = (invoice, reminderLabel, dayOffset, triggerSou
     `Payment Due By: ${paymentDueBy}`,
     `Payment Status: ${invoice.paymentStatus}`,
     ...(partialPaymentAmount !== null ? [`Partial Payment Received: $${partialPaymentAmount}`] : []),
+    ...(holdLine !== null ? [`On hold: ${holdLine}`] : []),
     `Days Offset: ${dayOffset === null ? "N/A" : dayOffset}`,
     `Total Amount: $${totalAmount}`,
     "",
@@ -278,7 +343,25 @@ const sendReminderForInvoice = async (invoiceOrId, { triggerSource = "manual", i
   const reminderType = getReminderTypeForOffset(dayOffset) || "manual";
   const reminderLabel = getPaymentReminderLabel(dayOffset);
   const triggerDate = getTodayDateString();
-  const emailContent = buildReminderEmailContent(invoice, reminderLabel, dayOffset, triggerSource);
+  const facts = await getLedgerFacts(invoice.id);
+  if (triggerSource === "automatic" && isAllOnHold(facts)) {
+    // Decision R3-2 B: nothing can be paid now, so no automatic reminder. Nothing is logged: this day's reminder
+    // was not sent, and they go out as usual once the hold is released.
+    console.log(`Payment reminder for invoice ${invoice.invoiceNumber}: not sent, everything still owed is on hold.`);
+    return {
+      invoiceId: invoice.id,
+      recipients,
+      results: recipients.map((recipientEmail) => ({ recipientEmail, status: "on_hold" })),
+      sentCount: 0,
+      failedCount: 0,
+      skippedCount: 0,
+      onHold: true,
+      reminderType,
+      reminderLabel,
+      dayOffset,
+    };
+  }
+  const emailContent = buildReminderEmailContent(invoice, reminderLabel, dayOffset, triggerSource, facts);
 
   const results = [];
   for (const recipientEmail of recipients) {
@@ -370,6 +453,7 @@ const runDailyReminderSweep = async () => {
   let sentCount = 0;
   let skippedCount = 0;
   let failedCount = 0;
+  let onHoldCount = 0;
 
   for (const invoice of invoices) {
     const dayOffset = getPaymentReminderDayOffset(invoice.paymentDueBy);
@@ -382,9 +466,10 @@ const runDailyReminderSweep = async () => {
     sentCount += result.sentCount;
     skippedCount += result.skippedCount;
     failedCount += result.failedCount;
+    if (result.onHold) onHoldCount += 1;
   }
 
-  return { processedInvoices, sentCount, skippedCount, failedCount };
+  return { processedInvoices, sentCount, skippedCount, failedCount, onHoldCount };
 };
 
 module.exports = {
@@ -395,4 +480,7 @@ module.exports = {
   shouldSendAutomaticReminder,
   sendReminderForInvoice,
   runDailyReminderSweep,
+  buildReminderEmailContent,
+  setLedgerFactsReader,
+  isAllOnHold,
 };

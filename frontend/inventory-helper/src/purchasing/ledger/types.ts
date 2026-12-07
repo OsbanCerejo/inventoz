@@ -257,6 +257,10 @@ export interface TransactionApplication {
 export interface TransactionDetail extends Transaction {
   applications: TransactionApplication[];
   links: Array<{ targetType: string; targetId: string; amountCents: number | null; note: string | null }>;
+  /** A refund: the number of the payment or credit it came from. */
+  refundOfNumber?: string | null;
+  /** A payment or credit: its refunds, undone ones too (Release 3, R3-5). */
+  refunds?: Array<{ id: number; number: string; amountCents: number; status: TransactionStatus; date: string; reversedOn: string | null }>;
 }
 
 export interface DuePick {

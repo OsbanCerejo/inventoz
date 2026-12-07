@@ -327,6 +327,12 @@ const createInvoiceTrackerAdapter = ({ sequelize, authority, today = () => today
       // Purchasing to decide; a difference they kept out of what is owed is shown, with nothing else changing.
       totalChangeCents: s && s.needsResync ? totalCents - s.keptCents - s.scheduledCents : null,
       keptCents: s ? s.keptCents : 0,
+      // Release 3. Decision R3-1 B: a vendor credit counts toward the paid amount (so what is owed stays right) and
+      // the invoice says how much of it is credit. Decision R3-2 B: what is on hold, and what can be paid now.
+      creditCents: s ? s.appliedByType.creditCents : 0,
+      heldCents: s ? s.heldCents : 0,
+      payableNowCents: s ? s.payableNowCents : null,
+      holdReasons: s ? [...new Set(s.holds.map((h) => h.reason))] : [],
       purchasingInvoiceUrl: `/purchasing/invoices/${invoiceId}`,
       payments: rows.map((r) => {
         const from = r.type === "legacy_settlement" ? old.get(Number((LEGACY_ROW.exec(r.note || "") || [])[1])) : null;

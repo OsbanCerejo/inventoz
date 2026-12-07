@@ -160,6 +160,7 @@ var FinEngine = (function () {
         if (t.status !== "posted") lines.push({ date: t.statusDate, kind: "Credit reversed", ref: t.id, amount: t.amount });
       } else if (t.type === "refund") {
         lines.push({ date: t.date, kind: "Refund received", ref: t.id + " (of " + t.refundOf + ")", amount: t.amount });
+        if (t.status !== "posted") lines.push({ date: t.statusDate, kind: "Refund reversed", ref: t.id + " (of " + t.refundOf + ")", amount: -t.amount });
       } else if (t.type === "legacy_settlement") {
         lines.push({ date: t.date, kind: "Legacy settlement", ref: t.id, amount: -t.amount });
         if (t.status !== "posted") lines.push({ date: t.statusDate, kind: "Legacy settlement reversed", ref: t.id, amount: t.amount });

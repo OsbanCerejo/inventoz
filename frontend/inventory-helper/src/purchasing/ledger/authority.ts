@@ -23,8 +23,9 @@ export const NOT_MOVED: Record<WriteType, { title: string; body: string }> = {
     body: "Balances and history show here. Record payments in the Invoice Tracker until Purchasing takes over; nothing is saved from this page.",
   },
   "credits.refunds_holds": {
-    title: "Credits, refunds and holds are still handled in the Invoice Tracker",
-    body: "They open here when Purchasing takes over. Nothing is saved from this page.",
+    // The Invoice Tracker never recorded them: they are locked until the opening step (Release 3).
+    title: "Credits, refunds and holds aren't open in Purchasing yet",
+    body: "They open here once the owner switches them on. Nothing is saved from this page.",
   },
 };
 

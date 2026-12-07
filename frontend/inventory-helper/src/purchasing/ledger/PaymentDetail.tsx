@@ -74,8 +74,14 @@ export default function PaymentDetail({ isAdmin }: { isAdmin: boolean }) {
   const canRefund = mayWrite && access.can("credits", "record") && posted && (t.type === "payment" || isCredit) && t.unappliedCents > 0;
   // An earlier Invoice Tracker payment (legacy settlement) can be reversed too (FB-014, Release 2): after the payment
   // move this is where an employee's "remove payment" goes (decision R2-1 B). It is only ever "reversed", never "failed".
+  // A refund can be undone too (Release 3, decision R3-5): its amount goes back to the payment or credit it came from.
+  const isRefund = t.type === "refund";
   const canReverse =
-    mayWrite && access.can("payments", "reverse") && posted && (t.type === "payment" || t.type === "legacy_settlement" || isCredit) && t.refundedCents === 0;
+    mayWrite &&
+    access.can("payments", "reverse") &&
+    posted &&
+    (t.type === "payment" || t.type === "legacy_settlement" || isCredit || isRefund) &&
+    t.refundedCents === 0;
   const canUnapply = mayWrite && access.can(isCredit ? "credits" : "payments", "record") && t.type !== "legacy_settlement";
   // FB-013: what it has on one invoice moves to another invoice of the vendor in one step (not an earlier Invoice
   // Tracker payment: that is cancelled and recorded again on the right invoice).
@@ -137,7 +143,7 @@ export default function PaymentDetail({ isAdmin }: { isAdmin: boolean }) {
         <Typography variant="h2" component="h2" sx={{ fontSize: "1.4rem", fontWeight: 600 }}>
           {TYPE_LABELS[t.type]} {t.number}
         </Typography>
-        <StatusChip {...transactionStatus[t.status]} />
+        <StatusChip {...(isRefund && t.status === "reversed" ? { tone: "neutral" as const, label: "Undone" } : transactionStatus[t.status])} />
         {t.isLegacy && <StatusChip tone="neutral" label="From the Invoice Tracker" />}
       </Box>
       <Typography variant="body2" sx={{ color: tokens.color.muted, mb: 2 }}>
@@ -154,8 +160,9 @@ export default function PaymentDetail({ isAdmin }: { isAdmin: boolean }) {
       {(canApply || canRefund || canReverse || canUnapply) && <NotMovedBanner writeType={wt} />}
       {t.status !== "posted" && (
         <Alert severity="warning" sx={{ mb: 2 }}>
-          {t.status === "failed" ? `Failed on ${formatDate(t.failedOn)}` : `Reversed on ${formatDate(t.reversedOn)}`}
-          {t.statusReason ? `: ${t.statusReason}` : "."} Its applications were undone.
+          {t.status === "failed" ? `Failed on ${formatDate(t.failedOn)}` : isRefund ? `Undone on ${formatDate(t.reversedOn)}` : `Reversed on ${formatDate(t.reversedOn)}`}
+          {t.statusReason ? `: ${t.statusReason}` : "."}{" "}
+          {isRefund ? `The amount went back to ${t.refundOfNumber ?? "the payment or credit it came from"}.` : "Its applications were undone."}
         </Alert>
       )}
       <KpiRow>
@@ -177,7 +184,7 @@ export default function PaymentDetail({ isAdmin }: { isAdmin: boolean }) {
         )}
         {canReverse && (
           <Button variant="outlined" color="error" disabled={locked} onClick={() => setOpen("reverse")}>
-            Reverse
+            {isRefund ? "Undo refund" : "Reverse"}
           </Button>
         )}
       </Box>
@@ -195,9 +202,25 @@ export default function PaymentDetail({ isAdmin }: { isAdmin: boolean }) {
               ...(isCredit ? [{ label: "Category", value: categoryLabel(t.categoryCode) }, { label: "Memo number", value: t.memoNumber }] : [{ label: "Method", value: methodLabel(t.method) }]),
               { label: "Reference", value: t.reference },
               { label: "Note", value: t.reason },
-              ...(t.refundOfId ? [{ label: "Refund of", value: <Link component={RouterLink} to={`/purchasing/payments/${t.refundOfId}`}>Open the original</Link> }] : []),
+              ...(t.refundOfId
+                ? [{ label: "Refund of", value: <Link component={RouterLink} to={`/purchasing/payments/${t.refundOfId}`}>{t.refundOfNumber ?? "Open the original"}</Link> }]
+                : []),
             ]}
           />
+          {(t.refunds ?? []).length > 0 && (
+            <Box sx={{ mt: 2 }}>
+              <Typography variant="subtitle2">Refunds</Typography>
+              {(t.refunds ?? []).map((r) => (
+                <Typography key={r.id} variant="body2">
+                  <Link component={RouterLink} to={`/purchasing/payments/${r.id}`} underline="hover">
+                    {r.number}
+                  </Link>
+                  {` · ${formatCents(r.amountCents)} · ${formatDate(r.date)}`}
+                  {r.status !== "posted" ? ` · undone ${formatDate(r.reversedOn)}` : ""}
+                </Typography>
+              ))}
+            </Box>
+          )}
           {t.links.length > 0 && (
             <Box sx={{ mt: 2 }}>
               <Typography variant="subtitle2">Reason for the credit</Typography>

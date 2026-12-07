@@ -145,6 +145,7 @@ type Invoice = {
   ledgerPayments?: LedgerPayment[];
   totalChangeAwaitingDecision?: number | null;
   keptNotOwed?: number;
+  vendorCreditApplied?: number;
   invoiceAttachmentAvailable?: boolean;
   invoiceAttachmentOriginalName?: string | null;
   invoiceAttachmentMimeType?: string | null;
@@ -300,6 +301,8 @@ const emptyForm = {
   // out of what is owed there.
   totalChangeAwaitingDecision: null as number | null,
   keptNotOwed: 0,
+  // Release 3, decision R3-1 B: how much of what counts as paid is vendor credit (applied in Purchasing).
+  vendorCreditApplied: 0,
   invoiceAttachmentAvailable: false,
   invoiceAttachmentOriginalName: "",
   invoiceAttachmentMimeType: "",
@@ -641,6 +644,7 @@ function InvoiceTracker() {
     totalChangeAwaitingDecision:
       detail.totalChangeAwaitingDecision === null || detail.totalChangeAwaitingDecision === undefined ? null : Number(detail.totalChangeAwaitingDecision),
     keptNotOwed: Number(detail.keptNotOwed || 0),
+    vendorCreditApplied: Number(detail.vendorCreditApplied || 0),
     invoiceAttachmentAvailable: !!detail.invoiceAttachmentAvailable,
     invoiceAttachmentOriginalName: detail.invoiceAttachmentOriginalName || "",
     invoiceAttachmentMimeType: detail.invoiceAttachmentMimeType || "",
@@ -2340,6 +2344,18 @@ function InvoiceTracker() {
                             ${form.keptNotOwed.toFixed(2)} of this invoice&apos;s total isn&apos;t owed (decided in Purchasing, with the reason there).
                           </Typography>
                         )}
+                        {form.paymentsInPurchasing && form.vendorCreditApplied > 0 && (
+                          <Typography sx={{ mb: 1, fontSize: 12, color: "text.secondary" }} data-testid="vendor-credit-note">
+                            Includes a ${form.vendorCreditApplied.toFixed(2)} vendor credit.{" "}
+                            {form.purchasingInvoiceUrl ? (
+                              <Link component={RouterLink} to={form.purchasingInvoiceUrl} underline="hover">
+                                See Purchasing.
+                              </Link>
+                            ) : (
+                              "See Purchasing."
+                            )}
+                          </Typography>
+                        )}
 
                         {markPaidOpen && (
                           <Box sx={{ mb: 2, p: 1.5, bgcolor: "#ecfdf5", border: "1px solid #6ee7b7", borderRadius: 1 }}>
@@ -2466,6 +2482,12 @@ function InvoiceTracker() {
                                           {p.paymentDate}
                                           {p.number ? ` · ${p.number}` : ""}
                                         </Typography>
+                                        {/* Release 3, decision R3-1 B: a vendor credit counts as paid; the row says it is a credit. */}
+                                        {p.type === "credit_memo" && (
+                                          <Typography component="span" sx={{ fontSize: 12, fontWeight: 600, color: "#6d28d9", ml: 1 }}>
+                                            Vendor credit
+                                          </Typography>
+                                        )}
                                       </Typography>
                                       {(p.note || p.creatorName) && (
                                         <Typography sx={{ fontSize: 11, color: "text.secondary" }}>
