@@ -2,8 +2,8 @@
 
 **Done Dec 8 2026 by the owner: Part A and Part B** (details in `RELEASE-4.md`, Progress). The copy found 449 old
 files, not 447 (two were uploaded after the backup): 443 copied, 6 accepted as not copyable (5 missing from disk
-since April, and invoice 414's file, which isn't really a PNG). Still to do: put invoice 414's file back through
-Purchasing's Files panel, step B8 (the first real invoice, the nightly check every morning) and step B9 (delete
+since April, and invoice 414's file, which isn't really a PNG). The owner decided not to put invoice 414's file
+back (an old invoice). Still to do: step B8 (the first real invoice, the nightly check every morning) and step B9 (delete
 both snapshots about Jan 7, 2027). Nothing here runs without the owner's explicit authorization. The owner runs every production step;
 Claude never connects to production. What Release 4 does and the rehearsal results are in `RELEASE-4.md`.
 
