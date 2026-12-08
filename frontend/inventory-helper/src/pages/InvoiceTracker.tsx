@@ -181,6 +181,17 @@ type DueDateQuestion = {
   termsDueDates: Array<{ kind: string; dueDate: string | null; dueNote: string | null }>;
 };
 
+// Release 4: a new vendor name close to an existing vendor's (or its alias) is answered with the similar vendors
+// (409 possible_duplicate); the employee confirms it is a different vendor or picks one of them instead.
+type SimilarVendors = { names: string[]; then: "add" | "save"; dueDateChoice?: "typed" | "terms" };
+type DuplicateAnswer = { response?: { status?: number; data?: { code?: string; details?: { possibleDuplicates?: Array<{ name?: string }> } } } };
+const similarVendorsOf = (error: unknown): string[] | null => {
+  const response = (error as DuplicateAnswer | null)?.response;
+  if (response?.status !== 409 || response.data?.code !== "possible_duplicate") return null;
+  const list = Array.isArray(response.data.details?.possibleDuplicates) ? response.data.details.possibleDuplicates : [];
+  return list.map((v) => String(v?.name || "")).filter(Boolean);
+};
+
 const SHORT_MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
 /** "2026-12-31" → "Dec 31, 2026". */
 const showDate = (ymd: string): string => {
@@ -348,6 +359,7 @@ function InvoiceTracker() {
   const [saving, setSaving] = useState(false);
   // Decision R2-4: the typed due date and the vendor's terms in Purchasing differ; the person chooses before it saves.
   const [dueDateQuestion, setDueDateQuestion] = useState<DueDateQuestion | null>(null);
+  const [similarVendors, setSimilarVendors] = useState<SimilarVendors | null>(null);
   const [dialogOpen, setDialogOpen] = useState(false);
   const [dialogMode, setDialogMode] = useState<"create" | "edit" | "view">("create");
   const [invoices, setInvoices] = useState<Invoice[]>([]);
@@ -408,7 +420,12 @@ function InvoiceTracker() {
   const canDelete = hasPermission("invoiceTracker", "delete");
   const isReadOnly = dialogMode === "view";
   const isPaymentOnlyEdit = dialogMode === "edit" && form.inboundStatus !== "pending";
-  const disableNonPaymentEdits = isReadOnly || isPaymentOnlyEdit;
+  // Release 4 (decision R4-4): once invoice entry follows Purchasing's rules, after receiving starts only the vendor,
+  // the lines, the shipment status and the item check are locked; the number, dates, amounts, tracking and notes can
+  // still be fixed. Before, every field but the payment ones is locked (and the server ignores the rest).
+  const [entryMovedMode, setEntryMovedMode] = useState(false);
+  const disableNonPaymentEdits = isReadOnly || (isPaymentOnlyEdit && !entryMovedMode);
+  const disableReceivingLocked = isReadOnly || isPaymentOnlyEdit;
   // An existing invoice's payment fields come from Purchasing after the move (except an invoice with no balance).
   const paymentsLocked = Boolean(form.id) && form.paymentsInPurchasing && !form.paymentFieldsEditable;
   const showPaymentLog = Boolean(form.id) && (form.paymentStatus === "partial" || paymentsLocked);
@@ -557,13 +574,15 @@ function InvoiceTracker() {
   const loadPaymentMode = async () => {
     if (!token) return;
     try {
-      const { data } = await axios.get<{ paymentsInPurchasing: boolean }>(getApiUrl("invoice-tracker/payment-mode"), {
+      const { data } = await axios.get<{ paymentsInPurchasing: boolean; entryInPurchasing?: boolean }>(getApiUrl("invoice-tracker/payment-mode"), {
         headers: { Authorization: `Bearer ${token}` },
       });
       setPaymentsMovedMode(Boolean(data?.paymentsInPurchasing));
+      setEntryMovedMode(Boolean(data?.entryInPurchasing));
     } catch (error) {
       // An older server has no such route: payments are still recorded here.
       setPaymentsMovedMode(false);
+      setEntryMovedMode(false);
     }
   };
 
@@ -1275,7 +1294,7 @@ function InvoiceTracker() {
     setAddVendorDialogOpen(true);
   };
 
-  const handleCreateVendor = async () => {
+  const handleCreateVendor = async (confirmNotDuplicate = false) => {
     if (!token) return;
     const name = newVendorName.trim();
     if (!name) {
@@ -1287,7 +1306,7 @@ function InvoiceTracker() {
       setCreatingVendor(true);
       const response = await axios.post<VendorOption>(
         getApiUrl("invoice-tracker/vendors"),
-        { name },
+        { name, ...(confirmNotDuplicate ? { confirmNotDuplicate: true } : {}) },
         { headers: { Authorization: `Bearer ${token}` } }
       );
       const createdVendor = response.data;
@@ -1306,6 +1325,12 @@ function InvoiceTracker() {
       setNewVendorName("");
       toast.success("Vendor added");
     } catch (error: any) {
+      const similar = similarVendorsOf(error);
+      if (similar) {
+        // Not a failure: nothing was saved; the window below asks whether this is a different vendor.
+        setSimilarVendors({ names: similar, then: "add" });
+        return;
+      }
       console.error("Failed to create vendor:", error);
       toast.error(error?.response?.data?.error || "Failed to add vendor");
     } finally {
@@ -1313,7 +1338,7 @@ function InvoiceTracker() {
     }
   };
 
-  const saveInvoice = async (dueDateChoice?: "typed" | "terms") => {
+  const saveInvoice = async (dueDateChoice?: "typed" | "terms", confirmNewVendor = false) => {
     if (!token) return;
     if ((!form.vendorId && !form.vendorName.trim()) || !form.invoiceNumber.trim() || !form.orderDate) {
       toast.error("Vendor Name, Invoice Number, and Order Date are required");
@@ -1365,6 +1390,7 @@ function InvoiceTracker() {
             }),
         receivedDate: form.shipmentStatus === "received" ? form.receivedDate : null,
         ...(dueDateChoice ? { dueDateChoice } : {}),
+        ...(confirmNewVendor ? { confirmNewVendor: true } : {}),
         miscellaneousAmount: Number(form.miscellaneousAmount || 0),
         shippingAmount: Number(form.shippingAmount || 0),
         notes: form.notes.trim(),
@@ -1401,6 +1427,12 @@ function InvoiceTracker() {
       if (error?.response?.status === 409 && data?.code === "due_date_choice_needed" && data?.details?.typedDueDate) {
         // Not a failure: nothing was saved, and the window below asks which due date to use, then saves with the answer.
         setDueDateQuestion(data.details as DueDateQuestion);
+        return;
+      }
+      const similar = similarVendorsOf(error);
+      if (similar) {
+        // Release 4: a typed vendor name close to an existing vendor's. Nothing was saved; the window below asks.
+        setSimilarVendors({ names: similar, then: "save", dueDateChoice });
         return;
       }
       console.error("Failed to save invoice:", error);
@@ -2054,6 +2086,12 @@ function InvoiceTracker() {
           </IconButton>
         </DialogTitle>
         <DialogContent dividers>
+          {!isReadOnly && isPaymentOnlyEdit && entryMovedMode && (
+            <Alert severity="info" sx={{ mb: 2 }} data-testid="receiving-locks">
+              Receiving has started for this invoice, so its vendor, item lines, shipment status and item check can&apos;t change. Add missing
+              items with &quot;Reopen — Add Missing SKUs&quot;. The invoice number, dates, amounts, tracking and notes can still be fixed.
+            </Alert>
+          )}
           {/* Status ribbon — shown when viewing/editing an existing invoice */}
           {form.id && (
             <Box
@@ -2147,7 +2185,7 @@ function InvoiceTracker() {
                             setForm((prev) => ({ ...prev, vendorId: null, vendorName: value }));
                           }
                         }}
-                        disabled={disableNonPaymentEdits}
+                        disabled={disableReceivingLocked}
                         sx={{ flex: 1 }}
                         renderInput={(params) => (
                           <TextField
@@ -2158,7 +2196,7 @@ function InvoiceTracker() {
                           />
                         )}
                       />
-                      {!disableNonPaymentEdits && (
+                      {!disableReceivingLocked && (
                         <Button variant="outlined" onClick={openAddVendorDialog} sx={{ minWidth: 110 }}>
                           Add Vendor
                         </Button>
@@ -2730,7 +2768,7 @@ function InvoiceTracker() {
                     </Grid>
                   )}
                   <Grid item xs={12} md={3}>
-                    <FormControl fullWidth disabled={disableNonPaymentEdits}>
+                    <FormControl fullWidth disabled={disableReceivingLocked}>
                       <InputLabel>Shipment Status</InputLabel>
                       <Select
                         value={form.shipmentStatus}
@@ -2772,7 +2810,7 @@ function InvoiceTracker() {
                     </Grid>
                   )}
                   <Grid item xs={12} md={3}>
-                    <FormControl fullWidth disabled={disableNonPaymentEdits}>
+                    <FormControl fullWidth disabled={disableReceivingLocked}>
                       <InputLabel>Items Check Status</InputLabel>
                       <Select
                         value={form.itemCheckStatus}
@@ -3066,7 +3104,7 @@ function InvoiceTracker() {
                             value={item.sku}
                             onChange={(e) => updateItemRow(index, "sku", e.target.value)}
                             onBlur={() => lookupSku(index, item.sku)}
-                            disabled={disableNonPaymentEdits}
+                            disabled={disableReceivingLocked}
                             helperText={skuLookupLoading[index] ? "Looking up SKU..." : " "}
                           />
                         </Box>
@@ -3088,7 +3126,7 @@ function InvoiceTracker() {
                             inputProps={{ min: 1, step: 1 }}
                             value={item.quantity}
                             onChange={(e) => updateItemRow(index, "quantity", Number(e.target.value) || 1)}
-                            disabled={disableNonPaymentEdits}
+                            disabled={disableReceivingLocked}
                           />
                         </Box>
                         <Box>
@@ -3100,7 +3138,7 @@ function InvoiceTracker() {
                             inputProps={{ min: 0, step: "0.01" }}
                             value={item.unitPrice}
                             onChange={(e) => updateItemRow(index, "unitPrice", Number(e.target.value) || 0)}
-                            disabled={disableNonPaymentEdits}
+                            disabled={disableReceivingLocked}
                           />
                         </Box>
                         <Box>
@@ -3120,7 +3158,7 @@ function InvoiceTracker() {
                             pt: { xs: 0, lg: "4px" },
                           }}
                         >
-                          {!disableNonPaymentEdits && (
+                          {!disableReceivingLocked && (
                               <IconButton
                                 color="error"
                                 onClick={() => removeItemRow(index)}
@@ -3133,7 +3171,7 @@ function InvoiceTracker() {
                     </Paper>
                   );
                 })}
-                {!disableNonPaymentEdits && (
+                {!disableReceivingLocked && (
                   <Box>
                     <Button startIcon={<AddIcon />} variant="outlined" onClick={addItemRow}>
                       Add Item Row
@@ -3222,7 +3260,7 @@ function InvoiceTracker() {
           <Button onClick={() => setAddVendorDialogOpen(false)} disabled={creatingVendor}>
             Cancel
           </Button>
-          <Button variant="contained" onClick={handleCreateVendor} disabled={creatingVendor}>
+          <Button variant="contained" onClick={() => handleCreateVendor()} disabled={creatingVendor}>
             {creatingVendor ? "Saving..." : "Save Vendor"}
           </Button>
         </DialogActions>
@@ -3600,6 +3638,44 @@ function InvoiceTracker() {
             sx={{ bgcolor: "#f59e0b", "&:hover": { bgcolor: "#d97706" } }}
           >
             {reopening ? "Reopening…" : "Reopen Invoice"}
+          </Button>
+        </DialogActions>
+      </Dialog>
+
+      {/* Release 4: a new vendor whose name is close to an existing one. Nothing is saved until the person confirms. */}
+      <Dialog open={Boolean(similarVendors)} onClose={() => { if (!saving && !creatingVendor) setSimilarVendors(null); }} maxWidth="sm" fullWidth>
+        <DialogTitle>Is this a different vendor?</DialogTitle>
+        {similarVendors && (
+          <DialogContent dividers data-testid="similar-vendors">
+            <Typography variant="body2" sx={{ mb: 1 }}>
+              Vendors with a similar name already exist. If it is one of them, choose it in Vendor Name instead. Nothing was saved yet.
+            </Typography>
+            <Box component="ul" sx={{ m: 0, pl: 3 }}>
+              {similarVendors.names.map((name) => (
+                <li key={name}>
+                  <Typography variant="body2" fontWeight={600}>
+                    {name}
+                  </Typography>
+                </li>
+              ))}
+            </Box>
+          </DialogContent>
+        )}
+        <DialogActions>
+          <Button onClick={() => setSimilarVendors(null)} disabled={saving || creatingVendor}>
+            Go back
+          </Button>
+          <Button
+            variant="contained"
+            disabled={saving || creatingVendor}
+            onClick={() => {
+              const next = similarVendors;
+              setSimilarVendors(null);
+              if (next?.then === "add") void handleCreateVendor(true);
+              else if (next) void saveInvoice(next.dueDateChoice, true);
+            }}
+          >
+            Yes, add a new vendor
           </Button>
         </DialogActions>
       </Dialog>

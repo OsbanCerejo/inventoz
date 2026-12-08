@@ -89,13 +89,13 @@ test("before the move: the Mark paid route is refused and the invoice response i
   assert.equal(inv.partialPayments.length, 1);
   const mode = await get("/payment-mode");
   assert.equal(mode.status, 200);
-  assert.deepEqual(mode.body, { paymentsInPurchasing: false });
+  assert.deepEqual(mode.body, { paymentsInPurchasing: false, entryInPurchasing: false });
 
   // Only the move makes the Invoice Tracker a ledger client: payments owned by Purchasing through a setting alone
   // (as some Purchasing tests do) leave it as today, the same signal the projection and the field guard use.
   await sequelize.query("UPDATE purchasingAuthority SET owner = 'service' WHERE writeType = 'payments.record'");
   try {
-    assert.deepEqual((await get("/payment-mode")).body, { paymentsInPurchasing: false });
+    assert.deepEqual((await get("/payment-mode")).body, { paymentsInPurchasing: false, entryInPurchasing: false });
     assert.equal((await get(`/${ids.oldPartial}`)).body.paymentsInPurchasing, undefined);
   } finally {
     await sequelize.query("UPDATE purchasingAuthority SET owner = 'legacy_route' WHERE writeType = 'payments.record'");
@@ -107,7 +107,7 @@ test("the move runs (the Invoice Tracker's payment record becomes the ledger's)"
   const result = await move.apply({ approvalRef: "TEST-R2-IT", reason: "after-move route tests" });
   assert.equal(result.applied, true, JSON.stringify(result));
   // The screen asks this when it opens, to show the payment fields the right way for a new invoice.
-  assert.deepEqual((await get("/payment-mode")).body, { paymentsInPurchasing: true });
+  assert.deepEqual((await get("/payment-mode")).body, { paymentsInPurchasing: true, entryInPurchasing: false });
 });
 
 test("an old payment shows from the ledger, with its note and author from the old payment log", async () => {

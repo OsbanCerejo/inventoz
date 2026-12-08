@@ -33,6 +33,21 @@ const ledgerPayments = () => {
   return purchasingModule.invoiceTrackerPayments;
 };
 
+/** Release 4: invoice entry (add, edit, archive, restore, Add vendor) and the shared invoice rules, in Purchasing. */
+const invoiceEntry = () => {
+  // eslint-disable-next-line global-require
+  if (!purchasingModule) purchasingModule = require("../modules/purchasing");
+  return purchasingModule.invoices;
+};
+
+/** The invoice as the detail route loads it (after a save has committed). */
+const loadInvoiceDetail = (id) =>
+  InvoiceTrackerInvoice.findOne({
+    where: { id, isArchived: false },
+    // eslint-disable-next-line no-use-before-define
+    include: detailInvoiceIncludes,
+  });
+
 /** The route's transaction; at READ COMMITTED once payments are in the ledger (the ledger's own level). */
 const beginTransaction = async () => {
   const moved = await ledgerPayments().paymentsMoved();
@@ -48,18 +63,6 @@ const rollbackIfOpen = async (transaction) => {
 
 /** The request id a payment button sends, so a retry never pays twice. */
 const requestIdFrom = (req) => req.body?.requestId || req.get("Idempotency-Key") || null;
-
-/** After the move: did the form change the payment fields? Fields left out, or sent unchanged, are not a change. */
-const paymentFieldsChanged = (invoice, body) => {
-  if (!["paymentStatus", "paymentDueBy", "paymentDate"].some((key) => body?.[key] !== undefined)) return false;
-  const status = sanitizeString(body?.paymentStatus) || "unpaid";
-  const dueBy = sanitizeString(body?.paymentDueBy) || null;
-  const paidOn = sanitizeString(body?.paymentDate) || null;
-  if (status !== invoice.paymentStatus) return true;
-  if ((status === "credit" || status === "partial") && dueBy !== (invoice.paymentDueBy || null)) return true;
-  if (status === "paid" && paidOn !== (invoice.paymentDate || null)) return true;
-  return false;
-};
 
 /**
  * The invoice as the routes return it. After the move it also carries the ledger's payments: `partialPayments`
@@ -109,6 +112,7 @@ const sendInvoice = async (res, invoice, status = 200) => {
   let body;
   try {
     body = await withLedgerPayments(serializeInvoice(invoice));
+    [body] = await withFiles([body]);
   } catch (error) {
     console.error("Error loading the invoice's payments from Purchasing:", error);
     return res.status(500).json({ error: "Saved, but the invoice's payments could not be loaded. Refresh the page." });
@@ -199,6 +203,94 @@ const VALID_SHIPMENT_STATUSES = ["order_placed", "shipped", "received"];
 const VALID_ITEM_CHECK_STATUSES = ["not_checked", "working_on_it", "verified", "missing_items"];
 const VALID_INBOUND_STATUSES = ["pending", "partial", "done"];
 const VALID_PAYMENT_STATUSES = ["paid", "unpaid", "credit", "partial"];
+// Release 4 (decision R4-5): once Purchasing owns invoice files and payment proofs (documents.proofs_attachments),
+// these routes keep their URLs and answers but the files are kept in private storage through Purchasing
+// (invoices.files): never written to uploads/, never deleted from disk, every read audited. Before, unchanged.
+const invoiceFiles = () => invoiceEntry().files;
+
+/** The invoice answers with their files from private storage after the move; unchanged before. */
+const withFiles = async (list) => ((await invoiceFiles().isOpen()) ? invoiceFiles().overlay(list) : list);
+
+const readUploads = (req, res, { field, multiple, maxBytes, extensions }) =>
+  new Promise((resolve, reject) => {
+    const upload = multer({
+      storage: multer.memoryStorage(),
+      limits: { fileSize: maxBytes, files: multiple ? 20 : 1 },
+      fileFilter: (r, f, cb) =>
+        extensions.has(path.extname(f.originalname).toLowerCase()) ? cb(null, true) : cb(new Error("Only PDF, PNG, JPG, JPEG, and WEBP files are allowed")),
+    });
+    (multiple ? upload.array(field) : upload.single(field))(req, res, (error) => {
+      if (error) return reject(Object.assign(error, { status: 400 }));
+      return resolve(multiple ? req.files || [] : req.file ? [req.file] : []);
+    });
+  });
+
+const sendStoredFile = (res, { document, stream }, next) => {
+  res.setHeader("Content-Type", document.mimeType || "application/octet-stream");
+  res.setHeader("Content-Length", String(document.sizeBytes));
+  res.setHeader("Content-Disposition", `inline; filename="${String(document.originalName || "file").replace(/[^\x20-\x7e]/g, "_").replace(/"/g, "")}"`);
+  res.setHeader("X-Content-Type-Options", "nosniff");
+  res.setHeader("Cache-Control", "private, no-store");
+  stream.on("error", (error) => (res.headersSent ? res.destroy(error) : next(error)));
+  stream.pipe(res);
+};
+
+/** Runs the route through private storage once files have moved; otherwise the old handler (next) runs. */
+const filesInPurchasing = (action) => async (req, res, next) => {
+  let open;
+  try {
+    open = await invoiceFiles().isOpen();
+  } catch (error) {
+    return sendError(res, error, "Failed to load the invoice's files");
+  }
+  if (!open) return next();
+  const id = Number(req.params.id);
+  if (!Number.isInteger(id) || id <= 0) return res.status(400).json({ error: "Invalid invoice id" });
+  const files = invoiceFiles();
+  try {
+    switch (action) {
+      case "attachment.get":
+        return sendStoredFile(res, await files.open(id, { kind: "vendor_invoice" }, req.user), next);
+      case "attachment.put": {
+        const [upload] = await readUploads(req, res, { field: "file", multiple: false, maxBytes: INVOICE_ATTACHMENT_MAX_FILE_SIZE, extensions: VALID_INVOICE_ATTACHMENT_EXTENSIONS });
+        await files.attach(id, upload, req.user);
+        break;
+      }
+      case "attachment.delete":
+        await files.removeAttachment(id, req.user);
+        break;
+      case "proof.get": {
+        const proofId = Number(req.params.proofId);
+        if (!Number.isInteger(proofId) || proofId <= 0) return res.status(400).json({ error: "Invalid invoice or payment proof id" });
+        return sendStoredFile(res, await files.open(id, { kind: "payment_proof", documentId: proofId }, req.user), next);
+      }
+      case "proofs.add":
+        await files.addProofs(id, await readUploads(req, res, { field: "files", multiple: true, maxBytes: PAYMENT_PROOF_MAX_FILE_SIZE, extensions: VALID_PAYMENT_PROOF_EXTENSIONS }), req.user);
+        break;
+      case "proof.add":
+        // The old single proof image: from the move on, one more payment proof.
+        await files.addProofs(id, await readUploads(req, res, { field: "file", multiple: false, maxBytes: PAYMENT_PROOF_MAX_FILE_SIZE, extensions: VALID_PAYMENT_PROOF_EXTENSIONS }), req.user);
+        break;
+      case "proof.delete": {
+        const proofId = Number(req.params.proofId);
+        if (!Number.isInteger(proofId) || proofId <= 0) return res.status(400).json({ error: "Invalid invoice or payment proof id" });
+        await files.removeProof(id, proofId, req.user);
+        break;
+      }
+      case "image.get":
+      case "image.delete":
+        // The old single proof image is one of the payment proofs now (its copy); the screen lists it there.
+        return res.status(404).json({ error: "Payment proof image not found" });
+      default:
+        throw new Error(`Unknown file action ${action}`);
+    }
+    return sendInvoice(res, await loadInvoiceDetail(id));
+  } catch (error) {
+    if (!error.status || error.status >= 500) console.error("Error with an invoice file in Purchasing's storage:", error);
+    return sendError(res, error, "Failed to save the file");
+  }
+};
+
 const VALID_MISMATCH_REASONS = [
   "short_shipped",
   "damaged",
@@ -207,12 +299,6 @@ const VALID_MISMATCH_REASONS = [
   "counting_error",
   "overage",
 ];
-const MAX_VENDOR_NAME_LENGTH = 255;
-const MAX_INVOICE_NUMBER_LENGTH = 255;
-const MAX_NOTES_LENGTH = 5000;
-const MAX_TRACKING_INFO_LENGTH = 4000;
-const MAX_SKU_LENGTH = 255;
-const MAX_ITEM_NAME_LENGTH = 255;
 const MAX_QUANTITY = 100000;
 const MAX_MONEY_AMOUNT = 1000000;
 
@@ -345,35 +431,6 @@ const sanitizeString = (value) => {
 
 const normalizeVendorName = (value) => sanitizeString(value).replace(/\s+/g, " ").toLowerCase();
 
-const parseOptionalInteger = (value) => {
-  const parsed = Number(value);
-  return Number.isInteger(parsed) && parsed > 0 ? parsed : null;
-};
-
-const parseExpectedUpdatedAt = (value) => {
-  const normalized = sanitizeString(value);
-  if (!normalized) return null;
-  const parsed = new Date(normalized);
-  if (Number.isNaN(parsed.getTime())) return null;
-  return parsed;
-};
-
-const assertOptimisticLock = (invoice, expectedUpdatedAt) => {
-  if (!expectedUpdatedAt) return null;
-  const dbTime = new Date(invoice.updatedAt).getTime();
-  const expectedTime = new Date(expectedUpdatedAt).getTime();
-  if (dbTime !== expectedTime) {
-    return {
-      status: 409,
-      body: {
-        error: "This invoice was changed by another user. Refresh and try again.",
-        code: "STALE_INVOICE",
-      },
-    };
-  }
-  return null;
-};
-
 const toMoneyNumber = (value) => {
   const parsed = Number(value);
   if (!Number.isFinite(parsed) || parsed < 0 || parsed > MAX_MONEY_AMOUNT) {
@@ -415,7 +472,6 @@ const buildInvoiceItemDisplayName = (product) => {
   return parts.join(" ").trim();
 };
 
-const getInboundGroupingKey = (sku, unitPrice) => `${sku}__${Number(unitPrice || 0).toFixed(2)}`;
 
 const serializeInboundRow = (row) => {
   const plain = row.get ? row.get({ plain: true }) : row;
@@ -567,388 +623,16 @@ const loadInvoiceById = async (id, { transaction = null, include = detailInvoice
     ...(lock ? { lock: transaction.LOCK.UPDATE } : {}),
   });
 
-const resolveProductBySku = async (rawSku) => {
-  const sku = sanitizeString(rawSku);
-  if (!sku) return null;
-
-  return Products.findOne({
-    where: {
-      [Op.or]: [{ sku }, { alternativeSku: sku }],
-    },
-    attributes: ["sku", "alternativeSku", "itemName", "brand", "sizeOz"],
-  });
-};
-
-const buildItems = async (items) => {
-  if (!Array.isArray(items) || items.length === 0) {
-    return [];
-  }
-
-  const builtItems = [];
-  for (const item of items) {
-    const skuInput = sanitizeString(item?.sku);
-    const quantity = Number(item?.quantity);
-    const unitPrice = toMoneyNumber(item?.unitPrice);
-
-    if (!skuInput) continue;
-    if (skuInput.length > MAX_SKU_LENGTH) {
-      const error = new Error(`SKU is too long: ${skuInput}`);
-      error.status = 400;
-      throw error;
-    }
-    if (!Number.isInteger(quantity) || quantity <= 0) {
-      const error = new Error(`Quantity must be greater than 0 for SKU ${skuInput}`);
-      error.status = 400;
-      throw error;
-    }
-    if (quantity > MAX_QUANTITY) {
-      const error = new Error(`Quantity is too large for SKU ${skuInput}`);
-      error.status = 400;
-      throw error;
-    }
-    if (unitPrice === null) {
-      const error = new Error(`Unit price is invalid for SKU ${skuInput}`);
-      error.status = 400;
-      throw error;
-    }
-
-    const product = await resolveProductBySku(skuInput);
-    if (!product) {
-      const error = new Error(`SKU not found: ${skuInput}`);
-      error.status = 400;
-      throw error;
-    }
-    const displayItemName = buildInvoiceItemDisplayName(product);
-
-    if (displayItemName.length > MAX_ITEM_NAME_LENGTH) {
-      const error = new Error(`Resolved item name is too long for SKU ${skuInput}`);
-      error.status = 400;
-      throw error;
-    }
-
-    builtItems.push({
-      sku: product.sku,
-      itemName: displayItemName,
-      quantity,
-      unitPrice,
-    });
-  }
-
-  return builtItems;
-};
-
-const computeInvoiceGrandTotal = ({ items = [], miscellaneousAmount = 0, shippingAmount = 0 }) => {
-  const itemsTotal = (Array.isArray(items) ? items : []).reduce((sum, item) => {
-    const unitPrice = Number(item?.unitPrice || 0);
-    const quantity = Number(item?.quantity || 0);
-    return sum + unitPrice * quantity;
-  }, 0);
-
-  return Number((itemsTotal + Number(miscellaneousAmount || 0) + Number(shippingAmount || 0)).toFixed(2));
-};
-
-const validateHeaderFields = ({
-  vendorId,
-  vendorName,
-  invoiceNumber,
-  notes,
-  orderDate,
-  shipmentStatus,
-  itemCheckStatus,
-  inboundStatus,
-  paymentStatus,
-  paymentDueBy,
-  paymentDate,
-  partialPaymentAmount,
-  invoiceGrandTotal,
-  receivedDate,
-  trackingInfo,
-  miscellaneousAmount,
-  shippingAmount,
-}) => {
-  if ((!vendorId && !vendorName) || !invoiceNumber || !orderDate) {
-    return "Vendor Name, Invoice Number, and Order Date are required";
-  }
-  if (vendorName.length > MAX_VENDOR_NAME_LENGTH) return "Vendor Name is too long";
-  if (invoiceNumber.length > MAX_INVOICE_NUMBER_LENGTH) return "Invoice Number is too long";
-  if (notes && notes.length > MAX_NOTES_LENGTH) return "Notes are too long";
-  if (trackingInfo && trackingInfo.length > MAX_TRACKING_INFO_LENGTH) return "Tracking Info is too long";
-  if (!VALID_SHIPMENT_STATUSES.includes(shipmentStatus)) return "Invalid shipment status";
-  if (!VALID_ITEM_CHECK_STATUSES.includes(itemCheckStatus)) return "Invalid item check status";
-  if (!VALID_INBOUND_STATUSES.includes(inboundStatus)) return "Invalid inbound status";
-  if (!VALID_PAYMENT_STATUSES.includes(paymentStatus)) return "Invalid payment status";
-  if (shipmentStatus === "received" && !receivedDate) {
-    return "Received Date is required when shipment status is Received";
-  }
-  if (paymentStatus === "paid" && !paymentDate) {
-    return "Payment Date is required when payment status is Paid";
-  }
-  if ((paymentStatus === "credit" || paymentStatus === "partial") && !paymentDueBy) {
-    return "Payment Due By date is required for credit and partial-payment invoices";
-  }
-  if (paymentStatus === "partial" && partialPaymentAmount === null) {
-    return "Partial payment amount is required when payment status is Partial";
-  }
-  if (paymentStatus === "partial" && partialPaymentAmount < 0) {
-    return "Partial payment amount cannot be negative";
-  }
-  if (paymentStatus === "partial" && partialPaymentAmount > invoiceGrandTotal) {
-    return "Partial payment amount cannot be more than the invoice total";
-  }
-  if (miscellaneousAmount === null || shippingAmount === null) {
-    return "Miscellaneous and Shipping must be valid amounts";
-  }
-  return null;
-};
-
-const validatePaymentFields = ({ paymentStatus, paymentDueBy, paymentDate, partialPaymentAmount, invoiceGrandTotal }) => {
-  if (!VALID_PAYMENT_STATUSES.includes(paymentStatus)) return "Invalid payment status";
-  if (paymentStatus === "paid" && !paymentDate) {
-    return "Payment Date is required when payment status is Paid";
-  }
-  if ((paymentStatus === "credit" || paymentStatus === "partial") && !paymentDueBy) {
-    return "Payment Due By date is required for credit and partial-payment invoices";
-  }
-  if (paymentStatus === "partial" && partialPaymentAmount === null) {
-    return "Partial payment amount is required when payment status is Partial";
-  }
-  if (paymentStatus === "partial" && partialPaymentAmount < 0) {
-    return "Partial payment amount cannot be negative";
-  }
-  if (paymentStatus === "partial" && partialPaymentAmount > invoiceGrandTotal) {
-    return "Partial payment amount cannot be more than the invoice total";
-  }
-  return null;
-};
-
-const resolveInvoiceVendor = async ({ vendorId, vendorName, actorUserId = null, transaction = null }) => {
-  const normalizedVendorName = normalizeVendorName(vendorName);
-
-  if (vendorId) {
-    const vendor = await InvoiceTrackerVendor.findByPk(vendorId, { transaction });
-    if (!vendor) {
-      const error = new Error("Selected vendor could not be found");
-      error.status = 400;
-      throw error;
-    }
-    return {
-      vendorId: vendor.id,
-      vendorName: vendor.name,
-      normalizedVendorName: vendor.normalizedName,
-    };
-  }
-
-  if (!normalizedVendorName) {
-    const error = new Error("Vendor Name is required");
-    error.status = 400;
-    throw error;
-  }
-
-  const existingVendor = await InvoiceTrackerVendor.findOne({
-    where: { normalizedName: normalizedVendorName },
-    transaction,
-  });
-
-  if (existingVendor) {
-    return {
-      vendorId: existingVendor.id,
-      vendorName: existingVendor.name,
-      normalizedVendorName: existingVendor.normalizedName,
-    };
-  }
-
-  const createdVendor = await InvoiceTrackerVendor.create(
-    {
-      name: sanitizeString(vendorName).replace(/\s+/g, " "),
-      normalizedName: normalizedVendorName,
-      createdBy: actorUserId || null,
-      lastUpdatedBy: actorUserId || null,
-    },
-    { transaction }
-  );
-
-  return {
-    vendorId: createdVendor.id,
-    vendorName: createdVendor.name,
-    normalizedVendorName: createdVendor.normalizedName,
-  };
-};
-
-const findDuplicateInvoice = async ({ vendorId, vendorName, invoiceNumber, excludeId = null, transaction = null }) => {
-  const where = {
-    invoiceNumber,
-    isArchived: false,
-  };
-  if (vendorId) {
-    where.vendorId = vendorId;
-  } else {
-    where.vendorName = vendorName;
-  }
-  if (excludeId) {
-    where.id = { [Op.ne]: excludeId };
-  }
-
-  return InvoiceTrackerInvoice.findOne({
-    where,
-    transaction,
-    attributes: ["id"],
-  });
-};
-
-const groupInvoiceItems = (items) => {
-  const grouped = new Map();
-
-  for (const item of items) {
-    const unitPrice = Number(item.unitPrice || 0);
-    const quantity = Number(item.quantity || 0);
-    const key = getInboundGroupingKey(item.sku, unitPrice);
-
-    if (!grouped.has(key)) {
-      grouped.set(key, {
-        key,
-        sku: item.sku,
-        itemName: item.itemName,
-        unitPrice,
-        expectedQty: quantity,
-      });
-    } else {
-      grouped.get(key).expectedQty += quantity;
-    }
-  }
-
-  return Array.from(grouped.values()).sort((a, b) => {
-    if (a.sku !== b.sku) return a.sku.localeCompare(b.sku);
-    return a.unitPrice - b.unitPrice;
-  });
-};
-
-const recomputeInvoiceInboundStatus = async (invoiceId, transaction, actorUserId = null) => {
-  const rows = await InvoiceTrackerInboundRow.findAll({
-    where: { invoiceId },
-    transaction,
-  });
-
-  let inboundStatus = "pending";
-  let inboundCompletedAt = null;
-  let inboundCompletedBy = null;
-
-  if (rows.length > 0) {
-    const inboundedCount = rows.filter((row) => row.resolutionStatus === "inbounded").length;
-    if (inboundedCount === rows.length) {
-      inboundStatus = "done";
-      inboundCompletedAt = new Date();
-      inboundCompletedBy = actorUserId || null;
-    } else if (inboundedCount > 0) {
-      inboundStatus = "partial";
-    }
-  }
-
-  await InvoiceTrackerInvoice.update(
-    {
-      inboundStatus,
-      inboundCompletedAt,
-      inboundCompletedBy,
-    },
-    {
-      where: { id: invoiceId },
-      transaction,
-    }
-  );
-
-  return inboundStatus;
-};
-
-const syncInvoiceInboundRows = async (invoice, transaction) => {
-  const rows = await InvoiceTrackerInboundRow.findAll({
-    where: { invoiceId: invoice.id },
-    transaction,
-    order: [["createdAt", "ASC"]],
-  });
-
-  const hasAnyInbounded = rows.some((row) => row.resolutionStatus === "inbounded");
-  if (hasAnyInbounded) {
-    return rows;
-  }
-
-  const items = await InvoiceTrackerInvoiceItem.findAll({
-    where: { invoiceId: invoice.id },
-    transaction,
-    order: [["createdAt", "ASC"]],
-  });
-  const groups = groupInvoiceItems(items);
-  const existingByKey = new Map(rows.map((row) => [getInboundGroupingKey(row.sku, row.unitPrice), row]));
-  const seenKeys = new Set();
-
-  for (const group of groups) {
-    const existing = existingByKey.get(group.key);
-    seenKeys.add(group.key);
-
-    if (!existing) {
-      await InvoiceTrackerInboundRow.create(
-        {
-          invoiceId: invoice.id,
-          sku: group.sku,
-          itemName: group.itemName,
-          unitPrice: group.unitPrice,
-          expectedQty: group.expectedQty,
-          actualQty: null,
-          deltaQty: null,
-          resolutionStatus: "pending",
-          resolutionType: null,
-          mismatchReason: null,
-          inboundedQty: null,
-          inboundCompositeSku: null,
-          resolvedBy: null,
-          resolvedAt: null,
-          inboundedBy: null,
-          inboundedAt: null,
-        },
-        { transaction }
-      );
-      continue;
-    }
-
-    const shouldReset =
-      Number(existing.expectedQty || 0) !== Number(group.expectedQty || 0) ||
-      sanitizeString(existing.itemName) !== sanitizeString(group.itemName);
-
-    const updates = {
-      itemName: group.itemName,
-      expectedQty: group.expectedQty,
-      unitPrice: group.unitPrice,
-    };
-
-    if (shouldReset) {
-      updates.actualQty = null;
-      updates.deltaQty = null;
-      updates.resolutionStatus = "pending";
-      updates.resolutionType = null;
-      updates.mismatchReason = null;
-      updates.resolvedBy = null;
-      updates.resolvedAt = null;
-      updates.inboundedQty = null;
-      updates.inboundCompositeSku = null;
-      updates.inboundedBy = null;
-      updates.inboundedAt = null;
-      updates.batchId = null;
-    }
-
-    await existing.update(updates, { transaction });
-  }
-
-  for (const row of rows) {
-    const key = getInboundGroupingKey(row.sku, row.unitPrice);
-    if (!seenKeys.has(key)) {
-      await row.destroy({ transaction });
-    }
-  }
-
-  return InvoiceTrackerInboundRow.findAll({
-    where: { invoiceId: invoice.id },
-    transaction,
-    order: [["createdAt", "ASC"]],
-  });
-};
+// Release 4: one copy of the invoice rules (items, totals, the receiving rows), in Purchasing
+// (modules/purchasing/invoices/rules.js), shared with InvoiceService and Purchasing's screen.
+const invoiceRules = () => invoiceEntry().rules;
+const resolveProductBySku = (sku) => invoiceRules().resolveProductBySku(sku);
+const buildItems = (items) => invoiceRules().buildItems(items);
+const computeInvoiceGrandTotal = (args) => invoiceRules().computeInvoiceGrandTotal(args);
+const groupInvoiceItems = (items) => invoiceRules().groupInvoiceItems(items);
+const recomputeInvoiceInboundStatus = (invoiceId, transaction, actorUserId = null) =>
+  invoiceRules().recomputeInvoiceInboundStatus(invoiceId, transaction, actorUserId);
+const syncInvoiceInboundRows = (invoice, transaction) => invoiceRules().syncInvoiceInboundRows(invoice, transaction);
 
 const ensureInboundEligibility = async (invoice, transaction) => {
   if (!invoice || invoice.isArchived) {
@@ -1078,17 +762,18 @@ router.get("/", auth, checkPermission("invoiceTracker", "view"), async (req, res
       order: [["orderDate", "DESC"], ["createdAt", "DESC"]],
     });
 
-    return res.json(invoices.map(serializeInvoice));
+    return res.json(await withFiles(invoices.map(serializeInvoice)));
   } catch (error) {
     console.error("Error fetching invoice tracker invoices:", error);
     return res.status(500).json({ error: "Failed to fetch invoices" });
   }
 });
 
-// Whether payments are recorded in Purchasing yet (the payment move), so a new invoice's form can show its choices.
+// Whether payments are recorded in Purchasing yet (the payment move), so a new invoice's form can show its choices; and
+// whether invoice entry follows Purchasing's rules (Release 4: after receiving starts only some fields are locked).
 router.get("/payment-mode", auth, checkPermission("invoiceTracker", "view"), async (req, res) => {
   try {
-    return res.json({ paymentsInPurchasing: await ledgerPayments().paymentsMoved() });
+    return res.json({ paymentsInPurchasing: await ledgerPayments().paymentsMoved(), entryInPurchasing: await invoiceEntry().isOpen() });
   } catch (error) {
     console.error("Error reading the payment mode:", error);
     return res.status(500).json({ error: "Failed to read the payment mode" });
@@ -1120,40 +805,19 @@ router.get("/vendors", auth, checkPermission("invoiceTracker", "view"), async (r
 
 router.post("/vendors", auth, checkPermission("invoiceTracker", "create"), async (req, res) => {
   try {
-    const name = sanitizeString(req.body?.name).replace(/\s+/g, " ");
-    const normalizedName = normalizeVendorName(name);
-
-    if (!name) {
-      return res.status(400).json({ error: "Vendor name is required" });
-    }
-    if (name.length > MAX_VENDOR_NAME_LENGTH) {
-      return res.status(400).json({ error: "Vendor name is too long" });
-    }
-
-    const existing = await InvoiceTrackerVendor.findOne({
-      where: { normalizedName },
-    });
-    if (existing) {
-      return res.json({
-        id: existing.id,
-        name: existing.name,
-        normalizedName: existing.normalizedName,
-      });
-    }
-
-    const vendor = await InvoiceTrackerVendor.create({
-      name,
-      normalizedName,
-      createdBy: req.user?.id || null,
-      lastUpdatedBy: req.user?.id || null,
-    });
-
-    return res.status(201).json({
+    // Release 4: through Purchasing (InvoiceService.trackerVendor). The same name returns that vendor; once invoice
+    // entry is open an alias counts too, and a new name similar to another vendor's needs confirmNotDuplicate.
+    const { vendor, created } = await invoiceEntry().trackerVendor(
+      { name: req.body?.name, confirmNotDuplicate: req.body?.confirmNotDuplicate === true },
+      req.user
+    );
+    return res.status(created ? 201 : 200).json({
       id: vendor.id,
       name: vendor.name,
       normalizedName: vendor.normalizedName,
     });
   } catch (error) {
+    if (error.status) return sendError(res, error, "Failed to create vendor");
     console.error("Error creating invoice tracker vendor:", error);
     return res.status(500).json({ error: "Failed to create vendor" });
   }
@@ -1174,14 +838,14 @@ router.get("/:id", auth, checkPermission("invoiceTracker", "view"), async (req, 
       return res.status(404).json({ error: "Invoice not found" });
     }
 
-    return res.json(await withLedgerPayments(serializeInvoice(invoice)));
+    return res.json((await withFiles([await withLedgerPayments(serializeInvoice(invoice))]))[0]);
   } catch (error) {
     console.error("Error fetching invoice tracker invoice detail:", error);
     return res.status(500).json({ error: "Failed to fetch invoice details" });
   }
 });
 
-router.get("/:id/payment-proof", auth, checkPermission("invoiceTracker", "view"), async (req, res) => {
+router.get("/:id/payment-proof", auth, checkPermission("invoiceTracker", "view"), filesInPurchasing("image.get"), async (req, res) => {
   try {
     const id = Number(req.params.id);
     if (!Number.isInteger(id) || id <= 0) {
@@ -1212,6 +876,7 @@ router.post(
   "/:id/payment-proof",
   auth,
   checkPermission("invoiceTracker", "edit"),
+  filesInPurchasing("proof.add"),
   (req, res) => {
     paymentProofUpload.single("file")(req, res, async (uploadError) => {
       const uploadedPath = req.file?.path || null;
@@ -1274,7 +939,7 @@ router.post(
   }
 );
 
-router.delete("/:id/payment-proof", auth, checkPermission("invoiceTracker", "edit"), async (req, res) => {
+router.delete("/:id/payment-proof", auth, checkPermission("invoiceTracker", "edit"), filesInPurchasing("image.delete"), async (req, res) => {
   const transaction = await sequelize.transaction();
   try {
     const id = Number(req.params.id);
@@ -1317,7 +982,7 @@ router.delete("/:id/payment-proof", auth, checkPermission("invoiceTracker", "edi
   }
 });
 
-router.get("/:id/payment-proofs/:proofId", auth, checkPermission("invoiceTracker", "view"), async (req, res) => {
+router.get("/:id/payment-proofs/:proofId", auth, checkPermission("invoiceTracker", "view"), filesInPurchasing("proof.get"), async (req, res) => {
   try {
     const id = Number(req.params.id);
     const proofId = Number(req.params.proofId);
@@ -1348,7 +1013,7 @@ router.get("/:id/payment-proofs/:proofId", auth, checkPermission("invoiceTracker
   }
 });
 
-router.post("/:id/payment-proofs", auth, checkPermission("invoiceTracker", "edit"), (req, res) => {
+router.post("/:id/payment-proofs", auth, checkPermission("invoiceTracker", "edit"), filesInPurchasing("proofs.add"), (req, res) => {
   paymentProofUpload.array("files")(req, res, async (uploadError) => {
     const uploadedPaths = Array.isArray(req.files) ? req.files.map((file) => file.path).filter(Boolean) : [];
     if (uploadError) {
@@ -1412,7 +1077,7 @@ router.post("/:id/payment-proofs", auth, checkPermission("invoiceTracker", "edit
   });
 });
 
-router.delete("/:id/payment-proofs/:proofId", auth, checkPermission("invoiceTracker", "edit"), async (req, res) => {
+router.delete("/:id/payment-proofs/:proofId", auth, checkPermission("invoiceTracker", "edit"), filesInPurchasing("proof.delete"), async (req, res) => {
   const transaction = await sequelize.transaction();
   try {
     const id = Number(req.params.id);
@@ -1459,7 +1124,7 @@ router.delete("/:id/payment-proofs/:proofId", auth, checkPermission("invoiceTrac
   }
 });
 
-router.get("/:id/invoice-attachment", auth, checkPermission("invoiceTracker", "view"), async (req, res) => {
+router.get("/:id/invoice-attachment", auth, checkPermission("invoiceTracker", "view"), filesInPurchasing("attachment.get"), async (req, res) => {
   try {
     const id = Number(req.params.id);
     if (!Number.isInteger(id) || id <= 0) {
@@ -1491,6 +1156,7 @@ router.post(
   "/:id/invoice-attachment",
   auth,
   checkPermission("invoiceTracker", "edit"),
+  filesInPurchasing("attachment.put"),
   (req, res) => {
     invoiceAttachmentUpload.single("file")(req, res, async (uploadError) => {
       const uploadedPath = req.file?.path || null;
@@ -1554,7 +1220,7 @@ router.post(
   }
 );
 
-router.delete("/:id/invoice-attachment", auth, checkPermission("invoiceTracker", "edit"), async (req, res) => {
+router.delete("/:id/invoice-attachment", auth, checkPermission("invoiceTracker", "edit"), filesInPurchasing("attachment.delete"), async (req, res) => {
   const transaction = await sequelize.transaction();
   try {
     const id = Number(req.params.id);
@@ -1680,402 +1346,28 @@ router.post("/:id/inbound-review", auth, checkPermission("invoiceTracker", "edit
   }
 });
 
+// Release 4: adding and editing an invoice go through Purchasing's InvoiceService, the same rules as Purchasing's
+// screen. Until invoice entry is opened it does exactly what these routes did before (test/invoiceTracker pins it).
 router.post("/", auth, checkPermission("invoiceTracker", "create"), async (req, res) => {
-  const { transaction, moved } = await beginTransaction();
   try {
-    const vendorIdInput = parseOptionalInteger(req.body?.vendorId);
-    const vendorName = sanitizeString(req.body?.vendorName);
-    const invoiceNumber = sanitizeString(req.body?.invoiceNumber);
-    const orderDate = sanitizeString(req.body?.orderDate);
-    const shipmentStatus = sanitizeString(req.body?.shipmentStatus) || "order_placed";
-    const itemCheckStatus = sanitizeString(req.body?.itemCheckStatus) || "not_checked";
-    const paymentStatus = sanitizeString(req.body?.paymentStatus) || "unpaid";
-    const paymentDueBy = sanitizeString(req.body?.paymentDueBy) || null;
-    const paymentDate = sanitizeString(req.body?.paymentDate) || null;
-    const partialPaymentAmount = toMoneyNumber(req.body?.partialPaymentAmount);
-    const receivedDate = sanitizeString(req.body?.receivedDate) || null;
-    const trackingInfo = sanitizeString(req.body?.trackingInfo) || null;
-    const miscellaneousAmount = toMoneyNumber(req.body?.miscellaneousAmount);
-    const shippingAmount = toMoneyNumber(req.body?.shippingAmount);
-    const notes = sanitizeString(req.body?.notes) || null;
-    const items = await buildItems(req.body?.items);
-    const invoiceGrandTotal = computeInvoiceGrandTotal({
-      items,
-      miscellaneousAmount,
-      shippingAmount,
-    });
-
-    const resolvedVendor = await resolveInvoiceVendor({
-      vendorId: vendorIdInput,
-      vendorName,
-      actorUserId: req.user?.id || null,
-      transaction,
-    });
-
-    const validationError = validateHeaderFields({
-      vendorId: resolvedVendor.vendorId,
-      vendorName: resolvedVendor.vendorName,
-      invoiceNumber,
-      notes,
-      orderDate,
-      shipmentStatus,
-      itemCheckStatus,
-      inboundStatus: "pending",
-      paymentStatus,
-      paymentDueBy,
-      paymentDate,
-      partialPaymentAmount,
-      invoiceGrandTotal,
-      receivedDate,
-      trackingInfo,
-      miscellaneousAmount,
-      shippingAmount,
-    });
-    if (validationError) {
-      await transaction.rollback();
-      return res.status(400).json({ error: validationError });
-    }
-
-    const existingDuplicate = await findDuplicateInvoice({
-      vendorId: resolvedVendor.vendorId,
-      vendorName: resolvedVendor.vendorName,
-      invoiceNumber,
-      transaction,
-    });
-    if (existingDuplicate) {
-      await transaction.rollback();
-      return res.status(409).json({ error: "An invoice with this vendor and invoice number already exists" });
-    }
-
-    // After the move a new invoice is saved as "credit" (typed due date) or "unpaid", and the payment it was
-    // entered with goes through the ledger below (the database guard refuses a new invoice that is already paid).
-    const typedDueBy = paymentStatus === "credit" || paymentStatus === "partial" ? paymentDueBy : null;
-    const paymentFields = moved
-      ? { paymentStatus: typedDueBy ? "credit" : "unpaid", paymentDueBy: typedDueBy, paymentDate: null, partialPaymentAmount: null }
-      : {
-          paymentStatus,
-          paymentDueBy: typedDueBy,
-          paymentDate: paymentStatus === "paid" ? paymentDate : null,
-          partialPaymentAmount: paymentStatus === "partial" ? partialPaymentAmount : null,
-        };
-
-    const invoice = await InvoiceTrackerInvoice.create(
-      {
-        vendorId: resolvedVendor.vendorId,
-        vendorName: resolvedVendor.vendorName,
-        invoiceNumber,
-        orderDate,
-        shipmentStatus,
-        itemCheckStatus,
-        inboundStatus: "pending",
-        ...paymentFields,
-        receivedDate: shipmentStatus === "received" ? receivedDate : null,
-        trackingInfo,
-        miscellaneousAmount,
-        shippingAmount,
-        notes,
-        createdBy: req.user?.id || null,
-        lastUpdatedBy: req.user?.id || null,
-      },
-      { transaction }
-    );
-
-    if (items.length) {
-      await InvoiceTrackerInvoiceItem.bulkCreate(
-        items.map((item) => ({
-          ...item,
-          invoiceId: invoice.id,
-        })),
-        { transaction }
-      );
-    }
-
-    if (moved) {
-      // Its schedule, then the payment it was entered with: paid in full on its payment date, or a first part
-      // dated with the payment date given for it, else today (before the move that row took the due date).
-      await ledgerPayments().onCreated(
-        {
-          invoiceId: invoice.id,
-          paymentStatus,
-          paymentDate,
-          paymentDueBy: typedDueBy,
-          partialAmountCents: paymentStatus === "partial" && partialPaymentAmount !== null ? Math.round(partialPaymentAmount * 100) : null,
-          // R2-4: "typed" or "terms", sent once the person has chosen (the first save is refused when they differ).
-          dueDateChoice: sanitizeString(req.body?.dueDateChoice) || null,
-        },
-        req.user,
-        transaction
-      );
-    } else if (paymentStatus === "partial" && partialPaymentAmount > 0) {
-      // Seed payment log entry for initial partial payment amount
-      await InvoiceTrackerPartialPayment.create(
-        {
-          invoiceId: invoice.id,
-          amount: partialPaymentAmount,
-          paymentDate: paymentDueBy || new Date().toISOString().slice(0, 10),
-          notes: null,
-          createdBy: req.user?.id || null,
-        },
-        { transaction }
-      );
-    }
-
-    await transaction.commit();
-
-    const created = await InvoiceTrackerInvoice.findOne({
-      where: { id: invoice.id, isArchived: false },
-      include: detailInvoiceIncludes,
-    });
-    return sendInvoice(res, created, 201);
+    const { invoiceId } = await invoiceEntry().create(req.body || {}, req.user, { source: "invoice_tracker" });
+    return sendInvoice(res, await loadInvoiceDetail(invoiceId), 201);
   } catch (error) {
-    await rollbackIfOpen(transaction);
-    console.error("Error creating invoice tracker invoice:", error);
+    if (!error.status || error.status >= 500) console.error("Error creating invoice tracker invoice:", error);
     return sendError(res, error, "Failed to create invoice");
   }
 });
 
 router.put("/:id", auth, checkPermission("invoiceTracker", "edit"), async (req, res) => {
-  const { transaction, moved } = await beginTransaction();
   try {
     const id = Number(req.params.id);
     if (!Number.isInteger(id) || id <= 0) {
-      await transaction.rollback();
       return res.status(400).json({ error: "Invalid invoice id" });
     }
-
-    // After the move: the vendor rows, then the invoice, in the ledger's lock order.
-    if (moved) await ledgerPayments().lockForEdit({ invoiceId: id, vendorIds: [parseOptionalInteger(req.body?.vendorId)] }, transaction);
-
-    const invoice = await InvoiceTrackerInvoice.findOne({
-      where: { id, isArchived: false },
-      transaction,
-    });
-    if (!invoice) {
-      await transaction.rollback();
-      return res.status(404).json({ error: "Invoice not found" });
-    }
-
-    const expectedUpdatedAt = parseExpectedUpdatedAt(req.body?.expectedUpdatedAt);
-    if (sanitizeString(req.body?.expectedUpdatedAt) && !expectedUpdatedAt) {
-      await transaction.rollback();
-      return res.status(400).json({ error: "Invalid expectedUpdatedAt" });
-    }
-    const lockError = assertOptimisticLock(invoice, expectedUpdatedAt);
-    if (lockError) {
-      await transaction.rollback();
-      return res.status(lockError.status).json(lockError.body);
-    }
-
-    const paymentStatus = sanitizeString(req.body?.paymentStatus) || "unpaid";
-    const paymentDueBy = sanitizeString(req.body?.paymentDueBy) || null;
-    const paymentDate = sanitizeString(req.body?.paymentDate) || null;
-    const isPaymentOnlyEdit = invoice.inboundStatus !== "pending";
-    const existingItemsForTotal = await InvoiceTrackerInvoiceItem.findAll({
-      where: { invoiceId: invoice.id },
-      attributes: ["unitPrice", "quantity"],
-      raw: true,
-      transaction,
-    });
-    const existingInvoiceGrandTotal = computeInvoiceGrandTotal({
-      items: existingItemsForTotal,
-      miscellaneousAmount: invoice.miscellaneousAmount,
-      shippingAmount: invoice.shippingAmount,
-    });
-
-    // Compute partialPaymentAmount from the payment log (authoritative for existing invoices)
-    const activePaymentRows = await InvoiceTrackerPartialPayment.findAll({
-      where: { invoiceId: invoice.id, deletedAt: null },
-      attributes: ["amount"],
-      raw: true,
-      transaction,
-    });
-    const computedPartialAmount = Number(
-      activePaymentRows.reduce((sum, p) => sum + Number(p.amount || 0), 0).toFixed(2)
-    );
-
-    // After the move the payment fields follow the ledger: left out or unchanged, they are ignored; changed, they
-    // are refused, except on an invoice with no balance ($0, nothing paid), which still sets them here as before.
-    const paymentChange = moved && paymentFieldsChanged(invoice, req.body);
-    const requestedPayment = { paymentStatus, paymentDueBy, paymentDate, partialAmountCents: 0 };
-
-    if (isPaymentOnlyEdit) {
-      if (!moved || paymentChange) {
-        const paymentValidationError = validatePaymentFields({
-          paymentStatus,
-          paymentDueBy,
-          paymentDate,
-          partialPaymentAmount: moved ? 0 : computedPartialAmount,
-          invoiceGrandTotal: existingInvoiceGrandTotal,
-        });
-        if (paymentValidationError) {
-          await transaction.rollback();
-          return res.status(400).json({ error: paymentValidationError });
-        }
-      }
-
-      if (!moved) {
-        await invoice.update(
-          {
-            paymentStatus,
-            paymentDueBy: paymentStatus === "credit" || paymentStatus === "partial" ? paymentDueBy : null,
-            paymentDate: paymentStatus === "paid" ? paymentDate : null,
-            partialPaymentAmount: paymentStatus === "partial" ? computedPartialAmount : null,
-            lastUpdatedBy: req.user?.id || null,
-          },
-          { transaction }
-        );
-      } else if (paymentChange) {
-        await invoice.update({ lastUpdatedBy: req.user?.id || null }, { transaction });
-        await ledgerPayments().setNoBalanceStatus({ invoiceId: invoice.id, fields: requestedPayment }, transaction);
-      }
-
-      await transaction.commit();
-
-      const updated = await InvoiceTrackerInvoice.findOne({
-        where: { id: invoice.id, isArchived: false },
-        include: detailInvoiceIncludes,
-      });
-      return sendInvoice(res, updated);
-    }
-
-    const vendorIdInput = parseOptionalInteger(req.body?.vendorId);
-    const vendorName = sanitizeString(req.body?.vendorName);
-    const invoiceNumber = sanitizeString(req.body?.invoiceNumber);
-    const orderDate = sanitizeString(req.body?.orderDate);
-    const shipmentStatus = sanitizeString(req.body?.shipmentStatus) || "order_placed";
-    const itemCheckStatus = sanitizeString(req.body?.itemCheckStatus) || "not_checked";
-    const receivedDate = sanitizeString(req.body?.receivedDate) || null;
-    const trackingInfo = sanitizeString(req.body?.trackingInfo) || null;
-    const miscellaneousAmount = toMoneyNumber(req.body?.miscellaneousAmount);
-    const shippingAmount = toMoneyNumber(req.body?.shippingAmount);
-    const notes = sanitizeString(req.body?.notes) || null;
-    const items = await buildItems(req.body?.items);
-    const updatedInvoiceGrandTotal = computeInvoiceGrandTotal({
-      items,
-      miscellaneousAmount,
-      shippingAmount,
-    });
-    const resolvedVendor = await resolveInvoiceVendor({
-      vendorId: vendorIdInput,
-      vendorName,
-      actorUserId: req.user?.id || null,
-      transaction,
-    });
-
-    const validationError = validateHeaderFields({
-      vendorId: resolvedVendor.vendorId,
-      vendorName: resolvedVendor.vendorName,
-      invoiceNumber,
-      notes,
-      orderDate,
-      shipmentStatus,
-      itemCheckStatus,
-      inboundStatus: invoice.inboundStatus || "pending",
-      // After the move, payment fields the form didn't change aren't checked: they are the ledger's.
-      ...(moved && !paymentChange
-        ? { paymentStatus: "unpaid", paymentDueBy: null, paymentDate: null, partialPaymentAmount: null }
-        : { paymentStatus, paymentDueBy, paymentDate, partialPaymentAmount: moved ? 0 : computedPartialAmount }),
-      invoiceGrandTotal: updatedInvoiceGrandTotal,
-      receivedDate,
-      trackingInfo,
-      miscellaneousAmount,
-      shippingAmount,
-    });
-    if (validationError) {
-      await transaction.rollback();
-      return res.status(400).json({ error: validationError });
-    }
-
-    const existingDuplicate = await findDuplicateInvoice({
-      vendorId: resolvedVendor.vendorId,
-      vendorName: resolvedVendor.vendorName,
-      invoiceNumber,
-      excludeId: invoice.id,
-      transaction,
-    });
-    if (existingDuplicate) {
-      await transaction.rollback();
-      return res.status(409).json({ error: "An invoice with this vendor and invoice number already exists" });
-    }
-
-    if (moved) {
-      // Refuses a vendor change once the invoice has payments, and changed payment fields unless it keeps no balance.
-      await ledgerPayments().beforeEdit(
-        { invoiceId: invoice.id, vendorId: resolvedVendor.vendorId, paymentChange, newTotalCents: Math.round(updatedInvoiceGrandTotal * 100) },
-        transaction
-      );
-    }
-    const previousReceivedDate = invoice.receivedDate || null;
-
-    await invoice.update(
-      {
-        vendorId: resolvedVendor.vendorId,
-        vendorName: resolvedVendor.vendorName,
-        invoiceNumber,
-        orderDate,
-        shipmentStatus,
-        itemCheckStatus,
-        ...(moved
-          ? {}
-          : {
-              paymentStatus,
-              paymentDueBy: paymentStatus === "credit" || paymentStatus === "partial" ? paymentDueBy : null,
-              paymentDate: paymentStatus === "paid" ? paymentDate : null,
-              partialPaymentAmount: paymentStatus === "partial" ? computedPartialAmount : null,
-            }),
-        receivedDate: shipmentStatus === "received" ? receivedDate : null,
-        trackingInfo,
-        miscellaneousAmount,
-        shippingAmount,
-        notes,
-        lastUpdatedBy: req.user?.id || null,
-      },
-      { transaction }
-    );
-
-    await InvoiceTrackerInvoiceItem.destroy({
-      where: { invoiceId: invoice.id },
-      transaction,
-    });
-    if (items.length) {
-      await InvoiceTrackerInvoiceItem.bulkCreate(
-        items.map((item) => ({
-          ...item,
-          invoiceId: invoice.id,
-        })),
-        { transaction }
-      );
-    }
-
-    await syncInvoiceInboundRows(invoice, transaction);
-    await recomputeInvoiceInboundStatus(invoice.id, transaction, req.user?.id || null);
-
-    if (moved) {
-      // The schedule follows the total and the received date (the vendor it follows in the database); then a
-      // no-balance invoice's fields.
-      const receivedDateNow = shipmentStatus === "received" ? receivedDate : null;
-      await ledgerPayments().afterEdit(
-        {
-          invoiceId: invoice.id,
-          receivedDateChanged: previousReceivedDate !== (receivedDateNow || null),
-          noBalance: paymentChange ? requestedPayment : null,
-          dueDateChoice: sanitizeString(req.body?.dueDateChoice) || null,
-        },
-        req.user,
-        transaction
-      );
-    }
-
-    await transaction.commit();
-
-    const updated = await InvoiceTrackerInvoice.findOne({
-      where: { id: invoice.id, isArchived: false },
-      include: detailInvoiceIncludes,
-    });
-    return sendInvoice(res, updated);
+    await invoiceEntry().edit(id, req.body || {}, req.user, { source: "invoice_tracker" });
+    return sendInvoice(res, await loadInvoiceDetail(id));
   } catch (error) {
-    await rollbackIfOpen(transaction);
-    console.error("Error updating invoice tracker invoice:", error);
+    if (!error.status || error.status >= 500) console.error("Error updating invoice tracker invoice:", error);
     return sendError(res, error, "Failed to update invoice");
   }
 });
@@ -2632,111 +1924,33 @@ router.delete("/:id/partial-payments/:paymentId", auth, checkPermission("invoice
   }
 });
 
+// Release 4: through InvoiceService. Once invoice entry is open, archiving refuses an invoice with a payment, credit
+// or hold on it (R4-3).
 router.delete("/:id", auth, checkPermission("invoiceTracker", "delete"), async (req, res) => {
-  const transaction = await sequelize.transaction();
   try {
     const id = Number(req.params.id);
     if (!Number.isInteger(id) || id <= 0) {
-      await transaction.rollback();
       return res.status(400).json({ error: "Invalid invoice id" });
     }
-
-    const invoice = await InvoiceTrackerInvoice.findOne({
-      where: { id, isArchived: false },
-      transaction,
-    });
-    if (!invoice) {
-      await transaction.rollback();
-      return res.status(404).json({ error: "Invoice not found" });
-    }
-
-    const expectedUpdatedAt = parseExpectedUpdatedAt(req.body?.expectedUpdatedAt);
-    if (sanitizeString(req.body?.expectedUpdatedAt) && !expectedUpdatedAt) {
-      await transaction.rollback();
-      return res.status(400).json({ error: "Invalid expectedUpdatedAt" });
-    }
-    const lockError = assertOptimisticLock(invoice, expectedUpdatedAt);
-    if (lockError) {
-      await transaction.rollback();
-      return res.status(lockError.status).json(lockError.body);
-    }
-
-    await invoice.update(
-      {
-        isArchived: true,
-        archivedAt: new Date(),
-        archivedBy: req.user?.id || null,
-        lastUpdatedBy: req.user?.id || null,
-      },
-      { transaction }
-    );
-
-    await transaction.commit();
+    await invoiceEntry().archive(id, req.body || {}, req.user, { source: "invoice_tracker" });
     return res.json({ message: "Invoice archived successfully" });
   } catch (error) {
-    await transaction.rollback();
+    if (error.status) return sendError(res, error, "Failed to archive invoice");
     console.error("Error deleting invoice:", error);
     return res.status(500).json({ error: "Failed to archive invoice" });
   }
 });
 
 router.patch("/:id/restore", auth, checkPermission("invoiceTracker", "edit"), async (req, res) => {
-  const transaction = await sequelize.transaction();
   try {
     const id = Number(req.params.id);
     if (!Number.isInteger(id) || id <= 0) {
-      await transaction.rollback();
       return res.status(400).json({ error: "Invalid invoice id" });
     }
-
-    const invoice = await InvoiceTrackerInvoice.findOne({
-      where: { id, isArchived: true },
-      transaction,
-    });
-    if (!invoice) {
-      await transaction.rollback();
-      return res.status(404).json({ error: "Archived invoice not found" });
-    }
-
-    const expectedUpdatedAt = parseExpectedUpdatedAt(req.body?.expectedUpdatedAt);
-    if (sanitizeString(req.body?.expectedUpdatedAt) && !expectedUpdatedAt) {
-      await transaction.rollback();
-      return res.status(400).json({ error: "Invalid expectedUpdatedAt" });
-    }
-    const lockError = assertOptimisticLock(invoice, expectedUpdatedAt);
-    if (lockError) {
-      await transaction.rollback();
-      return res.status(lockError.status).json(lockError.body);
-    }
-
-    const existingDuplicate = await findDuplicateInvoice({
-      vendorId: invoice.vendorId || null,
-      vendorName: invoice.vendorName,
-      invoiceNumber: invoice.invoiceNumber,
-      excludeId: invoice.id,
-      transaction,
-    });
-    if (existingDuplicate) {
-      await transaction.rollback();
-      return res.status(409).json({
-        error: "Cannot restore because an active invoice with this vendor and invoice number already exists",
-      });
-    }
-
-    await invoice.update(
-      {
-        isArchived: false,
-        archivedAt: null,
-        archivedBy: null,
-        lastUpdatedBy: req.user?.id || null,
-      },
-      { transaction }
-    );
-
-    await transaction.commit();
+    await invoiceEntry().restore(id, req.body || {}, req.user, { source: "invoice_tracker" });
     return res.json({ message: "Invoice restored successfully" });
   } catch (error) {
-    await transaction.rollback();
+    if (error.status) return sendError(res, error, "Failed to restore invoice");
     console.error("Error restoring invoice:", error);
     return res.status(500).json({ error: "Failed to restore invoice" });
   }

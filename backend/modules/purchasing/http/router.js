@@ -10,9 +10,10 @@ const { createVendorsRouter } = require("../vendors/router");
 const { createLedgerRouter } = require("../ledger/router");
 const { createReceivingRouter } = require("../receiving/router");
 const { createDocumentsRouter } = require("../documents/router");
+const { createInvoiceEntryRouter } = require("../invoices/router");
 const fieldCipher = require("../../../core/crypto/fieldCipher");
 
-const createRouter = ({ featureFlags, authority, sequelize }) => {
+const createRouter = ({ featureFlags, authority, sequelize, invoices = null }) => {
   const router = express.Router();
 
   router.use(auth);
@@ -74,6 +75,8 @@ const createRouter = ({ featureFlags, authority, sequelize }) => {
   router.use("/vendors", createVendorsRouter(deps));
   router.use("/documents", createDocumentsRouter(deps));
   router.use("/receiving", createReceivingRouter(deps));
+  // Release 4: adding, editing, archiving and restoring invoices (before the ledger's /invoices/:id reads).
+  if (invoices) router.use("/", createInvoiceEntryRouter({ ...deps, invoices }));
   router.use("/", createLedgerRouter(deps)); // /invoices, /payments, /credits, /holds, /dashboard, /reports
 
   // Errors raised by Purchasing services carry a status and a code; anything else is a 500.

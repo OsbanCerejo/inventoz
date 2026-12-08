@@ -374,6 +374,13 @@ const createVendorService = ({ sequelize }) => {
     return { ...result, replayed: false };
   };
 
+  /**
+   * Creates a vendor inside the caller's transaction, with the same checks as create() (Release 4: an invoice saved
+   * with a new vendor's name). Only the name and confirmNotDuplicate are taken.
+   */
+  const createWithin = (input, actor, transaction) =>
+    doCreate({ name: input?.name, confirmNotDuplicate: input?.confirmNotDuplicate === true }, actor, transaction, null);
+
   const assertFresh = (row, expectedUpdatedAt) => {
     const expected = v.timestamp(expectedUpdatedAt, "expectedUpdatedAt");
     if (!expected) throw v.bad("expectedUpdatedAt", "expectedUpdatedAt (the updatedAt you loaded) is required.", "expected_updated_at_required");
@@ -694,6 +701,7 @@ const createVendorService = ({ sequelize }) => {
     list,
     get,
     create,
+    createWithin,
     update,
     findDuplicates,
     addAlias,

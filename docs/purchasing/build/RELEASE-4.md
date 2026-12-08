@@ -1,6 +1,6 @@
 # Release 4: entering and editing invoices in Purchasing (cutover B3, stage S5)
 
-Status: **decided Dec 8 2026 (R4-1 to R4-5); build next.** Built on the owner's new computer only (branch `purchasing/release4`, from
+Status: **decided Dec 8 2026 (R4-1 to R4-5); built and tested Dec 8, not committed or deployed yet.** Built on the owner's new computer only (branch `purchasing/release4`, from
 `purchasing/release3` 90d353f). Nothing in production changes until the owner approves the deployment.
 
 ## What it does, in plain words
@@ -70,3 +70,70 @@ invoice with the same checks. This is cutover B3 in `docs/purchasing/parallel-op
 | Date | Step | Result |
 | --- | --- | --- |
 | Dec 8 | Full suite on 90d353f before any change (new computer: Node 26.14, MySQL 8.0.46 on 127.0.0.1:3417 with lower_case_table_names=1 and no binary log) | Backend 380 of 380, browser 86 of 86, screen kit 5 of 5, type check unchanged (93 old errors, none in Purchasing). The same as on the old computer on Dec 7. Nothing skipped |
+| Dec 8 | Characterization tests of today's Invoice Tracker (create, edit, archive, restore, files, Add vendor), then its routes made thin clients of `InvoiceService` | `test/invoiceTracker/entry-before-r4.test.js` passes unchanged before and after the move of the rules; all 48 Invoice Tracker and architecture tests pass |
+| Dec 8 | `InvoiceService`, Purchasing's invoice routes, permissions migration `20261208_purchasing_090`, opening script `open-invoice-entry.js` | `test/invoiceTracker/entry-after-r4.test.js` (9), `test/purchasing/invoices/release4.test.js` (6) |
+| Dec 8 | Files in private storage from both screens, copy script `copy-invoice-files.js`, Purchasing's documents API refuses invoice files before the opening | `test/purchasing/invoices/files.test.js` (7), `test/purchasing/documents/documents.test.js` updated (the guard) |
+| Dec 8 | Screens: New invoice, Edit invoice, Archive, Restore, Files panel in Purchasing; the Invoice Tracker's similar-vendor question and R4-4 lock | Browser test `e2e/release4.e2e.test.js` (5), screen kit `test/purchasing/entry.test.ts` (4) |
+| Dec 8 | Full run on the finished build (uncommitted) | Backend 409/409, browser 91/91, screen kit 9/9, type check 93 = the same old errors as before (none in Purchasing). `e2e/due-date-choice.e2e.test.js` now waits for the Invoice Tracker's New Invoice button before clicking it (it lost that race once on a busy machine) |
+
+## What was built
+
+**Rules (one place, both screens).** `backend/modules/purchasing/invoices/invoiceService.js` holds add, edit, archive
+and restore; `rules.js` holds the Invoice Tracker's checks, moved unchanged. The Invoice Tracker's routes call it
+(source `invoice_tracker`), Purchasing's routes too (source `purchasing`). Until the opening step has run nothing
+changes for anyone: the Invoice Tracker works exactly as before (the characterization tests prove it), and Purchasing's
+add, edit and archive answer "still added and edited in the Invoice Tracker".
+
+**After the opening (both screens):**
+
+- R4-3: archive is refused while a payment, credit or hold is on the invoice, with the amount in the message.
+- R4-4: once receiving has started, the vendor and item lines are locked. The shipment status and item check are
+  locked too: receiving started only because the shipment was marked received and the items verified, and changing
+  either afterwards would contradict stock already taken in. Everything else can be fixed. The server refuses a locked
+  change with a message (`locked_after_receiving`) instead of ignoring it; the Invoice Tracker greys out only those
+  fields and says why.
+- A typed new vendor name goes through the Vendor Master: a name or alias of an existing vendor is that vendor; a
+  similar name asks "Is this a different vendor?" first (Invoice Tracker's Add Vendor and its invoice form); an
+  inactive vendor takes no new invoices.
+- Every add, edit, archive and restore is in Purchasing's audit trail (`invoice.created`, `.edited`, `.archived`,
+  `.restored`, with the screen it came from).
+
+**Purchasing screens** (Invoices area, admins only until the owner ticks the new permissions):
+
+- "New invoice" on the invoice list; "Edit invoice", "Archive" and "Restore" on the invoice page.
+- The form chooses the vendor from Purchasing's vendors, takes lines with SKU, quantity and unit price (a line without
+  a SKU is refused, not dropped), shows the total, and sends money in whole cents. An edit sends only what changed,
+  with the save stamp it loaded; if someone saved in between, it says so and offers to load what is saved.
+- The due date typed on the invoice is asked only when adding; after that due dates belong to the payment schedule.
+- A Files panel on the invoice page: the invoice file and payment proofs, add, open (recorded), remove with a reason.
+
+**Files (R4-5).** After the opening, the Invoice Tracker's file buttons keep working, but the files are kept in private
+storage through DocumentService: nothing is written to `uploads/` and nothing is deleted from disk (a removal keeps the
+file and the reason). Both screens show the same files. The old single "payment proof image" is listed with the
+payment proofs. Before the opening, Purchasing refuses invoice files (they are still the Invoice Tracker's).
+
+`scripts/purchasing/copy-invoice-files.js` copies the old files before the opening:
+
+- `--dry-run`: how many old files, how many already copied, what would be copied, what can't be found on disk, what
+  private storage refuses (content not matching its type), and copies whose original was replaced since.
+- `--apply`: copies what is missing with its original name, upload time and uploader; safe to run again.
+- `--verify`: every old file has one copy and the bytes match (SHA-256), against the original too.
+- `--accept-not-copied --approval <ref> --reason "<why>"`: added during the build. A file that is gone from disk or
+  unreadable would otherwise hold up the opening forever. The owner accepts those files as not copyable (one audit
+  event each); it was unreadable before the move too. The opening's dry run shows how many were accepted.
+- `--uploads-dir <folder>`: where to look when the stored path is from another server (the database keeps the full
+  path the file had when it was uploaded).
+
+## Going live (later, only with the owner's approval)
+
+In this order, on the production server, in the backend folder:
+
+1. Deploy the code. The migration adds the three permissions (given to nobody). Nothing else changes yet.
+2. `node scripts/purchasing/copy-invoice-files.js --dry-run`, then `--apply`, then `--verify`. If the dry run lists
+   files that can't be found or are refused, find them first; only if they are really gone, accept them with
+   `--accept-not-copied`.
+3. `node scripts/purchasing/open-invoice-entry.js --dry-run`: it must say "Nothing blocks the opening."
+4. `node scripts/purchasing/open-invoice-entry.js --apply --approval <ref> --reason "<why>"`, then `--verify`.
+   Forward only: there is no command to close it again.
+5. Admins can then add and edit invoices in Purchasing; the owner ticks "Invoices: add / edit / archive and restore
+   invoices in Purchasing" for anyone else on the Users page.

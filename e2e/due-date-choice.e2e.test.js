@@ -48,6 +48,8 @@ const muiSelect = async (label, option) => {
 /** Fills the Invoice Tracker's new-invoice window as an employee would: a credit invoice with a typed due date. */
 const enterInvoice = async ({ number, orderDate, dueDate }) => {
   await page.goto(`${stack.appUrl}/invoice-tracker`);
+  // The button appears once the user's permissions have loaded; on a busy machine that can take a moment.
+  await page.waitFor("[...document.querySelectorAll('button')].some((b) => b.textContent.trim() === 'New Invoice')", { label: "the New Invoice button" });
   await page.clickText("New Invoice", { exact: true });
   await page.waitFor("!!document.querySelector('[role=dialog]')", { label: "the new-invoice window" });
   await P.pickVendor(page, "Vendor Name", VENDOR);

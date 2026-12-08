@@ -150,8 +150,9 @@ const createDocumentService = ({ sequelize, root = null, maxBytes = MAX_BYTES })
   /**
    * Stores a file and its record. `owner` = { ownerType, ownerId }. The file is written first (exclusive create),
    * then the row in a transaction; if the row fails the file is removed.
+   * A copy of an old file (Release 4, copy-invoice-files.js) keeps its original `uploadedAt` and `uploadedBy`.
    */
-  const store = async ({ buffer, originalName, mimeType, ownerType, ownerId, kind, legacyRef = null }, actor) => {
+  const store = async ({ buffer, originalName, mimeType, ownerType, ownerId, kind, legacyRef = null, uploadedAt = null, uploadedBy }, actor) => {
     checkKind(kind);
     const { name, mime } = checkFile({ buffer, originalName, mimeType });
     parseOwner(ownerType, ownerId);
@@ -166,8 +167,8 @@ const createDocumentService = ({ sequelize, root = null, maxBytes = MAX_BYTES })
         const owner = await resolveOwner(ownerType, ownerId, transaction);
         const sensitivity = sensitivityForKind(kind);
         const [id] = await q(
-          `INSERT INTO purchasingDocuments (ownerType, ownerId, vendorId, kind, sensitivity, storageKey, originalName, mimeType, sizeBytes, sha256, legacyRef, uploadedBy)
-           VALUES (:ownerType, :ownerId, :vendorId, :kind, :sensitivity, :storageKey, :name, :mime, :size, :sha256, :legacyRef, :userId)`,
+          `INSERT INTO purchasingDocuments (ownerType, ownerId, vendorId, kind, sensitivity, storageKey, originalName, mimeType, sizeBytes, sha256, legacyRef, uploadedBy, uploadedAt)
+           VALUES (:ownerType, :ownerId, :vendorId, :kind, :sensitivity, :storageKey, :name, :mime, :size, :sha256, :legacyRef, :userId, COALESCE(:uploadedAt, CURRENT_TIMESTAMP(3)))`,
           {
             ownerType: owner.ownerType,
             ownerId: owner.ownerId,
@@ -180,7 +181,8 @@ const createDocumentService = ({ sequelize, root = null, maxBytes = MAX_BYTES })
             size: buffer.length,
             sha256,
             legacyRef: legacyRef ? String(legacyRef).slice(0, 255) : null,
-            userId: actor?.id || null,
+            userId: uploadedBy !== undefined ? uploadedBy || null : actor?.id || null,
+            uploadedAt: uploadedAt ? new Date(uploadedAt) : null,
           },
           transaction
         );
@@ -191,7 +193,7 @@ const createDocumentService = ({ sequelize, root = null, maxBytes = MAX_BYTES })
           entityId: id,
           vendorId: owner.vendorId,
           invoiceId: owner.ownerType === "invoice" ? owner.ownerId : null,
-          after: { ownerType: owner.ownerType, ownerId: owner.ownerId, kind, sensitivity, sizeBytes: buffer.length, sha256 },
+          after: { ownerType: owner.ownerType, ownerId: owner.ownerId, kind, sensitivity, sizeBytes: buffer.length, sha256, ...(legacyRef ? { legacyRef } : {}) },
         });
         const [[row]] = await q("SELECT * FROM purchasingDocuments WHERE id = :id", { id }, transaction);
         return serialize(row);
@@ -287,7 +289,7 @@ const createDocumentService = ({ sequelize, root = null, maxBytes = MAX_BYTES })
     });
   };
 
-  return { store, get, listByOwner, listByVendor, open, recordRead, softDelete, resolveOwner, parseOwner, checkKind, rootDir };
+  return { store, get, listByOwner, listByVendor, open, recordRead, softDelete, resolveOwner, parseOwner, checkKind, checkFile, rootDir };
 };
 
 module.exports = {

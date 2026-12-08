@@ -236,6 +236,12 @@ test("invoice documents follow the invoices area flag; the vendor-wide list chec
   const blocked = await upload(admin, { ownerType: "invoice", ownerId: invoiceId, kind: "vendor_invoice", name: "inv.pdf" });
   assert.equal(blocked.status, 404);
   await h.setFlag(db, admin.user, "invoices", "write");
+  // Release 4: an invoice's files stay the Invoice Tracker's until the opening moves documents.proofs_attachments.
+  const notYet = await upload(admin, { ownerType: "invoice", ownerId: invoiceId, kind: "vendor_invoice", name: "inv.pdf" });
+  assert.equal(notYet.status, 409);
+  assert.equal(notYet.body.code, "not_moved_to_purchasing");
+  assert.equal(await db.sequelize.query("SELECT COUNT(*) AS n FROM purchasingDocuments", { plain: true }).then((r) => Number(r.n)), 0);
+  await db.sequelize.query("UPDATE purchasingAuthority SET owner = 'service', stage = 'S5' WHERE writeType = 'documents.proofs_attachments'");
   const ok = await upload(admin, { ownerType: "invoice", ownerId: invoiceId, kind: "vendor_invoice", name: "inv.pdf" });
   assert.equal(ok.status, 201);
   assert.equal(ok.body.document.vendorId, vendor.id);

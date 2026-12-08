@@ -29,6 +29,22 @@ const createDocumentsRouter = ({ featureFlags, sequelize, documentRoot = null })
 
   const areaOf = (ownerType) => OWNERS[ownerType]?.area || "vendors";
 
+  // Release 4: an invoice's files (its invoice file and payment proofs) are the Invoice Tracker's until the opening
+  // moves documents.proofs_attachments to Purchasing; until then they are added and removed there only.
+  const assertInvoiceFilesHere = async (ownerType) => {
+    if (ownerType !== "invoice") return;
+    let owner = "legacy_route";
+    try {
+      const [rows] = await sequelize.query("SELECT owner FROM purchasingAuthority WHERE writeType = 'documents.proofs_attachments'");
+      if (rows.length) owner = rows[0].owner;
+    } catch (error) {
+      if ((error?.parent?.code || error?.original?.code) !== "ER_NO_SUCH_TABLE") throw error;
+    }
+    if (owner !== "service") {
+      throw httpError(409, "Invoice files and payment proofs are still added in the Invoice Tracker. Nothing was saved.", "not_moved_to_purchasing");
+    }
+  };
+
   // Cheap gate before the body is read: only users who may upload anything get their file parsed.
   const mayUpload = async (req, res, next) => {
     try {
@@ -53,6 +69,7 @@ const createDocumentsRouter = ({ featureFlags, sequelize, documentRoot = null })
         const owner = documents.parseOwner(fields.ownerType, fields.ownerId);
         const kind = documents.checkKind(fields.kind);
         await access.assertCanWrite(req.user, { area: owner.area, sensitivity: sensitivityForKind(kind) });
+        await assertInvoiceFilesHere(owner.ownerType);
         const document = await documents.store(
           {
             buffer: req.file.buffer,
@@ -135,6 +152,7 @@ const createDocumentsRouter = ({ featureFlags, sequelize, documentRoot = null })
     try {
       const doc = await documents.get(req.params.id);
       await access.assertCanWrite(req.user, { area: areaOf(doc.ownerType), sensitivity: doc.sensitivity });
+      await assertInvoiceFilesHere(doc.ownerType);
       res.json({ document: await documents.softDelete(doc.id, req.body?.reason, req.user) });
     } catch (error) {
       next(error);

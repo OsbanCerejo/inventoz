@@ -1,9 +1,11 @@
 // Invoices: every Invoice Tracker invoice with what the ledger says about it (paid, open, on hold, next due).
-// Invoices are still entered in the Invoice Tracker; schedules, payments and holds are recorded here.
+// Schedules, payments and holds are recorded here. Invoices are entered in the Invoice Tracker, and also here once
+// Release 4's opening step has run ("New invoice"); both screens use the same rules.
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { Link as RouterLink, useNavigate, useSearchParams } from "react-router-dom";
 import { Box, Button, Link, Typography } from "@mui/material";
 import PaymentsIcon from "@mui/icons-material/Payments";
+import AddIcon from "@mui/icons-material/Add";
 import { DataTable, FilterBar, KpiRow, KpiTile, StatusChip, formatCents, tokens, type Column } from "../ui";
 import { usePurchasingAccess } from "../context";
 import { useLoad } from "../shared/useLoad";
@@ -19,6 +21,8 @@ import { VendorPicker, type VendorOption } from "./VendorPicker";
 import { PaymentDrawer } from "./drawers/PaymentDrawer";
 import { NotMovedBanner } from "./LedgerNotice";
 import type { InvoiceListItem } from "./types";
+import { useEntryStatus } from "./entry/useEntryStatus";
+import { InvoiceFormDrawer } from "./entry/InvoiceFormDrawer";
 
 const SORTS = [
   { value: "orderDate.desc", label: "Newest orders first" },
@@ -42,6 +46,8 @@ export default function InvoiceList() {
   const [search, setSearch] = useState(q);
   const [vendor, setVendor] = useState<VendorOption | null>(null);
   const [paying, setPaying] = useState(false);
+  const [adding, setAdding] = useState(false);
+  const entry = useEntryStatus();
 
   const setParam = useCallback(
     (changes: Record<string, string>) => {
@@ -173,12 +179,25 @@ export default function InvoiceList() {
     <Box>
       <SectionHeader
         title="Invoices"
-        description="Invoices are entered in the Invoice Tracker. Here you see what is paid, open, on hold and due, from the ledger."
+        description={
+          entry.open
+            ? "What is paid, open, on hold and due, from the ledger. Invoices are added here or in the Invoice Tracker."
+            : "Invoices are entered in the Invoice Tracker. Here you see what is paid, open, on hold and due, from the ledger."
+        }
         actions={
-          canPay && (
-            <Button variant="contained" startIcon={<PaymentsIcon />} onClick={() => setPaying(true)}>
-              Record payment
-            </Button>
+          (canPay || entry.canCreate) && (
+            <Box sx={{ display: "flex", gap: 1, flexWrap: "wrap" }}>
+              {entry.canCreate && (
+                <Button variant={canPay ? "outlined" : "contained"} startIcon={<AddIcon />} onClick={() => setAdding(true)}>
+                  New invoice
+                </Button>
+              )}
+              {canPay && (
+                <Button variant="contained" startIcon={<PaymentsIcon />} onClick={() => setPaying(true)}>
+                  Record payment
+                </Button>
+              )}
+            </Box>
           )
         }
       />
@@ -240,12 +259,15 @@ export default function InvoiceList() {
             rowKey={(i) => i.invoiceId}
             loading={list.loading && !data}
             onRowClick={(i) => navigate(`/purchasing/invoices/${i.invoiceId}`)}
-            empty={q || vendorId || view ? "No invoices match. Clear the search or pick another view." : "No invoices yet. Invoices entered in the Invoice Tracker appear here."}
+            empty={q || vendorId || view ? "No invoices match. Clear the search or pick another view." : entry.open ? "No invoices yet. Add one with New invoice." : "No invoices yet. Invoices entered in the Invoice Tracker appear here."}
           />
           {data && <Pager page={data.page} pageSize={data.pageSize} total={data.total} onPage={(p) => setParam({ page: p > 1 ? String(p) : "" })} />}
         </>
       )}
       <PaymentDrawer open={paying} preset={vendor ? { vendor } : null} onClose={() => setPaying(false)} onSaved={() => list.reload()} />
+      {entry.canCreate && (
+        <InvoiceFormDrawer open={adding} target={{ kind: "new" }} onClose={() => setAdding(false)} onSaved={(inv) => navigate(`/purchasing/invoices/${inv.id}`)} />
+      )}
     </Box>
   );
 }

@@ -1,9 +1,12 @@
 // One invoice in the ledger: its schedule (what is due when), what was applied to it, holds, and the Invoice
-// Tracker's view for comparison. "Pay this invoice" opens the payment form for its payable amount.
+// Tracker's view for comparison. "Pay this invoice" opens the payment form for its payable amount. Once invoice
+// entry is open in Purchasing (Release 4), the invoice is also edited, archived and restored here, and its files
+// (invoice file, payment proofs) are kept here.
 import { useCallback, useState } from "react";
 import { Link as RouterLink, useParams } from "react-router-dom";
 import { Alert, Box, Button, FormControlLabel, Link, Radio, RadioGroup, Typography } from "@mui/material";
 import ArrowBackIcon from "@mui/icons-material/ArrowBack";
+import EditIcon from "@mui/icons-material/Edit";
 import { DataTable, KpiRow, KpiTile, StatusChip, formatCents, tokens, type Column } from "../ui";
 import { usePurchasingAccess } from "../context";
 import { useLoad } from "../shared/useLoad";
@@ -22,19 +25,25 @@ import { CreditDrawer } from "./drawers/CreditDrawer";
 import { HoldDrawer, ScheduleDrawer } from "./drawers/InvoiceDrawers";
 import { UnapplyDrawer } from "./drawers/TransactionDrawers";
 import { LedgerActionDrawer } from "./drawers/LedgerActionDrawer";
+import { ActionDrawer } from "../shared/ActionDrawer";
+import { useEntryStatus } from "./entry/useEntryStatus";
+import { InvoiceFormDrawer } from "./entry/InvoiceFormDrawer";
+import { InvoiceFilesPanel } from "./entry/InvoiceFilesPanel";
+import { entryApi } from "./entry/entryApi";
 import { KeptDifferencesPanel, LaterItemsPanel, TotalChangedPanel } from "./TotalChange";
 import type { DueDateChoice, Hold, InvoiceApplication, InvoiceDetail as Detail, Obligation } from "./types";
 
 /** The vendor's terms dates in words: "Dec 2, 2026", or "When received" for a line still waiting for a date. */
 const termsDates = (c: DueDateChoice): string => c.termsDueDates.map((r) => (r.dueDate ? formatDate(r.dueDate) : r.dueNote || "No date yet")).join(", ");
 
-type Open = null | "pay" | "markPaid" | "credit" | "hold" | "schedule" | "capture" | "basis" | { release: Hold } | { unapply: InvoiceApplication } | { move: MoveSource };
+type Open = null | "pay" | "markPaid" | "credit" | "hold" | "schedule" | "capture" | "basis" | "edit" | "archive" | "restore" | { release: Hold } | { unapply: InvoiceApplication } | { move: MoveSource };
 
 export default function InvoiceDetail({ isAdmin }: { isAdmin: boolean }) {
   const { invoiceId } = useParams();
   const id = Number(invoiceId);
   const access = usePurchasingAccess();
   const authority = useAuthority();
+  const entry = useEntryStatus();
   const loader = useCallback(() => ledgerApi.invoice(id), [id]);
   const inv = useLoad(Number.isInteger(id) && id > 0 ? loader : null);
   const [open, setOpen] = useState<Open>(null);
@@ -202,11 +211,33 @@ export default function InvoiceDetail({ isAdmin }: { isAdmin: boolean }) {
         {d.scheduled && d.termsLabel ? ` · ${d.termsLabel}${d.termsSource ? ` (from ${TERMS_SOURCE[d.termsSource] ?? d.termsSource})` : ""}` : ""}
       </Typography>
 
+      {((live && (entry.canEdit || entry.canArchive)) || (!live && entry.canArchive)) && (
+        <Box sx={{ display: "flex", flexWrap: "wrap", gap: 1, mb: 2 }}>
+          {live && entry.canEdit && (
+            <Button variant="outlined" startIcon={<EditIcon />} onClick={() => setOpen("edit")}>
+              Edit invoice
+            </Button>
+          )}
+          {live && entry.canArchive && (
+            <Button variant="outlined" color="error" onClick={() => setOpen("archive")}>
+              Archive
+            </Button>
+          )}
+          {!live && entry.canArchive && (
+            <Button variant="contained" onClick={() => setOpen("restore")}>
+              Restore
+            </Button>
+          )}
+        </Box>
+      )}
+
       {(canPay || canHold) && <NotMovedBanner writeType="payments.record" />}
 
       {d.isArchived && (
         <Alert severity="info" sx={{ mb: 2 }} data-testid="archived-note">
-          This invoice is archived in the Invoice Tracker, so it is left out of balances, aging and statements. Restore it there to pay it, credit it, put it on hold or change its schedule.
+          {entry.open
+            ? "This invoice is archived, so it is left out of balances, aging and statements. Restore it to pay it, credit it, put it on hold or change its schedule."
+            : "This invoice is archived in the Invoice Tracker, so it is left out of balances, aging and statements. Restore it there to pay it, credit it, put it on hold or change its schedule."}
         </Alert>
       )}
 
@@ -370,6 +401,7 @@ export default function InvoiceDetail({ isAdmin }: { isAdmin: boolean }) {
           </Panel>
         )}
         {hasLaterItems && <LaterItemsPanel invoiceId={d.invoiceId} canAddStock={canAddStock} />}
+        {entry.open && <InvoiceFilesPanel invoiceId={d.invoiceId} archived={d.isArchived} />}
       </Box>
 
       {vendor && (
@@ -438,6 +470,38 @@ export default function InvoiceDetail({ isAdmin }: { isAdmin: boolean }) {
             await ledgerApi.releaseHold(open.release.id, key, { reason });
             reloadAll();
           }
+        }}
+      />
+      {entry.canEdit && <InvoiceFormDrawer open={open === "edit"} target={{ kind: "edit", invoiceId: d.invoiceId }} onClose={close} onSaved={reloadAll} />}
+      <ActionDrawer
+        open={open === "archive"}
+        title="Archive invoice"
+        subtitle={`Invoice ${d.invoiceNumber}`}
+        description="The invoice is left out of balances, aging and statements, here and in the Invoice Tracker, until it is restored. An invoice with a payment, credit or hold on it can't be archived: move or undo those first."
+        confirmLabel="Archive"
+        danger
+        reason="optional"
+        reasonHelp="Why it is archived, for the invoice's history (for example: entered twice)."
+        onClose={close}
+        onConfirm={async (reason) => {
+          // The save stamp as it is now: archiving changes no field, so it only has to know the invoice still exists as shown.
+          const now = await entryApi.invoice(d.invoiceId);
+          await entryApi.archive(d.invoiceId, { expectedUpdatedAt: now.updatedAt, ...(reason ? { reason } : {}) });
+          reloadAll();
+        }}
+      />
+      <ActionDrawer
+        open={open === "restore"}
+        title="Restore invoice"
+        subtitle={`Invoice ${d.invoiceNumber}`}
+        description="The invoice counts again in balances, aging and statements, here and in the Invoice Tracker. Restoring is refused if another active invoice of this vendor has the same number."
+        confirmLabel="Restore"
+        reason="none"
+        onClose={close}
+        onConfirm={async () => {
+          const now = await entryApi.invoice(d.invoiceId);
+          await entryApi.restore(d.invoiceId, { expectedUpdatedAt: now.updatedAt });
+          reloadAll();
         }}
       />
       <UnapplyDrawer
