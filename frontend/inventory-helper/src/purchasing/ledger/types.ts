@@ -1,5 +1,11 @@
 // Shapes of the ledger's answers (backend/modules/purchasing/ledger/queries.js). Money is always integer cents.
 import type { Terms } from "../vendors/types";
+import type { OldDataScope } from "../shared/oldData";
+
+/** Release 5.1: scoped answers say whether old data is left out; rows say whether they are old (when known). */
+export interface OldDataAware {
+  oldData?: OldDataScope;
+}
 
 export type InvoiceStatus = "not_scheduled" | "no_balance" | "unpaid" | "partially_paid" | "paid";
 export type DueBucket = "overdue" | "today" | "d7" | "d30" | "later" | "nodate";
@@ -33,15 +39,18 @@ export interface InvoiceListItem {
   status: InvoiceStatus;
   projectedPaymentStatus: string | null;
   balanceUnconfirmed: boolean;
+  old?: boolean;
 }
 
-export interface InvoiceList {
+export interface InvoiceList extends OldDataAware {
   asOf: string;
   page: number;
   pageSize: number;
   total: number;
   totals: { openCents: number; heldCents: number; overdueCents: number };
   items: InvoiceListItem[];
+  /** While old data is hidden: how many old invoices the search also matched. */
+  hiddenOld?: number;
 }
 
 export interface Obligation {
@@ -111,8 +120,9 @@ export interface LegacyProjection {
   writtenToInvoiceTracker: boolean;
 }
 
-export interface InvoiceDetail {
+export interface InvoiceDetail extends OldDataAware {
   invoiceId: number;
+  old?: boolean;
   vendorId: number | null;
   vendorName: string | null;
   /** The vendor master's code (V00012), for forms that preselect this vendor. */
@@ -231,9 +241,10 @@ export interface Transaction {
   failedOn: string | null;
   reversedOn: string | null;
   statusReason: string | null;
+  old?: boolean;
 }
 
-export interface TransactionList {
+export interface TransactionList extends OldDataAware {
   page: number;
   pageSize: number;
   total: number;
@@ -255,7 +266,7 @@ export interface TransactionApplication {
   movedFrom?: MovedInvoice;
 }
 
-export interface TransactionDetail extends Transaction {
+export interface TransactionDetail extends Transaction, OldDataAware {
   applications: TransactionApplication[];
   links: Array<{ targetType: string; targetId: string; amountCents: number | null; note: string | null }>;
   /** A refund: the number of the payment or credit it came from. */
@@ -272,7 +283,7 @@ export interface DuePick {
   openCents: number;
 }
 
-export interface VendorBalance {
+export interface VendorBalance extends OldDataAware {
   vendorId: number;
   vendorCode: string;
   vendorName: string;
@@ -300,7 +311,7 @@ export interface VendorBalance {
   openInvoices: number;
 }
 
-export interface Dashboard {
+export interface Dashboard extends OldDataAware {
   today: string;
   outstandingCents: number;
   buckets: Record<DueBucket, number>;
@@ -320,7 +331,7 @@ export interface Dashboard {
   vendors: VendorBalance[];
 }
 
-export interface AgingReport {
+export interface AgingReport extends OldDataAware {
   asOf: string;
   keys: AgingKey[];
   vendors: Array<{ vendorId: number; vendorCode: string | null; vendorName: string | null; buckets: Record<AgingKey, number>; totalCents: number }>;
@@ -371,7 +382,7 @@ export interface StatementLine {
   balanceCents: number;
 }
 
-export interface Statement {
+export interface Statement extends OldDataAware {
   vendorId: number;
   vendorCode: string;
   vendorName: string;

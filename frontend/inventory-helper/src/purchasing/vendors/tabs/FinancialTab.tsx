@@ -6,6 +6,7 @@ import { Alert, Box, Button, Link, Typography } from "@mui/material";
 import { DataTable, KpiRow, KpiTile, formatCents, tokens } from "../../ui";
 import { usePurchasingAccess } from "../../context";
 import { useLoad } from "../../shared/useLoad";
+import { OldDataHiddenNote } from "../../shared/oldData";
 import { EmptyState, ErrorState, LoadingState } from "../../shared/states";
 import { DetailList, Panel } from "../../shared/Panel";
 import { ageText, formatDate } from "../../shared/dates";
@@ -43,6 +44,7 @@ export function FinancialTab({ vendor }: VendorTabProps) {
 
   return (
     <Box sx={{ display: "grid", gap: 2 }}>
+      <OldDataHiddenNote oldData={b.oldData} />
       <KpiRow>
         <KpiTile label="Outstanding" value={formatCents(b.outstandingCents)} note={`${b.openInvoices} open ${b.openInvoices === 1 ? "invoice" : "invoices"}`} />
         <KpiTile label="Overdue" value={formatCents(b.overdueCents)} tone={b.overdueCents > 0 ? "bad" : undefined} />

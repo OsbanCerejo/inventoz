@@ -18,6 +18,7 @@
 const { Transaction } = require("sequelize");
 const { httpError, recordEvent } = require("../shared/db");
 const R = require("./rules");
+const od = require("../shared/oldData");
 
 const OPEN_WRITE_TYPE = "invoice.header_lines";
 const SOURCES = ["invoice_tracker", "purchasing"];
@@ -872,22 +873,44 @@ const createInvoiceService = ({ sequelize, models, adapter, vendorService }) => 
     };
   };
 
-  /** Archived invoices, newest first, for Purchasing's Restore list. */
-  const listArchived = async ({ search = "", limit = 200 } = {}) => {
+  /**
+   * Archived invoices, newest first, for Purchasing's Restore list. Release 5.1: while old data is hidden, archived
+   * invoices entered before the cut-off are left out too (a search says how many it hid); `old` marks them otherwise.
+   */
+  const listArchived = async ({ search = "", limit = 200 } = {}, { scope = od.SHOW_ALL } = {}) => {
     const s = R.sanitizeString(search);
+    const from = `FROM invoiceTrackerInvoices i
+         LEFT JOIN invoiceTrackerVendors v ON v.id = i.vendorId
+         LEFT JOIN Users u ON u.id = i.archivedBy
+        WHERE i.isArchived = 1 ${s ? "AND (i.invoiceNumber LIKE :like OR i.vendorName LIKE :like OR v.name LIKE :like)" : ""}`;
+    const r = {
+      ...od.params(scope),
+      like: `%${s.replace(/[\\%_]/g, (c) => `\\${c}`)}%`,
+      limit: Math.min(500, Math.max(1, Number(limit) || 200)),
+    };
+    let hiddenOld = 0;
+    if (scope.hideOld && s) {
+      const [{ n }] = await q(`SELECT COUNT(*) AS n ${from} AND NOT (${od.newInvoice("i")})`, r);
+      hiddenOld = Number(n);
+    }
     const rows = await q(
       `SELECT i.id, i.vendorId, COALESCE(v.name, i.vendorName) AS vendorName, i.invoiceNumber,
               DATE_FORMAT(i.orderDate, '%Y-%m-%d') AS orderDate, i.archivedAt, i.updatedAt,
-              COALESCE(u.name, u.username) AS archivedByName
-         FROM invoiceTrackerInvoices i
-         LEFT JOIN invoiceTrackerVendors v ON v.id = i.vendorId
-         LEFT JOIN Users u ON u.id = i.archivedBy
-        WHERE i.isArchived = 1 ${s ? "AND (i.invoiceNumber LIKE :like OR i.vendorName LIKE :like OR v.name LIKE :like)" : ""}
+              COALESCE(u.name, u.username) AS archivedByName, ${od.oldInvoiceColumn("i", scope)} AS isOld
+         ${from}${od.andIf(scope, od.newInvoice("i"))}
         ORDER BY i.archivedAt DESC, i.id DESC
         LIMIT :limit`,
-      { like: `%${s.replace(/[\\%_]/g, (c) => `\\${c}`)}%`, limit: Math.min(500, Math.max(1, Number(limit) || 200)) }
+      r
     );
-    return { items: rows.map((r) => ({ ...r, id: Number(r.id), vendorId: r.vendorId ? Number(r.vendorId) : null })) };
+    return {
+      items: rows.map(({ isOld, ...row }) => ({
+        ...row,
+        id: Number(row.id),
+        vendorId: row.vendorId ? Number(row.vendorId) : null,
+        ...(scope.beforeSql ? { old: Number(isOld) === 1 } : {}),
+      })),
+      ...(scope.hideOld ? { hiddenOld } : {}),
+    };
   };
 
   // The shared rules: the pure helpers and the ones on the legacy models (items, vendor, duplicates, receiving rows).

@@ -37,6 +37,8 @@ export interface Access {
   write: (area: Area) => boolean;
   capability: (name: Capability, need?: "read" | "write") => boolean;
   can: (resource: string, action: string) => boolean;
+  /** Release 5.1: whether old data is hidden (from the features answer; each scoped answer says it again). */
+  oldData?: { hidden: boolean; before: string } | null;
 }
 
 export const buildAccess = (features: Features, perms: PermissionsShape | null | undefined, userId: number | null): Access => ({
@@ -45,4 +47,5 @@ export const buildAccess = (features: Features, perms: PermissionsShape | null |
   write: (area) => areaReadable(features, perms, area) && Boolean(features.areas?.[area]?.write),
   capability: (name, need = "read") => Boolean(features.capabilities?.[name]?.[need]),
   can: (resource, action) => allows(perms, resource, action),
+  oldData: features.oldData ?? null,
 });

@@ -22,6 +22,7 @@ const { httpError } = require("../shared/db");
 const { toDecimal } = require("../shared/money");
 const { createReceivingService } = require("./ReceivingService");
 const { createReceivingQueries } = require("./queries");
+const { SHOW_ALL, describeScope } = require("../flags/oldDataSetting");
 
 const SOURCE = "purchasing";
 
@@ -38,7 +39,8 @@ const friendly = (error) => {
   return error;
 };
 
-const createReceivingRouter = ({ featureFlags, sequelize }) => {
+// Release 5.1: the lists and Differences follow "Show old data"; every answer says whether old data is hidden.
+const createReceivingRouter = ({ featureFlags, sequelize, oldData = null }) => {
   const router = express.Router();
   const receiving = createReceivingService({ sequelize });
   const queries = createReceivingQueries({ sequelize });
@@ -58,6 +60,7 @@ const createReceivingRouter = ({ featureFlags, sequelize }) => {
   const bodyOf = (req) => (req.body && typeof req.body === "object" && !Array.isArray(req.body) ? req.body : {});
   const requestIdOf = (req) => req.get("Idempotency-Key") || bodyOf(req).requestId || null;
   const seesCosts = (req) => can(req.user, "costs", "view");
+  const scopeOf = async () => (oldData ? oldData.scope() : SHOW_ALL);
 
   /** What this person may do on the receiving screens. Display only: every write is checked again. */
   const access = async (req) => {
@@ -65,9 +68,9 @@ const createReceivingRouter = ({ featureFlags, sequelize }) => {
     return { open, canReceive: open, canSeeCosts, canAddItems: open && canEditInvoices };
   };
   const view = async (req, id, result = undefined) => {
-    const a = await access(req);
-    const v = await queries.invoiceView(id, { includeUnitPrices: a.canSeeCosts });
-    return { ...v, access: a, ...(result === undefined ? {} : { result }) };
+    const [a, scope] = await Promise.all([access(req), scopeOf()]);
+    const v = await queries.invoiceView(id, { includeUnitPrices: a.canSeeCosts, scope });
+    return { ...v, access: a, oldData: describeScope(scope), ...(result === undefined ? {} : { result }) };
   };
 
   // ---------------------------------------------------------------------------------------------------------
@@ -99,22 +102,28 @@ const createReceivingRouter = ({ featureFlags, sequelize }) => {
   router.get(
     "/invoices",
     read,
-    wrap((req) =>
-      queries.listInvoices({
-        status: req.query.status,
-        q: req.query.q,
-        vendorId: req.query.vendorId,
-        page: req.query.page,
-        pageSize: req.query.pageSize,
-      })
-    )
+    wrap(async (req) => {
+      const scope = await scopeOf();
+      const out = await queries.listInvoices(
+        {
+          status: req.query.status,
+          q: req.query.q,
+          vendorId: req.query.vendorId,
+          page: req.query.page,
+          pageSize: req.query.pageSize,
+        },
+        { scope }
+      );
+      return { ...out, oldData: describeScope(scope) };
+    })
   );
 
   router.get(
     "/differences",
     read,
-    wrap(async (req) =>
-      queries.differences(
+    wrap(async (req) => {
+      const scope = await scopeOf();
+      const out = await queries.differences(
         {
           vendorId: req.query.vendorId,
           reason: req.query.reason,
@@ -123,9 +132,10 @@ const createReceivingRouter = ({ featureFlags, sequelize }) => {
           page: req.query.page,
           pageSize: req.query.pageSize,
         },
-        { includeUnitPrices: await seesCosts(req) }
-      )
-    )
+        { includeUnitPrices: await seesCosts(req), scope }
+      );
+      return { ...out, oldData: describeScope(scope) };
+    })
   );
 
   router.get("/invoices/:id", read, wrap((req) => view(req, idParam(req))));

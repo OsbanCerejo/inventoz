@@ -12,7 +12,9 @@
 //   waiting      nothing received yet and something above is missing (the page says what)
 //   in_progress  partly received
 //   done         every line received
-// Archived invoices are never listed.
+// Archived invoices are never listed. While old data is hidden (Release 5.1), invoices entered before the cut-off are
+// not listed either (lists, counts and Differences); a search that matches only those says how many it hid. An old
+// invoice still opens by its link, marked old, and can still be received: the switch hides, it never blocks.
 //
 // Unit prices and values only with `includeUnitPrices` (the costs.view permission, decision R5-3). Without them two
 // lines of one SKU are told apart by their label, "line 1 of 2".
@@ -21,6 +23,7 @@ const { QueryTypes } = require("sequelize");
 const { httpError } = require("../shared/db");
 const { isDate, addDays } = require("../ledger/dates");
 const R = require("../invoices/rules");
+const od = require("../shared/oldData");
 
 const STATUSES = ["ready", "waiting", "in_progress", "done"];
 const REASONS = ["short_shipped", "damaged", "backordered", "not_in_carton", "counting_error", "overage"];
@@ -95,12 +98,12 @@ const createReceivingQueries = ({ sequelize }) => {
    * One page of invoices in one list, with how many invoices each list holds under the same search.
    * Filters: status (ready | waiting | in_progress | done, default ready), q (invoice number, vendor or SKU), vendorId.
    */
-  const listInvoices = async (filters = {}) => {
+  const listInvoices = async (filters = {}, { scope = od.SHOW_ALL } = {}) => {
     const status = filters.status || "ready";
     if (!STATUSES.includes(status)) throw httpError(400, `status must be one of: ${STATUSES.join(", ")}.`, "bad_status");
     const { page, pageSize, offset } = paging(filters);
     const where = ["i.isArchived = 0"];
-    const r = {};
+    const r = { ...od.params(scope) };
     const vendorId = vendorIdOf(filters.vendorId);
     if (vendorId) {
       where.push("i.vendorId = :vendorId");
@@ -113,6 +116,14 @@ const createReceivingQueries = ({ sequelize }) => {
       );
       r.q = likeOf(text);
     }
+    let hiddenOld = 0;
+    if (scope.hideOld) {
+      if (text) {
+        const [{ n }] = await q(`SELECT COUNT(*) AS n FROM invoiceTrackerInvoices i WHERE ${where.join(" AND ")} AND NOT (${od.newInvoice("i")})`, r);
+        hiddenOld = Number(n);
+      }
+      where.push(od.newInvoice("i"));
+    }
     const base = where.join(" AND ");
     const [counts] = await q(
       `SELECT ${STATUSES.map((s) => `COALESCE(SUM(CASE WHEN ${STATUS_SQL[s]} THEN 1 ELSE 0 END), 0) AS ${s}`).join(", ")}
@@ -123,7 +134,7 @@ const createReceivingQueries = ({ sequelize }) => {
       `SELECT i.id, i.vendorId, i.vendorName, i.invoiceNumber, i.shipmentStatus, i.itemCheckStatus, i.inboundStatus,
               i.skipQuantityOnInbound AS recordOnly,
               DATE_FORMAT(i.orderDate, '%Y-%m-%d') AS orderDate, DATE_FORMAT(i.receivedDate, '%Y-%m-%d') AS receivedDate,
-              i.inboundCompletedAt, i.reopenedAt,
+              i.inboundCompletedAt, i.reopenedAt, ${od.oldInvoiceColumn("i", scope)} AS isOld,
               (SELECT COUNT(*) FROM invoiceTrackerInvoiceItems x WHERE x.invoiceId = i.id) AS itemCount,
               (SELECT COALESCE(SUM(x.quantity), 0) FROM invoiceTrackerInvoiceItems x WHERE x.invoiceId = i.id) AS unitsOrdered,
               l.lineCount, l.countedLines, l.receivedLines, l.laterLines, l.unitsReceived, l.differenceLines
@@ -166,7 +177,9 @@ const createReceivingQueries = ({ sequelize }) => {
         unitsReceived: Number(row.unitsReceived || 0),
         completedAt: iso(row.inboundCompletedAt),
         reopenedAt: iso(row.reopenedAt),
+        ...(scope.beforeSql ? { old: Number(row.isOld) === 1 } : {}),
       })),
+      ...(scope.hideOld ? { hiddenOld } : {}),
     };
   };
 
@@ -174,17 +187,17 @@ const createReceivingQueries = ({ sequelize }) => {
    * One invoice's receiving: its lines (or, before receiving starts, the lines it will have), what is counted and
    * received, the receipts so far, and whether it can be received.
    */
-  const invoiceView = async (invoiceId, { includeUnitPrices = false, transaction = null } = {}) => {
+  const invoiceView = async (invoiceId, { includeUnitPrices = false, transaction = null, scope = od.SHOW_ALL } = {}) => {
     const id = Number(invoiceId);
     if (!Number.isInteger(id) || id <= 0) throw httpError(400, "Invalid id.", "bad_id");
     const [invoice] = await q(
       `SELECT i.id, i.vendorId, i.vendorName, i.invoiceNumber, i.shipmentStatus, i.itemCheckStatus, i.inboundStatus,
               i.skipQuantityOnInbound, DATE_FORMAT(i.orderDate, '%Y-%m-%d') AS orderDate,
               DATE_FORMAT(i.receivedDate, '%Y-%m-%d') AS receivedDate, i.reopenedAt, i.inboundCompletedAt, i.updatedAt,
-              COALESCE(cu.name, cu.username) AS completedByName
+              COALESCE(cu.name, cu.username) AS completedByName, ${od.oldInvoiceColumn("i", scope)} AS isOld
          FROM invoiceTrackerInvoices i LEFT JOIN Users cu ON cu.id = i.inboundCompletedBy
         WHERE i.id = :id AND i.isArchived = 0`,
-      { id },
+      { id, ...od.params(scope) },
       transaction
     );
     if (!invoice) throw httpError(404, "Invoice not found", "invoice_not_found");
@@ -333,6 +346,7 @@ const createReceivingQueries = ({ sequelize }) => {
         completedAt: iso(invoice.inboundCompletedAt),
         completedByName: invoice.completedByName || null,
         updatedAt: iso(invoice.updatedAt),
+        ...(scope.beforeSql ? { old: Number(invoice.isOld) === 1 } : {}),
       },
       // Whether the receiving lines exist (every edit of the invoice makes them; so does starting). Before, `lines` are
       // the lines receiving will create.
@@ -350,10 +364,11 @@ const createReceivingQueries = ({ sequelize }) => {
    * each reason has under the same filters. Read only. Filters: vendorId, reason, from / to (the receipt's stored
    * date, YYYY-MM-DD), page, pageSize. Values (the difference at the line's unit price) only with includeUnitPrices.
    */
-  const differences = async (filters = {}, { includeUnitPrices = false } = {}) => {
+  const differences = async (filters = {}, { includeUnitPrices = false, scope = od.SHOW_ALL } = {}) => {
     const { page, pageSize, offset } = paging(filters);
     const where = ["i.isArchived = 0", "r.resolutionStatus = 'inbounded'", "COALESCE(r.inboundedQty, 0) <> r.expectedQty"];
-    const r = {};
+    const r = { ...od.params(scope) };
+    if (scope.hideOld) where.push(od.newInvoice("i"));
     const vendorId = vendorIdOf(filters.vendorId);
     if (vendorId) {
       where.push("i.vendorId = :vendorId");
@@ -391,7 +406,7 @@ const createReceivingQueries = ({ sequelize }) => {
     const [{ n }] = await q(`SELECT COUNT(*) AS n ${from} WHERE ${all}`, r);
     const rows = await q(
       `SELECT r.id, r.invoiceId, i.vendorId, i.vendorName, i.invoiceNumber, r.sku, r.itemName, r.unitPrice, r.expectedQty, r.inboundedQty,
-              r.mismatchReason, r.inboundedAt, COALESCE(r.addedRetroactively, 0) AS addedLater, COALESCE(u.name, u.username) AS receivedByName
+              ${od.oldInvoiceColumn("i", scope)} AS isOld, r.mismatchReason, r.inboundedAt, COALESCE(r.addedRetroactively, 0) AS addedLater, COALESCE(u.name, u.username) AS receivedByName
          ${from} LEFT JOIN Users u ON u.id = r.inboundedBy
         WHERE ${all}
         ORDER BY r.inboundedAt DESC, r.id DESC
@@ -423,6 +438,7 @@ const createReceivingQueries = ({ sequelize }) => {
           addedLater: Number(row.addedLater) === 1,
           receivedAt: iso(row.inboundedAt),
           receivedByName: row.receivedByName || null,
+          ...(scope.beforeSql ? { old: Number(row.isOld) === 1 } : {}),
         };
         if (includeUnitPrices) {
           item.unitPriceCents = centsOf(row.unitPrice);

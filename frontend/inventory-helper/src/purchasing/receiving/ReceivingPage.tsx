@@ -8,6 +8,7 @@ import ArrowBackIcon from "@mui/icons-material/ArrowBack";
 import { DataTable, KpiRow, KpiTile, StatusChip, formatCents, receivingStatus, tokens, type Column } from "../ui";
 import { usePurchasingAccess } from "../context";
 import { useLoad } from "../shared/useLoad";
+import { OldRecordNote, OldTag } from "../shared/oldData";
 import { EmptyState, ErrorState, LoadingState } from "../shared/states";
 import { Panel } from "../shared/Panel";
 import { formatDate, formatDateTime, formatLocalDate } from "../shared/dates";
@@ -172,6 +173,7 @@ export default function ReceivingPage() {
         </Typography>
         <StatusChip {...receivingStatus[inv.inboundStatus]} />
         {inv.recordOnly && <StatusChip tone="neutral" label="Record only" />}
+        {inv.old && <OldTag before={v.oldData?.before} />}
       </Box>
       <Typography variant="body2" sx={{ color: tokens.color.muted, mb: 2 }}>
         {inv.vendorName ?? "No vendor"} · Ordered {formatDate(inv.orderDate)}
@@ -187,6 +189,11 @@ export default function ReceivingPage() {
         )}
       </Typography>
 
+      {inv.old && v.oldData?.hidden && (
+        <Box sx={{ mb: 2 }}>
+          <OldRecordNote old={inv.old} oldData={v.oldData} />
+        </Box>
+      )}
       {!v.access.open && (
         <Alert severity="info" sx={{ mb: 2 }}>
           Read only: this invoice is received in the Invoice Tracker. Receiving moves here with Release 5&apos;s opening step.

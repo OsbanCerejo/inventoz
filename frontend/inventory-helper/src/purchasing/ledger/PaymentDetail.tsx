@@ -7,6 +7,7 @@ import ArrowBackIcon from "@mui/icons-material/ArrowBack";
 import { DataTable, KpiRow, KpiTile, StatusChip, formatCents, tokens, type Column } from "../ui";
 import { usePurchasingAccess } from "../context";
 import { useLoad } from "../shared/useLoad";
+import { OldRecordNote, OldTag } from "../shared/oldData";
 import { ErrorState, LoadingState } from "../shared/states";
 import { DetailList, Panel } from "../shared/Panel";
 import { formatDate } from "../shared/dates";
@@ -145,6 +146,7 @@ export default function PaymentDetail({ isAdmin }: { isAdmin: boolean }) {
         </Typography>
         <StatusChip {...(isRefund && t.status === "reversed" ? { tone: "neutral" as const, label: "Undone" } : transactionStatus[t.status])} />
         {t.isLegacy && <StatusChip tone="neutral" label="From the Invoice Tracker" />}
+        {t.old && <OldTag before={t.oldData?.before} />}
       </Box>
       <Typography variant="body2" sx={{ color: tokens.color.muted, mb: 2 }}>
         {canSeeVendors ? (
@@ -158,6 +160,11 @@ export default function PaymentDetail({ isAdmin }: { isAdmin: boolean }) {
         {formatDate(t.date)}
       </Typography>
       {(canApply || canRefund || canReverse || canUnapply) && <NotMovedBanner writeType={wt} />}
+      {t.old && t.oldData?.hidden && (
+        <Box sx={{ mb: 2 }}>
+          <OldRecordNote old={t.old} oldData={t.oldData} />
+        </Box>
+      )}
       {t.status !== "posted" && (
         <Alert severity="warning" sx={{ mb: 2 }}>
           {t.status === "failed" ? `Failed on ${formatDate(t.failedOn)}` : isRefund ? `Undone on ${formatDate(t.reversedOn)}` : `Reversed on ${formatDate(t.reversedOn)}`}

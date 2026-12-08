@@ -7,6 +7,7 @@ import ArrowBackIcon from "@mui/icons-material/ArrowBack";
 import { StatusChip, tokens } from "../ui";
 import { usePurchasingAccess } from "../context";
 import { useLoad } from "../shared/useLoad";
+import { shortDay } from "../shared/dates";
 import { ErrorState, LoadingState } from "../shared/states";
 import { formatLocalDate } from "../shared/dates";
 import { vendorApi } from "./vendorApi";
@@ -105,7 +106,8 @@ export default function VendorDetail() {
           </Typography>
         )}
         <Typography variant="caption" sx={{ color: tokens.color.muted, display: "block", mt: 0.5 }}>
-          {v.counts.invoices} invoice{v.counts.invoices === 1 ? "" : "s"} · {v.counts.activeContacts} active contact{v.counts.activeContacts === 1 ? "" : "s"} ·{" "}
+          {v.counts.invoices} invoice{v.counts.invoices === 1 ? "" : "s"}
+          {access.oldData?.hidden ? ` entered from ${shortDay(access.oldData.before)} on` : ""} · {v.counts.activeContacts} active contact{v.counts.activeContacts === 1 ? "" : "s"} ·{" "}
           {v.counts.activeAddresses} address{v.counts.activeAddresses === 1 ? "" : "es"} · {v.counts.documents} document{v.counts.documents === 1 ? "" : "s"}
         </Typography>
       </Box>

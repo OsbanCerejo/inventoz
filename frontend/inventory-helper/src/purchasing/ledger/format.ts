@@ -118,4 +118,6 @@ export const STATEMENT_KINDS: Record<string, string> = {
   // Decision R2-3: the part of a payment or credit that went to invoices archived since; added back so the
   // statement ends at what is owed while the payment keeps its full amount.
   applied_to_archived: "Part applied to archived invoices",
+  // Release 5.1: the same for invoices entered before Dec 8 while old data is hidden.
+  applied_to_old: "Part applied to old invoices (hidden)",
 };

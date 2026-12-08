@@ -5,6 +5,7 @@ import { Link as RouterLink, useNavigate, useSearchParams } from "react-router-d
 import { Alert, Box, Button, Link, Typography } from "@mui/material";
 import { DataTable, FilterBar, StatusChip, receivingStatus, tokens, type Column } from "../ui";
 import { useLoad } from "../shared/useLoad";
+import { HiddenSearchLine, OldDataHiddenNote, OldTag } from "../shared/oldData";
 import { ErrorState } from "../shared/states";
 import { SectionHeader } from "../shared/Panel";
 import { Pager } from "../shared/Pager";
@@ -94,6 +95,7 @@ export default function ReceivingList() {
             {i.recordOnly && <StatusChip tone="neutral" label="Record only" title="Receiving records the items without changing stock." />}
             {i.differenceLines > 0 && <StatusChip tone="warn" label={`${i.differenceLines} with a difference`} />}
             {i.laterLines > 0 && <StatusChip tone="neutral" label={`${i.laterLines} added later`} />}
+            {i.old && <OldTag />}
             {i.notReadyReasons.length > 0 && (
               <Typography variant="caption" sx={{ color: tokens.color.muted, display: "block" }}>
                 {notReadyText(i.notReadyReasons)}
@@ -131,6 +133,11 @@ export default function ReceivingList() {
           Read only for now: invoices are received in the Invoice Tracker. These pages show their progress.
         </Alert>
       )}
+      {data?.oldData?.hidden && (
+        <Box sx={{ mb: 1.5 }}>
+          <OldDataHiddenNote oldData={data.oldData} />
+        </Box>
+      )}
       <FilterBar
         views={LIST_VIEWS.map((v) => ({ key: v.key, label: v.label, count: data?.counts?.[v.key] }))}
         view={status}
@@ -154,6 +161,7 @@ export default function ReceivingList() {
               onRowClick={(i) => navigate(`/purchasing/receiving/${i.invoiceId}`)}
               empty={q ? "No invoices match. Clear the search or pick another list." : view.empty}
             />
+            <HiddenSearchLine count={data?.hiddenOld} oldData={data?.oldData} />
             {data && <Pager page={data.page} pageSize={data.pageSize} total={data.total} onPage={(p) => setParam({ page: p > 1 ? String(p) : "" })} />}
           </>
         )}

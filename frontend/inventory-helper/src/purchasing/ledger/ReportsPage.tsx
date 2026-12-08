@@ -8,6 +8,8 @@ import ErrorIcon from "@mui/icons-material/Error";
 import { DataTable, formatCents, tokens, type Column } from "../ui";
 import { toApiError, type ApiError } from "../http";
 import { useLoad } from "../shared/useLoad";
+import { usePurchasingAccess } from "../context";
+import { OldDataHiddenNote } from "../shared/oldData";
 import { ErrorState, LoadingState } from "../shared/states";
 import { Panel, SectionHeader } from "../shared/Panel";
 import { DateInput } from "../shared/fields";
@@ -23,10 +25,15 @@ const isDate = (s: string) => /^\d{4}-\d{2}-\d{2}$/.test(s);
 type AgingRow = AgingReport["vendors"][number];
 
 export default function ReportsPage() {
+  const access = usePurchasingAccess();
   return (
     <Box>
       <SectionHeader title="Reports" description="Aging, integrity checks, vendor statements and exports. Figures come from the ledger, never typed totals." />
       <Box sx={{ display: "grid", gap: 2 }}>
+        <OldDataHiddenNote
+          oldData={access.oldData}
+          extra="That goes for the aging, the statement and the exports (their control total says so). The integrity checks always cover everything."
+        />
         <AgingPanel />
         <ControlsPanel />
         <NightlyPanel />

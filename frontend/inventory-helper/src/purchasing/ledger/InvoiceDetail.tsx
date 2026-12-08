@@ -10,6 +10,7 @@ import EditIcon from "@mui/icons-material/Edit";
 import { DataTable, KpiRow, KpiTile, StatusChip, formatCents, tokens, type Column } from "../ui";
 import { usePurchasingAccess } from "../context";
 import { useLoad } from "../shared/useLoad";
+import { OldRecordNote, OldTag } from "../shared/oldData";
 import { ErrorState, LoadingState } from "../shared/states";
 import { DetailList, Panel } from "../shared/Panel";
 import { formatDate, formatLocalDate } from "../shared/dates";
@@ -197,6 +198,7 @@ export default function InvoiceDetail({ isAdmin }: { isAdmin: boolean }) {
         <StatusChip {...invoiceStatus[d.status]} />
         {d.isArchived && <StatusChip tone="neutral" label="Archived" />}
         {d.migrated && <StatusChip tone="neutral" label="Brought over from the Invoice Tracker" />}
+        {d.old && <OldTag before={d.oldData?.before} />}
       </Box>
       <Typography variant="body2" sx={{ color: tokens.color.muted, mb: 2 }}>
         {vendor && access.read("vendors") ? (
@@ -237,6 +239,12 @@ export default function InvoiceDetail({ isAdmin }: { isAdmin: boolean }) {
       )}
 
       {(canPay || canHold) && <NotMovedBanner writeType="payments.record" />}
+
+      {d.old && d.oldData?.hidden && (
+        <Box sx={{ mb: 2 }}>
+          <OldRecordNote old={d.old} oldData={d.oldData} />
+        </Box>
+      )}
 
       {d.isArchived && (
         <Alert severity="info" sx={{ mb: 2 }} data-testid="archived-note">

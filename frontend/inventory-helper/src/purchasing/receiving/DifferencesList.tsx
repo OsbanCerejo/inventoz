@@ -7,6 +7,7 @@ import { Box, Button, Link, Typography } from "@mui/material";
 import ArrowBackIcon from "@mui/icons-material/ArrowBack";
 import { DataTable, KpiRow, KpiTile, StatusChip, formatCents, tokens, type Column } from "../ui";
 import { useLoad } from "../shared/useLoad";
+import { OldDataHiddenNote, OldTag } from "../shared/oldData";
 import { ErrorState } from "../shared/states";
 import { SectionHeader } from "../shared/Panel";
 import { DateInput, SelectField } from "../shared/fields";
@@ -66,6 +67,7 @@ export default function DifferencesList() {
             <Typography variant="caption" sx={{ display: "block", color: tokens.color.muted }}>
               {i.vendorName ?? "—"}
             </Typography>
+            {i.old && <OldTag />}
           </Box>
         ),
       },
@@ -134,6 +136,11 @@ export default function DifferencesList() {
         title="Differences"
         description="Received lines where what arrived differs from the invoice, with the reason given when they were counted. Read only: a claim or a credit from the vendor is recorded on the invoice."
       />
+      {data?.oldData?.hidden && (
+        <Box sx={{ mb: 1.5 }}>
+          <OldDataHiddenNote oldData={data.oldData} />
+        </Box>
+      )}
       {data && (
         <Box sx={{ mb: 2 }}>
           <KpiRow>

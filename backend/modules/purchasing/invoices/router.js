@@ -13,6 +13,7 @@
 const express = require("express");
 const { guard, can } = require("../shared/access");
 const { httpError } = require("../shared/db");
+const { SHOW_ALL, describeScope } = require("../flags/oldDataSetting");
 
 const MAX_CENTS = 100000000; // $1,000,000, the Invoice Tracker's limit
 const MAX_LINES = 500;
@@ -67,8 +68,9 @@ const fromView = (v) => ({
   items: v.lines.map((l) => ({ sku: l.sku, quantity: l.quantity, unitPrice: l.unitPriceCents / 100 })),
 });
 
-const createInvoiceEntryRouter = ({ featureFlags, invoices }) => {
+const createInvoiceEntryRouter = ({ featureFlags, invoices, oldData = null }) => {
   const router = express.Router();
+  const scopeOf = async () => (oldData ? oldData.scope() : SHOW_ALL);
   const g = (need, resource, action) => guard(featureFlags, { area: "invoices", need, resource, action });
   const wrap = (fn) => async (req, res, next) => {
     try {
@@ -103,7 +105,16 @@ const createInvoiceEntryRouter = ({ featureFlags, invoices }) => {
     }))
   );
 
-  router.get("/invoices/archived", g("read", "invoices", "archive"), wrap((req) => invoices.listArchived({ search: req.query.search, limit: req.query.limit })));
+  // Release 5.1: follows "Show old data" like the other lists.
+  router.get(
+    "/invoices/archived",
+    g("read", "invoices", "archive"),
+    wrap(async (req) => {
+      const scope = await scopeOf();
+      const out = await invoices.listArchived({ search: req.query.search, limit: req.query.limit }, { scope });
+      return { ...out, oldData: describeScope(scope) };
+    })
+  );
 
   // The invoice as the form edits it; archived ones too (read only), so Restore can send their save stamp. For whoever
   // may edit or archive invoices.

@@ -12,8 +12,9 @@ const { createReceivingRouter } = require("../receiving/router");
 const { createDocumentsRouter } = require("../documents/router");
 const { createInvoiceEntryRouter } = require("../invoices/router");
 const fieldCipher = require("../../../core/crypto/fieldCipher");
+const { createOldDataSetting, describeScope } = require("../flags/oldDataSetting");
 
-const createRouter = ({ featureFlags, authority, sequelize, invoices = null }) => {
+const createRouter = ({ featureFlags, authority, sequelize, invoices = null, oldData = createOldDataSetting({ sequelize }) }) => {
   const router = express.Router();
 
   router.use(auth);
@@ -31,7 +32,8 @@ const createRouter = ({ featureFlags, authority, sequelize, invoices = null }) =
       Object.values(all).forEach((a) => {
         writeAuthority[a.writeType] = a.owner;
       });
-      return res.json({ ...described, writeAuthority });
+      // Release 5.1: whether old data (entered before the cut-off date) is hidden, for the screens' notes and tags.
+      return res.json({ ...described, writeAuthority, oldData: describeScope(await oldData.scope()) });
     } catch (error) {
       return next(error);
     }
@@ -52,10 +54,15 @@ const createRouter = ({ featureFlags, authority, sequelize, invoices = null }) =
   // so an area can always be turned back off.
   router.get("/settings/flags", adminAuth, async (req, res, next) => {
     try {
-      const [flags, writeAuthority, last] = await Promise.all([featureFlags.getFlags(), authority.getAll(), lastFlagChanges()]);
+      const [flags, writeAuthority, last, old] = await Promise.all([featureFlags.getFlags(), authority.getAll(), lastFlagChanges(), oldData.describe()]);
       const withLast = Object.fromEntries(Object.entries(flags).map(([k, f]) => [k, { ...f, lastChange: last.get(k) || null }]));
       // encryption: a yes/no only, never anything about the key itself.
-      res.json({ flags: withLast, writeAuthority, environment: { ...featureFlags.environment(), encryption: { available: fieldCipher.isAvailable() } } });
+      res.json({
+        flags: withLast,
+        writeAuthority,
+        oldData: old,
+        environment: { ...featureFlags.environment(), encryption: { available: fieldCipher.isAvailable() } },
+      });
     } catch (error) {
       next(error);
     }
@@ -70,8 +77,18 @@ const createRouter = ({ featureFlags, authority, sequelize, invoices = null }) =
     }
   });
 
+  // "Show old data" (Release 5.1): one system-wide switch, admin only, with a reason, in the settings history.
+  router.put("/settings/old-data", adminAuth, async (req, res, next) => {
+    try {
+      const { show, reason } = req.body || {};
+      res.json(await oldData.set({ show, reason }, req.user));
+    } catch (error) {
+      next(error);
+    }
+  });
+
   // Work-package routers. Each checks its own flag area and permissions on every route (shared/access.js).
-  const deps = { featureFlags, authority, sequelize };
+  const deps = { featureFlags, authority, sequelize, oldData };
   router.use("/vendors", createVendorsRouter(deps));
   router.use("/documents", createDocumentsRouter(deps));
   router.use("/receiving", createReceivingRouter(deps));

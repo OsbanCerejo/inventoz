@@ -17,8 +17,9 @@ const { httpError } = require("../shared/db");
 const { createLedger, createControlRuns } = require("./public");
 const { createLedgerExports } = require("./exports");
 const { isDate } = require("./dates");
+const { SHOW_ALL, describeScope } = require("../flags/oldDataSetting");
 
-const createLedgerRouter = ({ featureFlags, authority, sequelize }) => {
+const createLedgerRouter = ({ featureFlags, authority, sequelize, oldData = null }) => {
   const router = express.Router();
   const ledger = createLedger({ sequelize, authority });
   const q = ledger.query;
@@ -43,6 +44,16 @@ const createLedgerRouter = ({ featureFlags, authority, sequelize }) => {
     const body = req.body && typeof req.body === "object" && !Array.isArray(req.body) ? req.body : {};
     return { ...body, ...extra, requestId: req.get("Idempotency-Key") || body.requestId };
   };
+  // "Show old data" (Release 5.1): the reads behind screens, reports and exports follow the setting; each answer says
+  // what it shows (oldData). The control checks and the nightly runs never do: they always cover everything.
+  const scopeOf = async () => (oldData ? oldData.scope() : SHOW_ALL);
+  const withOld = (out, scope) => ({ ...out, oldData: describeScope(scope) });
+  const scoped = (fn) =>
+    wrap(async (req, res) => {
+      const scope = await scopeOf();
+      return withOld(await fn(req, scope), scope);
+    });
+
   const asOfOf = (req) => {
     const d = req.query.asOf;
     if (d !== undefined && !isDate(d)) throw httpError(400, "asOf must be a date like 2026-12-04.", "bad_date");
@@ -85,11 +96,11 @@ const createLedgerRouter = ({ featureFlags, authority, sequelize }) => {
   };
 
   // ---------- invoices ----------
-  router.get("/invoices", g("invoices", "read", "payments", "view"), wrap((req) => q.listInvoices(req.query)));
+  router.get("/invoices", g("invoices", "read", "payments", "view"), scoped((req, scope) => q.listInvoices(req.query, { scope })));
   router.get(
     "/invoices/:id",
     g("invoices", "read", "payments", "view"),
-    wrap(async (req) => q.invoiceDetail(idParam(req), { asOf: asOfOf(req), includeUnitPrices: await can(req.user, "costs", "view") }))
+    scoped(async (req, scope) => q.invoiceDetail(idParam(req), { asOf: asOfOf(req), includeUnitPrices: await can(req.user, "costs", "view"), scope }))
   );
   router.post("/invoices/:id/terms", g("invoices", "write", "payments", "record"), wrap((req) => ledger.captureTerms(input(req, { invoiceId: idParam(req) }), req.user)));
   router.post("/invoices/:id/schedule", g("invoices", "write", "payments", "record"), wrap((req) => ledger.reschedule(input(req, { invoiceId: idParam(req) }), req.user)));
@@ -109,8 +120,8 @@ const createLedgerRouter = ({ featureFlags, authority, sequelize }) => {
   router.post("/invoices/:id/basis-date", g("invoices", "write", "payments", "record"), wrap((req) => ledger.syncBasisDate(input(req, { invoiceId: idParam(req) }), req.user)));
 
   // ---------- payments, credits, refunds, holds ----------
-  router.get("/payments", g("payments", "read", "payments", "view"), wrap((req) => q.listTransactions(req.query)));
-  router.get("/payments/:id", g("payments", "read", "payments", "view"), wrap((req) => q.transactionDetail(idParam(req))));
+  router.get("/payments", g("payments", "read", "payments", "view"), scoped((req, scope) => q.listTransactions(req.query, { scope })));
+  router.get("/payments/:id", g("payments", "read", "payments", "view"), scoped((req, scope) => q.transactionDetail(idParam(req), { scope })));
   router.post(
     "/payments",
     g("payments", "write", "payments", "record"),
@@ -200,18 +211,18 @@ const createLedgerRouter = ({ featureFlags, authority, sequelize }) => {
   );
 
   // ---------- balances, statements, dashboard, reports ----------
-  router.get("/balances/vendors/:id", g("payments", "read", "payments", "view"), wrap((req) => q.vendorBalance(idParam(req), { asOf: asOfOf(req) })));
+  router.get("/balances/vendors/:id", g("payments", "read", "payments", "view"), scoped((req, scope) => q.vendorBalance(idParam(req), { asOf: asOfOf(req), scope })));
   router.get(
     "/statements/vendors/:id",
     g("reports", "read", "payments", "view"),
-    wrap((req) => q.statement(idParam(req), { from: req.query.from, to: req.query.to }))
+    scoped((req, scope) => q.statement(idParam(req), { from: req.query.from, to: req.query.to, scope }))
   );
   router.get(
     "/dashboard",
     g("overview", "read", "payments", "view"),
-    wrap((req) => q.dashboard({ today: req.query.today, paidDays: req.query.paidDays === undefined ? 30 : Number(req.query.paidDays) }))
+    scoped((req, scope) => q.dashboard({ today: req.query.today, paidDays: req.query.paidDays === undefined ? 30 : Number(req.query.paidDays), scope }))
   );
-  router.get("/reports/aging", g("reports", "read", "payments", "view"), wrap((req) => q.aging({ asOf: asOfOf(req), vendorId: req.query.vendorId })));
+  router.get("/reports/aging", g("reports", "read", "payments", "view"), scoped((req, scope) => q.aging({ asOf: asOfOf(req), vendorId: req.query.vendorId, scope })));
   router.get("/reports/controls", g("reports", "read", "payments", "view"), wrap((req) => q.controls({ today: req.query.today })));
   // The nightly runs of the same checks (Release 2 part 8), newest first. Read-only: only the nightly job runs them.
   router.get("/reports/controls/nightly", g("reports", "read", "payments", "view"), wrap((req) => nightly.list({ limit: req.query.limit })));
@@ -224,7 +235,7 @@ const createLedgerRouter = ({ featureFlags, authority, sequelize }) => {
       ["from", "to"].forEach((k) => {
         if (filters[k] !== undefined && !isDate(filters[k])) throw httpError(400, `${k} must be a date.`, "bad_date");
       });
-      const out = await fn(filters);
+      const out = await fn(filters, await scopeOf());
       res.setHeader("Content-Type", "text/csv; charset=utf-8");
       res.setHeader("Content-Disposition", `attachment; filename="${name}-${out.asOf || q.today()}.csv"`);
       res.setHeader("Cache-Control", "no-store");

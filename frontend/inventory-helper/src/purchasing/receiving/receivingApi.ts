@@ -3,6 +3,7 @@
 // opening step). Unit prices and values come only to people who may see costs. Each write answers with the invoice's
 // receiving page as it is after the save.
 import { get, post, qs, withKey } from "../http";
+import type { OldDataScope } from "../shared/oldData";
 
 export type ListStatus = "ready" | "waiting" | "in_progress" | "done";
 export type NotReadyReason = "shipment_not_received" | "items_not_checked" | "no_items";
@@ -37,6 +38,8 @@ export interface ReceivingListItem {
   unitsReceived: number;
   completedAt: string | null;
   reopenedAt: string | null;
+  /** Release 5.1: entered before the cut-off day (when the server knows it). */
+  old?: boolean;
 }
 
 export interface ReceivingList {
@@ -46,6 +49,9 @@ export interface ReceivingList {
   total: number;
   counts: Record<ListStatus, number>;
   items: ReceivingListItem[];
+  oldData?: OldDataScope;
+  /** While old data is hidden: how many old invoices the search also matched. */
+  hiddenOld?: number;
 }
 
 export interface ReceivingLine {
@@ -93,6 +99,7 @@ export interface ReceivingView {
     completedAt: string | null;
     completedByName: string | null;
     updatedAt: string | null;
+    old?: boolean;
   };
   /** The receiving lines exist (every edit of the invoice makes them; so does Start receiving). */
   started: boolean;
@@ -113,6 +120,7 @@ export interface ReceivingView {
   };
   receipts: Array<{ batchId: number; receivedAt: string | null; receivedByName: string | null; lines: number; units: number }>;
   access: ReceivingAccess;
+  oldData?: OldDataScope;
   result?: Record<string, unknown> & { replayed?: boolean };
 }
 
@@ -133,6 +141,7 @@ export interface DifferenceItem {
   receivedByName: string | null;
   unitPriceCents?: number;
   differenceValueCents?: number;
+  old?: boolean;
 }
 
 export interface Differences {
@@ -141,6 +150,7 @@ export interface Differences {
   total: number;
   byReason: Array<{ reason: string; lines: number; unitsShort: number; unitsOver: number }>;
   items: DifferenceItem[];
+  oldData?: OldDataScope;
 }
 
 export interface LaterItemInput {

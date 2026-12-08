@@ -9,6 +9,7 @@ import AddIcon from "@mui/icons-material/Add";
 import { DataTable, FilterBar, KpiRow, KpiTile, StatusChip, formatCents, tokens, type Column } from "../ui";
 import { usePurchasingAccess } from "../context";
 import { useLoad } from "../shared/useLoad";
+import { HiddenSearchLine, OldDataHiddenNote, OldTag } from "../shared/oldData";
 import { ErrorState } from "../shared/states";
 import { SectionHeader } from "../shared/Panel";
 import { SelectField } from "../shared/fields";
@@ -168,6 +169,7 @@ export default function InvoiceList() {
             {i.needsResync && !i.isArchived && <StatusChip tone="warn" label="Total changed" title="The total changed after the schedule was set. Open the invoice to decide whether the difference is owed." />}
             {i.balanceUnconfirmed && <StatusChip tone="neutral" label="Balance unconfirmed" />}
             {i.isArchived && <StatusChip tone="neutral" label="Archived" />}
+            {i.old && <OldTag />}
           </Box>
         ),
       },
@@ -202,6 +204,11 @@ export default function InvoiceList() {
         }
       />
       {canPay && <NotMovedBanner writeType="payments.record" />}
+      {data?.oldData?.hidden && (
+        <Box sx={{ mb: 1.5 }}>
+          <OldDataHiddenNote oldData={data.oldData} />
+        </Box>
+      )}
       {data && (
         <Box sx={{ mb: 2 }}>
           <KpiRow>
@@ -261,6 +268,7 @@ export default function InvoiceList() {
             onRowClick={(i) => navigate(`/purchasing/invoices/${i.invoiceId}`)}
             empty={q || vendorId || view ? "No invoices match. Clear the search or pick another view." : entry.open ? "No invoices yet. Add one with New invoice." : "No invoices yet. Invoices entered in the Invoice Tracker appear here."}
           />
+          <HiddenSearchLine count={data?.hiddenOld} oldData={data?.oldData} />
           {data && <Pager page={data.page} pageSize={data.pageSize} total={data.total} onPage={(p) => setParam({ page: p > 1 ? String(p) : "" })} />}
         </>
       )}

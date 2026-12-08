@@ -10,6 +10,7 @@ const { normalizeEmail } = require("../../../core/contact/email");
 const v = require("./validate");
 const { normalizeVendorName, displayVendorName, similarityKeys, vendorCodeFor, codeSql, checkCustomCode } = require("./names");
 const { vendorColumns, BUMP_UPDATED_AT, lockVendor, requireVendor, assertNotMerged, serializeVendor, iso } = require("./common");
+const od = require("../shared/oldData");
 
 const PAYMENT_METHODS = ["ach", "wire", "check", "card", "zelle", "paypal", "cash", "other"];
 const CREATE_STATUSES = ["prospective", "active"];
@@ -72,8 +73,11 @@ const FIELD_PARSERS = {
 const META_KEYS = new Set(["expectedUpdatedAt", "confirmNotDuplicate", "requestId"]);
 const SENSITIVE_INPUT = new Set(["taxId", "taxIdEncrypted", "taxIdLast4"]);
 
-const createVendorService = ({ sequelize }) => {
+// Release 5.1: the invoice counts on the vendor list, the vendor page and the CSV follow "Show old data" (OD-4: vendors
+// stay, their counts include new invoices only while old data is hidden). Given no oldData, everything counts.
+const createVendorService = ({ sequelize, oldData = null }) => {
   const q = (sql, replacements, transaction) => sequelize.query(sql, { replacements, transaction });
+  const scopeOf = async () => (oldData ? oldData.scope() : od.SHOW_ALL);
 
   const refuseUnknown = (body, allowed) => {
     Object.keys(body || {}).forEach((key) => {
@@ -245,14 +249,15 @@ const createVendorService = ({ sequelize }) => {
   const get = async (vendorId, { transaction } = {}) => {
     const row = await requireVendor(sequelize, vendorId, { transaction });
     const aliases = (await loadAliases([Number(row.id)], transaction)).get(Number(row.id)) || [];
+    const scope = await scopeOf();
     const [[counts]] = await q(
       `SELECT
-         (SELECT COUNT(*) FROM invoiceTrackerInvoices WHERE vendorId = :id) AS invoices,
+         (SELECT COUNT(*) FROM invoiceTrackerInvoices i WHERE i.vendorId = :id${od.andIf(scope, od.newInvoice("i"))}) AS invoices,
          (SELECT COUNT(*) FROM vendorContacts WHERE vendorId = :id AND status = 'active') AS activeContacts,
          (SELECT COUNT(*) FROM vendorAddresses WHERE vendorId = :id AND status = 'active') AS activeAddresses,
          (SELECT COUNT(*) FROM vendorNotes WHERE vendorId = :id AND deletedAt IS NULL) AS notes,
          (SELECT COUNT(*) FROM purchasingDocuments WHERE vendorId = :id AND deletedAt IS NULL) AS documents`,
-      { id: row.id },
+      { id: row.id, ...od.params(scope) },
       transaction
     );
     const [merged] = await q("SELECT id, vendorCode, name FROM invoiceTrackerVendors WHERE mergedIntoVendorId = :id ORDER BY id", { id: row.id }, transaction);
@@ -265,7 +270,8 @@ const createVendorService = ({ sequelize }) => {
 
   const list = async (query = {}) => {
     const where = [];
-    const repl = {};
+    const scope = await scopeOf();
+    const repl = { ...od.params(scope) };
     const status = String(query.status || "").trim();
     if (status && status !== "all") {
       const wanted = status.split(",").map((s) => s.trim()).filter(Boolean);
@@ -297,7 +303,7 @@ const createVendorService = ({ sequelize }) => {
     const [[{ total }]] = await q(`SELECT COUNT(*) AS total FROM invoiceTrackerVendors v ${whereSql}`, repl);
     const [rows] = await q(
       `SELECT ${vendorColumns("v")}, (v.taxIdEncrypted IS NOT NULL) AS hasTaxId,
-              (SELECT COUNT(*) FROM invoiceTrackerInvoices i WHERE i.vendorId = v.id) AS invoiceCount
+              (SELECT COUNT(*) FROM invoiceTrackerInvoices i WHERE i.vendorId = v.id${od.andIf(scope, od.newInvoice("i"))}) AS invoiceCount
          FROM invoiceTrackerVendors v ${whereSql}
         ORDER BY ${SORTS[sortKey]} ${dir}, v.id ${dir}
         LIMIT :limit OFFSET :offset`,

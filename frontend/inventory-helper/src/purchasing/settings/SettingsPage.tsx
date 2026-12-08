@@ -5,12 +5,13 @@ import { Alert, AlertTitle, Box, Button, Typography } from "@mui/material";
 import { DataTable, StatusChip, tokens, type Column } from "../ui";
 import { Panel, SectionHeader } from "../shared/Panel";
 import { ErrorState, LoadingState } from "../shared/states";
-import { formatDateTime } from "../shared/dates";
+import { formatDate, formatDateTime, shortDay } from "../shared/dates";
 import { useLoad } from "../shared/useLoad";
 import { usePurchasingAccess } from "../context";
 import { AUDIENCE_LABELS, MODE_LABELS, MODE_TONE, OWNER_TEXT, SETTING_ROWS, WRITE_TYPE_LABELS, type SettingRow } from "./format";
 import { settingsApi, type AppUser, type AuthorityRow, type Flag, type KeyState } from "./settingsApi";
 import { FlagDrawer } from "./FlagDrawer";
+import { OldDataDrawer } from "./OldDataDrawer";
 
 type Row = SettingRow & { flag: Flag | null };
 
@@ -28,6 +29,7 @@ export default function SettingsPage({ onChanged }: { onChanged: () => void }) {
     setDrawerOpen(true);
   };
   const [saved, setSaved] = useState<string | null>(null);
+  const [oldOpen, setOldOpen] = useState(false);
 
   // The server reports a missing encryption key only on bank-details requests, which need Vendors and bank
   // details to be on for this admin. Checked then; otherwise the page explains what to expect.
@@ -184,6 +186,32 @@ export default function SettingsPage({ onChanged }: { onChanged: () => void }) {
         </Box>
       </Panel>
 
+      {s.oldData && (
+        <Panel
+          title="Old data"
+          subtitle={`Invoices entered before ${formatDate(s.oldData.before)} came from the Invoice Tracker. Hide them for a clean slate; nothing is deleted.`}
+        >
+          <Box sx={{ display: "flex", alignItems: "flex-start", gap: 2, flexWrap: "wrap" }} data-testid="old-data-setting">
+            <Box sx={{ flex: 1, minWidth: 220 }}>
+              <StatusChip tone={s.oldData.show ? "neutral" : "info"} label={s.oldData.show ? "Old data shown" : "Old data hidden"} />
+              <Typography variant="body2" sx={{ mt: 1 }}>
+                {s.oldData.show
+                  ? `Everyone sees invoices entered before ${formatDate(s.oldData.before)}, tagged "Before ${shortDay(s.oldData.before)}".`
+                  : `Lists, receiving, totals, vendor balances, statements, reports and exports leave out invoices entered before ${formatDate(s.oldData.before)} and what belongs only to them. They still open from a link.`}
+              </Typography>
+              <Typography variant="caption" sx={{ color: tokens.color.muted, display: "block", mt: 0.5 }}>
+                {s.oldData.lastChange
+                  ? `${formatDateTime(s.oldData.lastChange.at)}. ${s.oldData.lastChange.userId === null ? "Changed" : `By ${who(s.oldData.lastChange.userId)}`}${s.oldData.lastChange.reason ? `: ${s.oldData.lastChange.reason}` : ""}`
+                  : "Not changed yet: shown, as when Release 5.1 was installed."}
+              </Typography>
+            </Box>
+            <Button variant="outlined" size="small" onClick={() => setOldOpen(true)}>
+              {s.oldData.show ? "Hide old data" : "Show old data"}
+            </Button>
+          </Box>
+        </Panel>
+      )}
+
       <Panel title="Bank details" subtitle="Bank details also need the server's encryption key.">
         {keyState === "missing" ? (
           <Alert severity="warning" data-testid="banking-key">
@@ -234,6 +262,16 @@ export default function SettingsPage({ onChanged }: { onChanged: () => void }) {
         onClose={() => setDrawerOpen(false)}
         onSaved={() => {
           if (target) setSaved(`${target.row.label} saved.`);
+          settings.reload();
+          onChanged();
+        }}
+      />
+      <OldDataDrawer
+        open={oldOpen}
+        setting={s.oldData ?? null}
+        onClose={() => setOldOpen(false)}
+        onSaved={(show) => {
+          setSaved(show ? "Old data is shown again." : "Old data is hidden.");
           settings.reload();
           onChanged();
         }}

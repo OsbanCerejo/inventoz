@@ -11,8 +11,8 @@ const { createBankingService } = require("./bankingService");
 const { createMergeService } = require("./mergeService");
 const { createNotesService } = require("./notesService");
 
-const createVendorServices = ({ sequelize }) => {
-  const vendors = createVendorService({ sequelize });
+const createVendorServices = ({ sequelize, oldData = null }) => {
+  const vendors = createVendorService({ sequelize, oldData });
   const banking = createBankingService({ sequelize });
   return {
     vendors,

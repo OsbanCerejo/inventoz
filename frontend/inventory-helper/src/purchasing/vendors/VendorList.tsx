@@ -9,6 +9,7 @@ import { DataTable, FilterBar, StatusChip, tokens, type Column } from "../ui";
 import { usePurchasingAccess } from "../context";
 import { toApiError, type ApiError } from "../http";
 import { useLoad } from "../shared/useLoad";
+import { shortDay } from "../shared/dates";
 import { ErrorState, EmptyState } from "../shared/states";
 import { SectionHeader } from "../shared/Panel";
 import { SelectField } from "../shared/fields";
@@ -128,10 +129,16 @@ export default function VendorList() {
         render: (r) => (r.invoiceEmail ? <Box component="span" sx={{ overflowWrap: "anywhere" }}>{r.invoiceEmail}</Box> : "—"),
       },
       { key: "method", label: "Pays by", render: (r) => (r.preferredPaymentMethod ? PAYMENT_METHOD_LABELS[r.preferredPaymentMethod] ?? r.preferredPaymentMethod : "—") },
-      { key: "invoices", label: "Invoices", align: "right", render: (r) => r.invoiceCount },
+      {
+        key: "invoices",
+        // Release 5.1: while old data is hidden, only invoices entered from the cut-off day on are counted.
+        label: access.oldData?.hidden ? `Invoices since ${shortDay(access.oldData.before)}` : "Invoices",
+        align: "right",
+        render: (r) => r.invoiceCount,
+      },
       { key: "updated", label: "Changed", render: (r) => formatLocalDate(r.updatedAt) },
     ],
-    [lookups.categories]
+    [lookups.categories, access.oldData]
   );
 
   const exportCsv = async () => {

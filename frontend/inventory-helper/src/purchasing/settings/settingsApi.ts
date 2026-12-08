@@ -30,9 +30,18 @@ export interface AuthorityRow {
   changedAt: string | null;
 }
 
+/** Release 5.1 "Show old data": one system-wide setting. show = false hides what was entered before `before`. */
+export interface OldDataSetting {
+  show: boolean;
+  before: string;
+  lastChange: { reason: string | null; userId: number | null; at: string | null } | null;
+}
+
 export interface SettingsFlags {
   flags: Record<string, Flag>;
   writeAuthority: Record<string, AuthorityRow>;
+  /** Missing from a server without Release 5.1. */
+  oldData?: OldDataSetting;
   environment: { enabled: boolean; writes: boolean; encryption?: { available: boolean } };
 }
 
@@ -62,6 +71,8 @@ export const settingsApi = {
       `/settings/flags/${encodeURIComponent(area)}`,
       change
     ),
+  setOldData: (change: { show: boolean; reason: string }) =>
+    put<{ before: { show: boolean; before: string }; after: { show: boolean; before: string } }>("/settings/old-data", change),
   users: async (): Promise<AppUser[]> => (await axios.get<AppUser[]>(getApiUrl("/api/users"))).data,
   /**
    * The server only says the key is missing when a bank-details request is made (503 encryption_unavailable), and

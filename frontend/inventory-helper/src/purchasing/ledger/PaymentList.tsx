@@ -8,6 +8,7 @@ import AddIcon from "@mui/icons-material/Add";
 import { DataTable, StatusChip, formatCents, tokens, type Column } from "../ui";
 import { usePurchasingAccess } from "../context";
 import { useLoad } from "../shared/useLoad";
+import { OldDataHiddenNote, OldTag } from "../shared/oldData";
 import { ErrorState } from "../shared/states";
 import { SectionHeader } from "../shared/Panel";
 import { DateInput, SelectField } from "../shared/fields";
@@ -122,7 +123,16 @@ export default function PaymentList() {
       { key: "amount", label: "Amount", align: "right", render: (t) => <Box sx={{ fontWeight: 600 }}>{formatCents(t.amountCents)}</Box> },
       { key: "applied", label: "Applied", align: "right", render: (t) => (t.type === "refund" ? "—" : formatCents(t.appliedCents)) },
       { key: "unapplied", label: "Unapplied", align: "right", render: (t) => (t.type === "refund" || t.status !== "posted" ? "—" : formatCents(t.unappliedCents)) },
-      { key: "status", label: "Status", render: (t) => <StatusChip {...transactionStatus[t.status]} title={t.statusReason ?? undefined} /> },
+      {
+        key: "status",
+        label: "Status",
+        render: (t) => (
+          <Box sx={{ display: "flex", gap: 0.5, flexWrap: "wrap" }}>
+            <StatusChip {...transactionStatus[t.status]} title={t.statusReason ?? undefined} />
+            {t.old && <OldTag />}
+          </Box>
+        ),
+      },
     ],
     []
   );
@@ -149,6 +159,11 @@ export default function PaymentList() {
       />
       {canPay && <NotMovedBanner writeType="payments.record" />}
       {canCredit && <NotMovedBanner writeType="credits.refunds_holds" />}
+      {data?.oldData?.hidden && (
+        <Box sx={{ mb: 1.5 }}>
+          <OldDataHiddenNote oldData={data.oldData} />
+        </Box>
+      )}
       <Tabs value={view} onChange={(_, key: string) => setParam({ view: key === "all" ? "" : key })} variant="scrollable" allowScrollButtonsMobile sx={{ minHeight: 40, borderBottom: `1px solid ${tokens.color.line}` }}>
         {VIEWS.map((v) => (
           <Tab key={v.key} value={v.key} label={v.label} sx={{ minHeight: 40, textTransform: "none" }} />

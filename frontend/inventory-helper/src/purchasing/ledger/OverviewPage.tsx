@@ -6,6 +6,7 @@ import { Box, Link, Typography } from "@mui/material";
 import { DataTable, KpiRow, KpiTile, StatusChip, formatCents, tokens, type Column } from "../ui";
 import { usePurchasingAccess } from "../context";
 import { useLoad } from "../shared/useLoad";
+import { OldDataHiddenNote } from "../shared/oldData";
 import { ErrorState, LoadingState } from "../shared/states";
 import { Panel, SectionHeader } from "../shared/Panel";
 import { formatDate } from "../shared/dates";
@@ -79,6 +80,11 @@ export default function OverviewPage() {
   return (
     <Box>
       <SectionHeader title="Overview" description={`What we owe vendors as of ${formatDate(d.today)}. Every figure comes from invoice schedules and recorded payments.`} />
+      {d.oldData?.hidden && (
+        <Box sx={{ mb: 1.5 }}>
+          <OldDataHiddenNote oldData={d.oldData} />
+        </Box>
+      )}
       <KpiRow>
         <KpiTile label="Outstanding" value={formatCents(d.outstandingCents)} note={`${d.openInvoices} open ${d.openInvoices === 1 ? "invoice" : "invoices"}`} onClick={toInvoices("")} />
         <KpiTile label="Overdue" value={formatCents(d.buckets.overdue)} tone={d.buckets.overdue > 0 ? "bad" : undefined} note={d.overdueHeldCents ? `${formatCents(d.overdueHeldCents)} of it on hold` : "None on hold"} onClick={toInvoices("?view=overdue")} />
@@ -90,6 +96,7 @@ export default function OverviewPage() {
       {controls.data && (
         <Typography variant="body2" sx={{ mt: 1.5, color: controls.data.ok ? tokens.tone.ok.fg : tokens.tone.bad.fg }}>
           {controls.data.ok ? "All integrity checks pass." : `${controls.data.checks.filter((c) => !c.ok).length} integrity check(s) failing. See Reports.`}
+          {d.oldData?.hidden ? " The checks always cover old data too." : ""}
         </Typography>
       )}
       {access.read("reports") && <NightlyLine />}

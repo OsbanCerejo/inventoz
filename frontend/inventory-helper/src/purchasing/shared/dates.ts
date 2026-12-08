@@ -17,6 +17,9 @@ export const formatDate = (iso: string | null | undefined): string => {
   return `${MONTHS[Number(m[2]) - 1]} ${Number(m[3])}, ${m[1]}`;
 };
 
+/** "2026-12-08" → "Dec 8" (no year), e.g. for the "Before Dec 8" tag. Empty → Dec 8, the old-data cut-off day. */
+export const shortDay = (iso: string | null | undefined): string => formatDate(iso || "2026-12-08").replace(/, \d{4}$/, "");
+
 /** The local date of an ISO timestamp: "2026-12-05T03:16:00Z" in New York → "Dec 4, 2026" (formatDate would say Dec 5). */
 export const formatLocalDate = (iso: string | null | undefined): string => {
   if (!iso) return "—";

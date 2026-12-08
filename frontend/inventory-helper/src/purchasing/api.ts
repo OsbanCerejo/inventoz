@@ -15,6 +15,8 @@ export interface Features {
   environment: { enabled: boolean; writes: boolean };
   /** Which code path records each kind of money write ("service" once moved to Purchasing). Sent only when enabled. */
   writeAuthority?: Record<string, string>;
+  /** Release 5.1: whether old data (entered before `before`) is hidden everywhere in Purchasing. */
+  oldData?: { hidden: boolean; before: string };
 }
 
 export type FeaturesResult =

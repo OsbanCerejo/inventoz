@@ -14,9 +14,9 @@ const { ADDRESS_TYPES } = require("./addressService");
 const { KINDS } = require("./agreementService");
 const { TERM_TYPES, BASES } = require("./terms");
 
-const createVendorsRouter = ({ featureFlags, sequelize }) => {
+const createVendorsRouter = ({ featureFlags, sequelize, oldData = null }) => {
   const router = express.Router();
-  const s = createVendorServices({ sequelize });
+  const s = createVendorServices({ sequelize, oldData });
 
   const read = (resource = "vendors", action = "view") => guard(featureFlags, { area: "vendors", need: "read", resource, action });
   const write = (resource = "vendors", action = "edit") => guard(featureFlags, { area: "vendors", need: "write", resource, action });

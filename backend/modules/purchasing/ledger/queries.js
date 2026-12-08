@@ -7,8 +7,13 @@
 // Archived invoices (decision R2-3): an invoice archived in the Invoice Tracker (its "Delete") keeps its records but
 // is left out of everything shown as owed: the dashboard, vendor balances, aging (for any date), statements, the
 // open-obligations export, the control checks and the "total changed, waiting" list. Restoring it brings it back.
+//
+// "Show old data" (Release 5.1): the reads behind the screens, reports and exports take a scope; switched off, they
+// leave out invoices entered before the cut-off date and what belongs only to them (shared/oldData.js). The control
+// checks never take one: they always cover everything.
 
 const { toDecimal } = require("../shared/money");
+const od = require("../shared/oldData");
 const { httpError } = require("../shared/db");
 const { todayNY, addDays, daysBetween, isDate } = require("./dates");
 const termsLib = require("./terms");
@@ -31,7 +36,6 @@ const {
   shapeObligation,
   HOLD_COLUMNS,
   shapeHold,
-  TXN_COLUMNS,
   txnColumns,
   shapeTransaction,
 } = require("./core");
@@ -76,12 +80,16 @@ const createLedgerQueries = ({ sequelize, today = () => todayNY() }) => {
    * Scheduled invoices (those with captured terms), their active lines with open amounts from rows, active
    * holds, applied amounts by transaction type and current Invoice Tracker totals.
    */
-  const loadState = async ({ vendorId = null, invoiceIds = null, transaction = null } = {}) => {
+  const loadState = async ({ vendorId = null, invoiceIds = null, transaction = null, scope = od.SHOW_ALL } = {}) => {
     if (invoiceIds && !invoiceIds.length) return { invoices: [], rows: [], holds: [], byType: new Map(), totals: new Map(), kept: new Map(), moved: false };
     const f = (alias) =>
-      [vendorId ? `${alias}.vendorId = :vendorId` : null, invoiceIds ? `${alias}.invoiceId IN (:invoiceIds)` : null].filter(Boolean);
+      [
+        vendorId ? `${alias}.vendorId = :vendorId` : null,
+        invoiceIds ? `${alias}.invoiceId IN (:invoiceIds)` : null,
+        scope.hideOld ? od.onNewInvoice(alias) : null,
+      ].filter(Boolean);
     const where = (parts) => (parts.length ? `AND ${parts.join(" AND ")}` : "");
-    const r = { vendorId, invoiceIds };
+    const r = { vendorId, invoiceIds, ...od.params(scope) };
     const invoices = await q(
       `SELECT i.id, i.vendorId, i.vendorName, i.invoiceNumber, i.isArchived, i.paymentStatus, i.partialPaymentAmount,
               i.isMigrated, i.balanceConfirmedAt IS NOT NULL AS balanceConfirmed,
@@ -89,7 +97,7 @@ const createLedgerQueries = ({ sequelize, today = () => todayNY() }) => {
               DATE_FORMAT(i.paymentDueBy, '%Y-%m-%d') AS paymentDueBy, DATE_FORMAT(i.paymentDate, '%Y-%m-%d') AS paymentDate,
               it.termsJson, it.source AS termsSource, it.agreementId
          FROM invoiceTrackerInvoices i JOIN invoiceTerms it ON it.invoiceId = i.id
-        WHERE 1 = 1 ${vendorId ? "AND i.vendorId = :vendorId" : ""} ${invoiceIds ? "AND i.id IN (:invoiceIds)" : ""}
+        WHERE 1 = 1 ${vendorId ? "AND i.vendorId = :vendorId" : ""} ${invoiceIds ? "AND i.id IN (:invoiceIds)" : ""}${od.andIf(scope, od.newInvoice("i"))}
         ORDER BY i.id`,
       r,
       transaction
@@ -225,15 +233,15 @@ const createLedgerQueries = ({ sequelize, today = () => todayNY() }) => {
   };
 
   /** Unapplied credits and advances per vendor, from rows (posted payments and credit memos only). */
-  const freeAmounts = async ({ vendorId = null, transaction = null } = {}) => {
+  const freeAmounts = async ({ vendorId = null, transaction = null, scope = od.SHOW_ALL } = {}) => {
     const rows = await q(
       `SELECT t.vendorId, t.type, SUM(t.amount - COALESCE(a.s, 0) - COALESCE(r.s, 0)) AS free
          FROM vendorTransactions t
          LEFT JOIN (SELECT transactionId, SUM(amount) AS s FROM vendorApplications WHERE status = 'active' GROUP BY transactionId) a ON a.transactionId = t.id
          LEFT JOIN (SELECT refundOfId, SUM(amount) AS s FROM vendorTransactions WHERE type = 'refund' AND status = 'posted' GROUP BY refundOfId) r ON r.refundOfId = t.id
-        WHERE t.status = 'posted' AND t.type IN ('payment', 'credit_memo') ${vendorId ? "AND t.vendorId = :vendorId" : ""}
+        WHERE t.status = 'posted' AND t.type IN ('payment', 'credit_memo') ${vendorId ? "AND t.vendorId = :vendorId" : ""}${od.andIf(scope, od.visibleTransaction("t"))}
         GROUP BY t.vendorId, t.type`,
-      { vendorId },
+      { vendorId, ...od.params(scope) },
       transaction
     );
     const m = new Map();
@@ -346,37 +354,37 @@ const createLedgerQueries = ({ sequelize, today = () => todayNY() }) => {
   };
 
   /** Summaries of every scheduled invoice (optionally one vendor's), in invoice id order. */
-  const invoiceSummaries = async ({ asOf, vendorId = null, transaction } = {}) => {
+  const invoiceSummaries = async ({ asOf, vendorId = null, transaction, scope = od.SHOW_ALL } = {}) => {
     const d = dateOr(asOf, today(), "asOf");
-    const state = await loadState({ vendorId: vendorId ? Number(vendorId) : null, transaction });
+    const state = await loadState({ vendorId: vendorId ? Number(vendorId) : null, transaction, scope });
     return summaries(state, d);
   };
 
-  const vendorBalance = async (vendorId, { asOf, transaction } = {}) => {
+  const vendorBalance = async (vendorId, { asOf, transaction, scope = od.SHOW_ALL } = {}) => {
     const id = Number(vendorId);
     const d = dateOr(asOf, today(), "asOf");
     const vendor = (await vendorRows([id], transaction)).get(id);
     if (!vendor) throw httpError(404, "Vendor not found.", "vendor_not_found");
-    const state = await loadState({ vendorId: id, transaction });
+    const state = await loadState({ vendorId: id, transaction, scope });
     const rows = openRowsOf(state, d);
-    const free = (await freeAmounts({ vendorId: id, transaction })).get(id);
+    const free = (await freeAmounts({ vendorId: id, transaction, scope })).get(id);
     const facility = await vendorTerms.getCreditFacility(sequelize, id, d, { transaction });
     const confirmation = await vendorTerms.getLastCreditConfirmation(sequelize, id, d, { transaction });
     return vendorSummary(vendor, rows, free, facility, confirmation, d);
   };
 
-  const dashboard = async ({ today: day, paidDays = 30, transaction } = {}) => {
+  const dashboard = async ({ today: day, paidDays = 30, transaction, scope = od.SHOW_ALL } = {}) => {
     const d = dateOr(day, today(), "today");
     const days = Number(paidDays);
     if (!Number.isInteger(days) || days < 1 || days > 3660) throw httpError(400, "paidDays must be 1 to 3660.", "bad_days");
-    const state = await loadState({ transaction });
+    const state = await loadState({ transaction, scope });
     const rows = openRowsOf(state, d);
-    const free = await freeAmounts({ transaction });
+    const free = await freeAmounts({ transaction, scope });
     const since = addDays(d, -days);
     const [paid] = await q(
-      `SELECT COALESCE(SUM(amount), 0) AS s, COUNT(*) AS n FROM vendorTransactions
-        WHERE type = 'payment' AND status = 'posted' AND transactionDate > :since AND transactionDate <= :d`,
-      { since, d },
+      `SELECT COALESCE(SUM(t.amount), 0) AS s, COUNT(*) AS n FROM vendorTransactions t
+        WHERE t.type = 'payment' AND t.status = 'posted' AND t.transactionDate > :since AND t.transactionDate <= :d${od.andIf(scope, od.visibleTransaction("t"))}`,
+      { since, d, ...od.params(scope) },
       transaction
     );
     const vendorIds = [...new Set([...rows.map((r) => r.vendorId), ...free.keys(), ...state.invoices.filter((i) => !i.isArchived).map((i) => i.vendorId)])].sort(
@@ -425,14 +433,14 @@ const createLedgerQueries = ({ sequelize, today = () => todayNY() }) => {
    * owes its original amount until the split date; an application counts from its appliedOn, and a reversal
    * only from the date it happened. Records dated after asOf are ignored.
    */
-  const aging = async ({ asOf, vendorId = null, transaction } = {}) => {
+  const aging = async ({ asOf, vendorId = null, transaction, scope = od.SHOW_ALL } = {}) => {
     const d = dateOr(asOf, today(), "asOf");
     const vid = vendorId ? Number(vendorId) : null;
     const invoices = await q(
       `SELECT i.id, i.vendorId, i.invoiceNumber, DATE_FORMAT(i.orderDate, '%Y-%m-%d') AS orderDate
          FROM invoiceTrackerInvoices i JOIN invoiceTerms it ON it.invoiceId = i.id
-        WHERE i.orderDate <= :d AND i.isArchived = 0 ${vid ? "AND i.vendorId = :vid" : ""}`,
-      { d, vid },
+        WHERE i.orderDate <= :d AND i.isArchived = 0 ${vid ? "AND i.vendorId = :vid" : ""}${od.andIf(scope, od.newInvoice("i"))}`,
+      { d, vid, ...od.params(scope) },
       transaction
     );
     const invBy = new Map(invoices.map((i) => [i.id, i]));
@@ -526,18 +534,38 @@ const createLedgerQueries = ({ sequelize, today = () => todayNY() }) => {
    *  refunds and failed or reversed payments add back. Ends at net exposure.
    *  Archived invoices (R2-3) aren't on it, nor is a payment or credit that went wholly to archived invoices. One
    *  that went partly to them keeps its full amount (as at the bank), followed by an "applied to archived invoices"
-   *  line adding that part back, so the statement still ends at what is owed. */
-  const statementLines = async (vendorIds, transaction) => {
+   *  line adding that part back, so the statement still ends at what is owed.
+   *  Old data hidden (Release 5.1): the same for old invoices. Their lines and what belongs only to them are left out;
+   *  a payment shown that also went to old invoices is followed by an "applied to old invoices" line. */
+  const statementLines = async (vendorIds, transaction, scope = od.SHOW_ALL) => {
     if (!vendorIds.length) return new Map();
+    const p = od.params(scope);
     const invs = await q(
       `SELECT i.id, i.vendorId, i.invoiceNumber, DATE_FORMAT(i.orderDate, '%Y-%m-%d') AS orderDate, COALESCE(SUM(o.amount), 0) AS scheduled
          FROM invoiceTrackerInvoices i JOIN invoiceTerms it ON it.invoiceId = i.id
          LEFT JOIN invoiceObligations o ON o.invoiceId = i.id AND o.status = 'active'
-        WHERE i.vendorId IN (:ids) AND i.isArchived = 0 GROUP BY i.id ORDER BY i.id`,
-      { ids: vendorIds },
+        WHERE i.vendorId IN (:ids) AND i.isArchived = 0${od.andIf(scope, od.newInvoice("i"))} GROUP BY i.id ORDER BY i.id`,
+      { ids: vendorIds, ...p },
       transaction
     );
-    const txns = await q(`SELECT ${TXN_COLUMNS} FROM vendorTransactions WHERE vendorId IN (:ids) ORDER BY id`, { ids: vendorIds }, transaction);
+    const txns = await q(
+      `SELECT ${txnColumns("t")} FROM vendorTransactions t WHERE t.vendorId IN (:ids)${od.andIf(scope, od.visibleTransaction("t"))} ORDER BY t.id`,
+      { ids: vendorIds, ...p },
+      transaction
+    );
+    // What a shown payment or credit has on old invoices (not archived ones: those have their own line).
+    const onOld = scope.hideOld
+      ? new Map(
+          (
+            await q(
+              `SELECT a.transactionId, SUM(a.amount) AS s FROM vendorApplications a JOIN invoiceTrackerInvoices i ON i.id = a.invoiceId
+                WHERE a.status = 'active' AND i.isArchived = 0 AND i.createdAt < :oldBefore AND a.vendorId IN (:ids) GROUP BY a.transactionId`,
+              { ids: vendorIds, ...p },
+              transaction
+            )
+          ).map((r) => [r.transactionId, cents(r.s)])
+        )
+      : new Map();
     const onArchived = new Map(
       (
         await q(
@@ -576,18 +604,20 @@ const createLedgerQueries = ({ sequelize, today = () => todayNY() }) => {
         if (t.status !== "posted") l.push({ ...base, date: t.reversedOn || t.failedOn || t.date, kind: "legacy_settlement_reversed", amountCents: t.amountCents });
       }
       if (archivedCents > 0) l.push({ ...base, date: t.date, kind: "applied_to_archived", amountCents: archivedCents });
+      const oldCents = onOld.get(t.id) || 0;
+      if (oldCents > 0) l.push({ ...base, date: t.date, kind: "applied_to_old", amountCents: oldCents });
     });
     lines.forEach((l) => l.sort((a, b) => (a.date < b.date ? -1 : a.date > b.date ? 1 : 0)));
     return lines;
   };
 
-  const statement = async (vendorId, { from, to, transaction } = {}) => {
+  const statement = async (vendorId, { from, to, transaction, scope = od.SHOW_ALL } = {}) => {
     const id = Number(vendorId);
     const vendor = (await vendorRows([id], transaction)).get(id);
     if (!vendor) throw httpError(404, "Vendor not found.", "vendor_not_found");
     const f = from ? dateOr(from, null, "from") : null;
     const t = to ? dateOr(to, null, "to") : null;
-    const all = (await statementLines([id], transaction)).get(id);
+    const all = (await statementLines([id], transaction, scope)).get(id);
     const opening = sum(all.filter((l) => f && l.date < f), (l) => l.amountCents);
     let balance = opening;
     const lines = all
@@ -799,7 +829,7 @@ const createLedgerQueries = ({ sequelize, today = () => todayNY() }) => {
   const STATUSES = ["not_scheduled", "no_balance", "unpaid", "partially_paid", "paid"];
 
   /** Invoice Tracker invoices with ledger figures. Filters: vendorId, status, q, archived, overdue; paging. */
-  const listInvoices = async (filters = {}, { transaction } = {}) => {
+  const listInvoices = async (filters = {}, { transaction, scope = od.SHOW_ALL } = {}) => {
     const d = dateOr(filters.asOf, today(), "asOf");
     const page = Math.max(1, Number(filters.page) || 1);
     const pageSize = Math.min(200, Math.max(1, Number(filters.pageSize) || 50));
@@ -808,7 +838,7 @@ const createLedgerQueries = ({ sequelize, today = () => todayNY() }) => {
     const archived = filters.archived || "exclude";
     if (!["include", "exclude", "only"].includes(archived)) throw httpError(400, "archived must be include, exclude or only.", "bad_filter");
     const where = ["1 = 1"];
-    const r = {};
+    const r = { ...od.params(scope) };
     if (filters.vendorId) {
       where.push("i.vendorId = :vendorId");
       r.vendorId = Number(filters.vendorId);
@@ -819,10 +849,18 @@ const createLedgerQueries = ({ sequelize, today = () => todayNY() }) => {
     }
     if (archived === "exclude") where.push("i.isArchived = 0");
     if (archived === "only") where.push("i.isArchived = 1");
+    // Old data hidden (OD-9): a search still says how many old invoices it matched.
+    let hiddenOld = 0;
+    if (scope.hideOld && filters.q) {
+      const [h] = await q(`SELECT COUNT(*) AS n FROM invoiceTrackerInvoices i WHERE ${where.join(" AND ")} AND NOT (${od.newInvoice("i")})`, r, transaction);
+      hiddenOld = Number(h.n);
+    }
+    if (scope.hideOld) where.push(od.newInvoice("i"));
     const base = await q(
       `SELECT i.id, i.vendorId, i.vendorName, i.invoiceNumber, i.isArchived, i.paymentStatus, i.shipmentStatus, i.inboundStatus,
               DATE_FORMAT(i.orderDate, '%Y-%m-%d') AS orderDate, DATE_FORMAT(i.receivedDate, '%Y-%m-%d') AS receivedDate,
-              DATE_FORMAT(i.paymentDueBy, '%Y-%m-%d') AS paymentDueBy, it.invoiceId IS NOT NULL AS scheduled
+              DATE_FORMAT(i.paymentDueBy, '%Y-%m-%d') AS paymentDueBy, it.invoiceId IS NOT NULL AS scheduled,
+              ${od.oldInvoiceColumn("i", scope)} AS isOld
          FROM invoiceTrackerInvoices i LEFT JOIN invoiceTerms it ON it.invoiceId = i.id
         WHERE ${where.join(" AND ")}`,
       r,
@@ -859,6 +897,7 @@ const createLedgerQueries = ({ sequelize, today = () => todayNY() }) => {
         status: s ? s.status : "not_scheduled",
         projectedPaymentStatus: s ? s.legacyProjection.paymentStatus : null,
         balanceUnconfirmed: s ? s.balanceUnconfirmed : false,
+        ...(scope.beforeSql ? { old: Boolean(Number(b.isOld)) } : {}),
       };
     });
     if (filters.status) items = items.filter((i) => i.status === filters.status);
@@ -886,6 +925,7 @@ const createLedgerQueries = ({ sequelize, today = () => todayNY() }) => {
       total: items.length,
       totals: { openCents: sum(items, (i) => i.openCents || 0), heldCents: sum(items, (i) => i.heldCents), overdueCents: sum(items, (i) => i.overdueCents) },
       items: items.slice((page - 1) * pageSize, page * pageSize),
+      ...(scope.hideOld ? { hiddenOld } : {}),
     };
   };
 
@@ -896,9 +936,18 @@ const createLedgerQueries = ({ sequelize, today = () => todayNY() }) => {
   });
 
   /** One invoice: summary, every schedule version, applications, holds, terms, items. */
-  const invoiceDetail = async (invoiceId, { asOf, includeUnitPrices = false, transaction } = {}) => {
+  /** Whether one invoice is old (entered before the cut-off), when a cut-off is known; else undefined. */
+  const isOldInvoice = async (id, scope, transaction) => {
+    if (!scope.beforeSql) return undefined;
+    const [row] = await q(`SELECT ${od.oldInvoiceColumn("i", scope)} AS isOld FROM invoiceTrackerInvoices i WHERE i.id = :id`, { id, ...od.params(scope) }, transaction);
+    return row ? Boolean(Number(row.isOld)) : undefined;
+  };
+
+  // Opened by link it always shows, old or not (OD-10); `old` lets the page say so.
+  const invoiceDetail = async (invoiceId, { asOf, includeUnitPrices = false, transaction, scope = od.SHOW_ALL } = {}) => {
     const id = Number(invoiceId);
     const summary = await invoiceSummary(id, { asOf, transaction });
+    const old = await isOldInvoice(id, scope, transaction);
     const all = await q(`SELECT ${OBLIGATION_COLUMNS} FROM invoiceObligations o WHERE o.invoiceId = :id ORDER BY o.scheduleVersion, o.seq`, { id }, transaction);
     const apps = await q(
       `SELECT a.id, a.transactionId, t.number, t.type, a.obligationId, a.amount, a.status, DATE_FORMAT(a.appliedOn, '%Y-%m-%d') AS appliedOn,
@@ -933,6 +982,7 @@ const createLedgerQueries = ({ sequelize, today = () => todayNY() }) => {
     }
     return {
       ...summary,
+      ...(old === undefined ? {} : { old }),
       scheduleHistory: all.map((o) => shapeObligation(o, 0)).map(({ appliedCents, openCents, ...o }) => o),
       applications: apps.map((a) => ({
         id: a.id,
@@ -976,11 +1026,12 @@ const createLedgerQueries = ({ sequelize, today = () => todayNY() }) => {
   };
 
   /** Payments, credits, refunds and legacy settlements with figures from rows. */
-  const listTransactions = async (filters = {}, { transaction } = {}) => {
+  const listTransactions = async (filters = {}, { transaction, scope = od.SHOW_ALL } = {}) => {
     const page = Math.max(1, Number(filters.page) || 1);
     const pageSize = Math.min(500, Math.max(1, Number(filters.pageSize) || 50));
     const where = ["1 = 1"];
-    const r = {};
+    const r = { ...od.params(scope) };
+    if (scope.hideOld) where.push(od.visibleTransaction("t"));
     if (filters.vendorId) {
       where.push("t.vendorId = :vendorId");
       r.vendorId = Number(filters.vendorId);
@@ -1006,7 +1057,8 @@ const createLedgerQueries = ({ sequelize, today = () => todayNY() }) => {
     const [{ n }] = await q(`SELECT COUNT(*) AS n FROM vendorTransactions t WHERE ${where.join(" AND ")}`, r, transaction);
     const rows = await q(
       `SELECT ${txnColumns("t")},
-              v.name AS vendorName, COALESCE(a.s, 0) AS appliedSum, COALESCE(rf.s, 0) AS refundedSum
+              v.name AS vendorName, COALESCE(a.s, 0) AS appliedSum, COALESCE(rf.s, 0) AS refundedSum,
+              ${od.oldTransactionColumn("t", scope)} AS isOld
          FROM vendorTransactions t JOIN invoiceTrackerVendors v ON v.id = t.vendorId
          LEFT JOIN (SELECT transactionId, SUM(amount) AS s FROM vendorApplications WHERE status = 'active' GROUP BY transactionId) a ON a.transactionId = t.id
          LEFT JOIN (SELECT refundOfId, SUM(amount) AS s FROM vendorTransactions WHERE type = 'refund' AND status = 'posted' GROUP BY refundOfId) rf ON rf.refundOfId = t.id
@@ -1020,14 +1072,22 @@ const createLedgerQueries = ({ sequelize, today = () => todayNY() }) => {
       page,
       pageSize,
       total: Number(n),
-      items: rows.map((row) => ({ ...shapeTransaction(row, cents(row.appliedSum), cents(row.refundedSum)), vendorName: row.vendorName })),
+      items: rows.map((row) => ({
+        ...shapeTransaction(row, cents(row.appliedSum), cents(row.refundedSum)),
+        vendorName: row.vendorName,
+        ...(scope.beforeSql ? { old: Boolean(Number(row.isOld)) } : {}),
+      })),
     };
   };
 
-  /** One transaction with its applications and links. */
-  const transactionDetail = async (transactionId, { transaction } = {}) => {
+  /** One transaction with its applications and links. Opened by link it always shows (OD-10); `old` says if it is. */
+  const transactionDetail = async (transactionId, { transaction, scope = od.SHOW_ALL } = {}) => {
     const id = Number(transactionId);
-    const [row] = await q(`SELECT ${TXN_COLUMNS} FROM vendorTransactions WHERE id = :id`, { id }, transaction);
+    const [row] = await q(
+      `SELECT ${txnColumns("t")}, ${od.oldTransactionColumn("t", scope)} AS isOld FROM vendorTransactions t WHERE t.id = :id`,
+      { id, ...od.params(scope) },
+      transaction
+    );
     if (!row) throw httpError(404, "Transaction not found.", "transaction_not_found");
     const apps = await q(
       `SELECT a.id, a.obligationId, a.invoiceId, i.invoiceNumber, a.amount, a.status, DATE_FORMAT(a.appliedOn, '%Y-%m-%d') AS appliedOn,
@@ -1056,6 +1116,7 @@ const createLedgerQueries = ({ sequelize, today = () => todayNY() }) => {
     const applied = sum(apps.filter((a) => a.status === "active"), (a) => cents(a.amount));
     return {
       ...shapeTransaction(row, applied, refundedCents),
+      ...(scope.beforeSql ? { old: Boolean(Number(row.isOld)) } : {}),
       vendorName: vendor ? vendor.name : null,
       refundOfNumber: source ? source.number : null,
       refunds: refundRows.map((r) => ({ id: r.id, number: r.number, amountCents: cents(r.amount), status: r.status, date: r.date, reversedOn: r.reversedOn })),

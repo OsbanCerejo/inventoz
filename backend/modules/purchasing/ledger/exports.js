@@ -6,6 +6,10 @@
 
 const { toDecimal } = require("../shared/money");
 const { select, txnColumns, shapeTransaction, cents, sum } = require("./core");
+const od = require("../shared/oldData");
+
+// Old data hidden (Release 5.1, OD-8): the exports leave it out like the screens, and the control-total row says so.
+const totalLabel = (scope, label = "CONTROL TOTAL") => (scope.hideOld ? `${label} excluding old data entered before ${scope.before}` : label);
 
 const text = (v) => {
   if (v === null || v === undefined) return "";
@@ -31,9 +35,10 @@ const toCsv = (columns, rows, totals, label = "CONTROL TOTAL") => {
 };
 
 const createLedgerExports = ({ sequelize, query }) => {
-  const payments = async ({ vendorId, from, to, status } = {}) => {
+  const payments = async ({ vendorId, from, to, status } = {}, scope = od.SHOW_ALL) => {
     const where = ["t.type = 'payment'"];
-    const r = {};
+    const r = { ...od.params(scope) };
+    if (scope.hideOld) where.push(od.visibleTransaction("t"));
     if (vendorId) {
       where.push("t.vendorId = :vendorId");
       r.vendorId = Number(vendorId);
@@ -95,11 +100,11 @@ const createLedgerExports = ({ sequelize, query }) => {
       Refunded: sum(list, (x) => x.refundedCents),
       Unapplied: sum(list, (x) => x.unappliedCents),
     };
-    return { csv: toCsv(columns, list, totals), rows: list.length, totals };
+    return { csv: toCsv(columns, list, totals, totalLabel(scope)), rows: list.length, totals };
   };
 
-  const openObligations = async ({ asOf, vendorId } = {}) => {
-    const state = await query.loadState({ vendorId: vendorId ? Number(vendorId) : null });
+  const openObligations = async ({ asOf, vendorId } = {}, scope = od.SHOW_ALL) => {
+    const state = await query.loadState({ vendorId: vendorId ? Number(vendorId) : null, scope });
     const d = asOf || query.today();
     const rows = query.openRowsOf(state, d);
     const columns = [
@@ -124,11 +129,11 @@ const createLedgerExports = ({ sequelize, query }) => {
       Held: sum(rows, (x) => x.heldCents),
       "Payable now": sum(rows, (x) => x.payableCents),
     };
-    return { csv: toCsv(columns, rows, totals), rows: rows.length, totals, asOf: d };
+    return { csv: toCsv(columns, rows, totals, totalLabel(scope)), rows: rows.length, totals, asOf: d };
   };
 
-  const aging = async ({ asOf, vendorId } = {}) => {
-    const ag = await query.aging({ asOf, vendorId });
+  const aging = async ({ asOf, vendorId } = {}, scope = od.SHOW_ALL) => {
+    const ag = await query.aging({ asOf, vendorId, scope });
     const columns = [
       { header: "Vendor code", value: (x) => x.vendorCode },
       { header: "Vendor", value: (x) => x.vendorName },
@@ -149,7 +154,7 @@ const createLedgerExports = ({ sequelize, query }) => {
       "No due date": ag.totals.nodate,
       Total: ag.totalCents,
     };
-    return { csv: toCsv(columns, ag.vendors, totals, `CONTROL TOTAL as of ${ag.asOf}`), rows: ag.vendors.length, totals, asOf: ag.asOf };
+    return { csv: toCsv(columns, ag.vendors, totals, totalLabel(scope, `CONTROL TOTAL as of ${ag.asOf}`)), rows: ag.vendors.length, totals, asOf: ag.asOf };
   };
 
   return { payments, openObligations, aging };
