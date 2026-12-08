@@ -13,6 +13,7 @@ const fs = require("fs");
 const path = require("path");
 const crypto = require("crypto");
 const { httpError, withTransaction, recordEvent } = require("../shared/db");
+const { toSqlDateTimeMs } = require("../../../core/cost/sqlTime");
 
 const MAX_BYTES = 20 * 1024 * 1024;
 
@@ -182,7 +183,8 @@ const createDocumentService = ({ sequelize, root = null, maxBytes = MAX_BYTES })
             sha256,
             legacyRef: legacyRef ? String(legacyRef).slice(0, 255) : null,
             userId: uploadedBy !== undefined ? uploadedBy || null : actor?.id || null,
-            uploadedAt: uploadedAt ? new Date(uploadedAt) : null,
+            // In the connection's zone, as the Invoice Tracker's models stored the original (core/cost/sqlTime.js).
+            uploadedAt: uploadedAt ? toSqlDateTimeMs(sequelize, new Date(uploadedAt)) : null,
           },
           transaction
         );

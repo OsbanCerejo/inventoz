@@ -120,7 +120,7 @@ before(async () => {
   await sequelize.query(
     `UPDATE invoiceTrackerInvoices SET invoiceAttachmentPath = :aFile, invoiceAttachmentOriginalName = 'invoice A.pdf', invoiceAttachmentMimeType = 'application/pdf',
             invoiceAttachmentUploadedAt = '2026-10-01 09:30:00', invoiceAttachmentUploadedBy = :by,
-            paymentProofImagePath = :aImage, paymentProofOriginalName = 'proof A.png', paymentProofUploadedAt = '2026-10-02 10:00:00', paymentProofUploadedBy = :by
+            paymentProofImagePath = :aImage, paymentProofOriginalName = 'proof A.png', paymentProofUploadedAt = '2026-12-02 10:00:00', paymentProofUploadedBy = :by
       WHERE id = :id`,
     { replacements: { aFile, aImage, by, id: inv.a } }
   );
@@ -187,6 +187,9 @@ test("apply copies with the original name, time, uploader and reference; origina
   const image = (await docs(inv.a)).find((d) => d.kind === "payment_proof");
   assert.equal(image.legacyRef, `it-proof-image:${inv.a}:1700000000001-a.png`);
   assert.equal(image.originalName, "proof A.png");
+  // A winter time too: stored exactly as the Invoice Tracker stored it, whatever the computer's own time zone.
+  const imageWhen = await one(sequelize, "SELECT CAST(uploadedAt AS CHAR) AS t FROM purchasingDocuments WHERE id = :id", { id: image.id });
+  assert.ok(imageWhen.t.startsWith("2026-12-02 10:00:00"), imageWhen.t);
   const bDocs = await docs(inv.b);
   assert.deepEqual(bDocs.map((d) => d.legacyRef).sort(), [`it-proof:${proofIds.b1}`, `it-proof:${proofIds.b2}`].sort());
   assert.equal(bDocs.find((d) => d.legacyRef === `it-proof:${proofIds.b2}`).sha256, sha(bytes.b2));
