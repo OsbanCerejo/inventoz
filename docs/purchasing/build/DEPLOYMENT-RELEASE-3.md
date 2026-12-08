@@ -1,6 +1,8 @@
-# Release 3 deployment: credits, refunds and holds
+# Release 3 deployment: credits, refunds and holds (Dec 8 2026)
 
-**Not deployed.** Nothing here runs without the owner's explicit authorization. The owner runs every production
+**Done Dec 8 2026 by the owner: Part A and Part B** (details in `RELEASE-3.md`, Progress). Still to do: step B5
+(the first real credit and hold, the nightly check every morning) and step B6 (delete both snapshots about Jan 7,
+2027). Nothing here runs without the owner's explicit authorization. The owner runs every production
 step; Claude never connects to production. What Release 3 does and the rehearsal results are in `RELEASE-3.md`.
 
 The release goes out in two parts:
@@ -20,7 +22,7 @@ with the new code.
 
 | Check | Who | Evidence |
 | --- | --- | --- |
-| Full automated suite green on the exact commit that goes to `production` | Claude | To do after the commit (backend, browser, screen kit, type check). Rerun if any code is committed before deploying (documents don't count) |
+| Full automated suite green on the exact commit that goes to `production` | Claude | **Done Dec 7** on `99dbacc`: backend 380 of 380, browser 86 of 86, screen kit 5 of 5, type check unchanged (93 old errors, none new). Nothing skipped |
 | The release rehearsed on the latest backup | Claude | **Done Dec 7** on the Dec 7 nightly backup: every step passes; reminders identical (205 emails) before and after; 0 Invoice Tracker fields changed; still owed $669,639.06 before and after; 13 of 13 checks (`RELEASE-3.md`, Progress) |
 | The owner tried it on a local copy of that backup | Owner | **Done Dec 7**: credit recorded and applied, refund recorded and undone, hold placed and released; 13 of 13 checks after |
 | Decisions R3-1 to R3-5 made | Owner | **Done Dec 7** (`RELEASE-3.md`) |
