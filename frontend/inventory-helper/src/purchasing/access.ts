@@ -16,6 +16,7 @@ export const allows = (p: PermissionsShape | null | undefined, resource: string,
 export const AREA_VIEW_PERMISSION: Partial<Record<Area, [string, string]>> = {
   overview: ["payments", "view"],
   invoices: ["payments", "view"],
+  receiving: ["receiving", "receive"],
   payments: ["payments", "view"],
   reports: ["payments", "view"],
   vendors: ["vendors", "view"],

@@ -3293,6 +3293,16 @@ function InvoiceTracker() {
                 </Box>
               </Box>
             )}
+            {!form.skipQuantityOnInbound && form.inboundStatus !== "done" && form.items.some((item) => item.addedRetroactively) && (
+              <Box sx={{ p: 1.5, bgcolor: "#eff6ff", border: "1px solid #93c5fd", borderRadius: 1 }}>
+                <Typography variant="body2" fontWeight={700} sx={{ color: "#1e3a8a" }}>
+                  Retroactive SKUs are received without adding stock
+                </Typography>
+                <Typography variant="caption" sx={{ color: "#1e3a8a" }}>
+                  The other rows add to stock as usual. Once a retroactive SKU is received, add its stock in Purchasing (the invoice page, Items added later) if it was never counted.
+                </Typography>
+              </Box>
+            )}
             <Paper variant="outlined" sx={{ p: 2, bgcolor: "grey.50" }}>
               <Grid container spacing={2}>
                 <Grid item xs={12} md={3}>

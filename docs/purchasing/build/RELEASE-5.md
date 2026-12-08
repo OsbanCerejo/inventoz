@@ -1,9 +1,10 @@
 # Release 5: receiving in Purchasing (stage S5)
 
-Status: **plan; all decisions answered by the owner on Dec 8 (R5-1 to R5-6, all A); not built.** Branch `purchasing/release5`, from `purchasing/release4` 48c484b (production runs
-`52cad14`; the two later commits are documents only). Nothing is built until the owner says so, and nothing in
-production changes until the owner approves the deployment. The Invoice Tracker becoming read-only is Release 6 and
-is not part of this release.
+Status: **built on Dec 8 (the owner said "start building"); all decisions answered (R5-1 to R5-6, all A); full suite green;
+rehearsal tried on a made-up copy, not yet on the backup; not deployed. Deployment guide:
+`DEPLOYMENT-RELEASE-5.md`.** Branch `purchasing/release5`, from `purchasing/release4` 48c484b (production
+runs `52cad14`; the two later commits are documents only). Nothing in production changes until the owner approves the
+deployment. The Invoice Tracker becoming read-only is Release 6 and is not part of this release.
 
 ## What it does, in plain words
 
@@ -88,9 +89,55 @@ is), and the Invoice Tracker becoming read-only (Release 6).
 | R5-5 | Items added later to a partly received invoice: record-only for the added items only, or for the whole invoice as today? | **Decided Dec 8 by the owner: A.** Only the items added later are received record-only (with "Add to stock" afterwards, as today); the invoice's own lines keep the choice made when receiving started. Example: INV-2002 started "add to stock", ABC received, DEF waiting, XYZ added later: DEF is still received into stock, XYZ record-only. Both screens, from the opening on. Any past case (an invoice's own line received record-only only because items were added later) is listed in the rehearsal on the latest backup; fixing its stock would be a separate repair the owner approves |
 | R5-6 | A list of differences found while receiving (short, damaged, backordered...) in the Receiving area now, or later? | **Decided Dec 8 by the owner: A.** Purchasing's Receiving area gets a read-only "Differences" list: every received line whose count differs from the invoice, with vendor, invoice, SKU, invoiced and received quantities, the reason and the date; the dollar value only for people who may see costs (R5-3). Filter by vendor and reason. No claims and no automatic credits |
 
+## What was built (Dec 8)
+
+| Part | Where |
+| --- | --- |
+| Characterization tests, written against 52cad14 and passing unchanged after the refactor: start, count, Verify All (before R5-4), reopen, items added later (before R5-5), their messages | `backend/test/invoiceTracker/receiving-before-r5.test.js` (10) |
+| ReceivingService: `startReceiving`, `countLine`, `verifyAllLines`, `reopen`, `addItemsLater`, `isOpen`, beside the receipt it already had; each step one transaction, invoice locked first, then its lines; after the opening each is in the audit trail with its screen (`source`: `invoice_tracker` or `purchasing`) | `backend/modules/purchasing/receiving/ReceivingService.js`, `public.js` |
+| The Invoice Tracker's five receiving routes call the service; their answers and messages are unchanged | `backend/routes/InvoiceTracker.js` |
+| Migration 100: the permission "Receiving: receive invoices in Purchasing" (`receiving.receive`, given to nobody) and `invoiceTrackerInboundRows.stockOnReceipt` (whether a line's receipt added stock, written from the opening on; NULL before). Its `down` refuses once anything is recorded or the permission is granted | `backend/migrations/20261208_purchasing_100_receiving.js` |
+| Purchasing's receiving API: status, the four lists with counts, one invoice's receiving page, start, count, verify all, receive, items found later, differences | `backend/modules/purchasing/receiving/router.js`, `queries.js` |
+| The opening step (dry run, apply with approval and reason, verify; forward only). The dry run also shows what is being received now and lists the invoices the old "items added later" rule may have kept out of stock (R5-5), for the owner to check; it changes none of them | `backend/modules/purchasing/receiving/opening.js`, `backend/scripts/purchasing/open-receiving.js` |
+| Purchasing screens: the Receiving tab (Ready to receive, Partly received, Not ready yet, Received; search by invoice number, vendor or SKU), the receiving page per invoice (stock choice, count, verify all, receive counted or one line, items found later, receipts), Differences; a Receiving button on the invoice page; "In stock when received" in the items-added-later panel | `frontend/inventory-helper/src/purchasing/receiving/`, `PurchasingSection.tsx`, `access.ts`, `ledger/InvoiceDetail.tsx`, `ledger/TotalChange.tsx` |
+| The Invoice Tracker's receiving dialog says, on an invoice adding stock that has retroactive SKUs, that those are received without stock | `frontend/inventory-helper/src/pages/InvoiceTracker.tsx` |
+| Tests after the opening: the Invoice Tracker (R5-4, R5-5, the audit trail, add-stock per line), Purchasing's API before and after the opening (flags, permission, prices, labels, request keys, differences, the script), the browser, the screen kit | `backend/test/invoiceTracker/receiving-after-r5.test.js` (6), `backend/test/purchasing/receiving/release5.test.js` (10), `e2e/release5.e2e.test.js` (5), `frontend/inventory-helper/test/purchasing/receiving.test.ts` (5) |
+
+## Rules chosen while building
+
+These follow from the decisions; none changes what the owner decided.
+
+1. **Before the opening** Purchasing's receiving pages show what is being received, and every receiving write from
+   them is refused: "Invoices are still received in the Invoice Tracker. Purchasing takes over once receiving is
+   opened." The Invoice Tracker works exactly as today.
+2. **Items found later in Purchasing** need the receiving permission and "Invoices: edit" (they add invoice lines), and
+   reopen the invoice in the same step. While nothing is received they are refused: the invoice's lines are changed
+   with Edit invoice then. The Invoice Tracker keeps its two steps (Reopen, then Add Missing SKUs).
+3. **Request keys:** Purchasing's Receive and Add items send one; a double click or a retry answers with the first
+   result instead of doing it twice. Counting and Verify All need none (doing them twice gives the same result).
+4. **The stock choice** in Purchasing can change until the first line is received; then a different choice is refused
+   with the reason. In the Invoice Tracker the dialog's checkbox stays as today (ignored once a line is received).
+5. **Each line records whether its receipt added stock** (`stockOnReceipt`), because after the opening the invoice's
+   choice alone no longer says (R5-5). "Add to stock" for an item added later goes by it; for lines received before
+   the opening it goes by the invoice, as before, and a line whose receipt added stock is refused ("The stock for X
+   was added when it was received."), never counted twice.
+6. **"Started"** means the receiving lines exist. Every edit of an invoice makes them (Release 4), so most invoices
+   ready to receive already have them; "Start receiving" is offered only when they don't.
+7. **The items-added-later panel and its "Add to stock"** stay in the Invoices area, on the invoice page, with the
+   permission employees receive with (decision R2-5). The new routes are in the Receiving area.
+8. **Viewing** a fully received invoice in the Invoice Tracker still stamps its completion time again (kept as it is,
+   pinned by the characterization tests). Purchasing's pages only read.
+9. **Differences** filter dates on the stored time of the receipt (the app's -04:00 clock). In winter a receipt between
+   11 PM and midnight New York time falls on the next day. The list is read only, so this was left as it is.
+10. **Messages** a person sees in Purchasing are plain: "Enter the quantity that arrived: a whole number, 0 or more.",
+    "The count differs from the invoice: choose a reason." The Invoice Tracker keeps its own wording.
+
 ## Progress
 
 | Date | Step | Result |
 | --- | --- | --- |
 | Dec 8 | Full suite on 48c484b before any change (fresh worktree, packages installed in it) | Backend 409 of 409, browser 91 of 91, screen kit 9 of 9, type check unchanged (93 old errors, none in Purchasing). The same as Release 4's final run. Nothing skipped |
 | Dec 8 | Plan written from the code on 48c484b; decisions asked one at a time | This file |
+| Dec 8 | Characterization tests written against 52cad14, then the build (see "What was built") | The 10 characterization tests pass unchanged after the Invoice Tracker's routes moved to ReceivingService |
+| Dec 8 | Full suite on the build (not committed yet) | Backend 435 of 435, browser 96 of 96, screen kit 14 of 14, type check unchanged (93 old errors, none in Purchasing). Nothing skipped |
+| Dec 8 | Rehearsal tried on a made-up copy shaped like the Dec 8 backup (Release 3 code, before the credits opening and Release 4; invoices in every receiving state) | 5 of 5 steps pass: Release 4 brought up first, migration 100 the only one pending; 0 Invoice Tracker or stock rows changed by the opening; every invoice reads the same with 52cad14 and Release 5, before and after; 13 of 13 checks; the exercise passes in both screens. Fixed in the rehearsal: the exercise now picks the most recent vendor with at least three active products. Found: the R5-5 list also counts a line received in the same second as the items added later (only possible with made-up data; it lists, never misses) |

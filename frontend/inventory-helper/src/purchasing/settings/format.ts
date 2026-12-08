@@ -13,7 +13,7 @@ export interface SettingRow {
 export const SETTING_ROWS: SettingRow[] = [
   { key: "overview", label: "Overview", about: "What we owe, what is due and what needs attention." },
   { key: "invoices", label: "Invoices", about: "Invoice schedules, due dates and holds." },
-  { key: "receiving", label: "Receiving", about: "Receipts and discrepancies (later release)." },
+  { key: "receiving", label: "Receiving", about: "Count and receive invoices, items found later, and the list of differences. Needs the permission Receiving: receive invoices in Purchasing." },
   { key: "payments", label: "Payments", about: "Payments, credits and refunds." },
   { key: "vendors", label: "Vendors", about: "Vendor profiles, contacts, terms and documents." },
   { key: "reports", label: "Reports", about: "Aging, integrity checks, statements and exports." },

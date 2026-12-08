@@ -192,7 +192,8 @@ export interface LaterItem {
   expectedQty: number;
   unitPriceCents?: number;
   addedAt: string;
-  state: "waiting" | "nothing_received" | "not_in_stock" | "stock_added";
+  /** stock_added_on_receipt: its receipt added the stock (an invoice that adds stock, before Release 5). */
+  state: "waiting" | "nothing_received" | "not_in_stock" | "stock_added" | "stock_added_on_receipt";
   receivedQty: number | null;
   receivedAt: string | null;
   stockAddedQty: number | null;

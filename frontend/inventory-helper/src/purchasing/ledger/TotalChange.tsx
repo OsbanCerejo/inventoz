@@ -176,6 +176,7 @@ const LATER_STATE: Record<LaterItem["state"], { tone: "neutral" | "warn" | "ok";
   nothing_received: { tone: "neutral", label: "None received" },
   not_in_stock: { tone: "warn", label: "Received, not in stock" },
   stock_added: { tone: "ok", label: "Added to stock" },
+  stock_added_on_receipt: { tone: "ok", label: "In stock when received" },
 };
 
 /** Items added later and their stock: received without stock; added here only if they were never counted. */
@@ -234,7 +235,7 @@ export function LaterItemsPanel({ invoiceId, canAddStock }: { invoiceId: number;
   return (
     <Panel
       title="Items added later"
-      subtitle="Added with the Invoice Tracker's retroactive items button. They are received without adding stock; add their stock here only if they were never counted."
+      subtitle="Items found after receiving, added in Receiving or with the Invoice Tracker's retroactive items button. They are received without adding stock; add their stock here only if they were never counted."
       actions={
         canAddStock && addable.length > 1 ? (
           <Button size="small" variant="outlined" onClick={() => setAdding(addable)}>

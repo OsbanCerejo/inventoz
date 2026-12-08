@@ -211,8 +211,13 @@ export default function InvoiceDetail({ isAdmin }: { isAdmin: boolean }) {
         {d.scheduled && d.termsLabel ? ` · ${d.termsLabel}${d.termsSource ? ` (from ${TERMS_SOURCE[d.termsSource] ?? d.termsSource})` : ""}` : ""}
       </Typography>
 
-      {((live && (entry.canEdit || entry.canArchive)) || (!live && entry.canArchive)) && (
+      {((live && (entry.canEdit || entry.canArchive || access.read("receiving"))) || (!live && entry.canArchive)) && (
         <Box sx={{ display: "flex", flexWrap: "wrap", gap: 1, mb: 2 }}>
+          {live && access.read("receiving") && (
+            <Button variant="outlined" component={RouterLink} to={`/purchasing/receiving/${d.invoiceId}`}>
+              Receiving
+            </Button>
+          )}
           {live && entry.canEdit && (
             <Button variant="outlined" startIcon={<EditIcon />} onClick={() => setOpen("edit")}>
               Edit invoice

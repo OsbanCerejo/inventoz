@@ -291,15 +291,6 @@ const filesInPurchasing = (action) => async (req, res, next) => {
   }
 };
 
-const VALID_MISMATCH_REASONS = [
-  "short_shipped",
-  "damaged",
-  "backordered",
-  "not_in_carton",
-  "counting_error",
-  "overage",
-];
-const MAX_QUANTITY = 100000;
 const MAX_MONEY_AMOUNT = 1000000;
 
 const listInvoiceIncludes = [
@@ -437,17 +428,6 @@ const toMoneyNumber = (value) => {
     return null;
   }
   return Number(parsed.toFixed(2));
-};
-
-const toPositiveInteger = (value, { allowZero = false } = {}) => {
-  const parsed = Number(value);
-  if (!Number.isInteger(parsed)) return null;
-  if (allowZero) {
-    if (parsed < 0 || parsed > MAX_QUANTITY) return null;
-    return parsed;
-  }
-  if (parsed <= 0 || parsed > MAX_QUANTITY) return null;
-  return parsed;
 };
 
 const getDisplayUser = (user) => {
@@ -627,40 +607,7 @@ const loadInvoiceById = async (id, { transaction = null, include = detailInvoice
 // (modules/purchasing/invoices/rules.js), shared with InvoiceService and Purchasing's screen.
 const invoiceRules = () => invoiceEntry().rules;
 const resolveProductBySku = (sku) => invoiceRules().resolveProductBySku(sku);
-const buildItems = (items) => invoiceRules().buildItems(items);
 const computeInvoiceGrandTotal = (args) => invoiceRules().computeInvoiceGrandTotal(args);
-const groupInvoiceItems = (items) => invoiceRules().groupInvoiceItems(items);
-const recomputeInvoiceInboundStatus = (invoiceId, transaction, actorUserId = null) =>
-  invoiceRules().recomputeInvoiceInboundStatus(invoiceId, transaction, actorUserId);
-const syncInvoiceInboundRows = (invoice, transaction) => invoiceRules().syncInvoiceInboundRows(invoice, transaction);
-
-const ensureInboundEligibility = async (invoice, transaction) => {
-  if (!invoice || invoice.isArchived) {
-    const error = new Error("Invoice not found");
-    error.status = 404;
-    throw error;
-  }
-  if (invoice.shipmentStatus !== "received" || !invoice.receivedDate) {
-    const error = new Error("Invoice is not eligible for inbound until shipment is marked Received and Received Date is set");
-    error.status = 400;
-    throw error;
-  }
-  if (invoice.itemCheckStatus !== "verified") {
-    const error = new Error("Invoice is not eligible for inbound until Items Check status is marked Verified");
-    error.status = 400;
-    throw error;
-  }
-
-  const itemCount = await InvoiceTrackerInvoiceItem.count({
-    where: { invoiceId: invoice.id },
-    transaction,
-  });
-  if (itemCount === 0) {
-    const error = new Error("Invoice must have at least one valid item before starting inbound");
-    error.status = 400;
-    throw error;
-  }
-};
 
 const buildInboundReviewResponse = async (invoiceId, transaction = null) => {
   const invoice = await InvoiceTrackerInvoice.findOne({
@@ -1302,45 +1249,22 @@ router.post("/:id/send-payment-reminder", auth, checkPermission("invoiceTracker"
   }
 });
 
+// Release 5: the receiving steps (start, count, verify all, reopen, items added later) save through Purchasing's
+// ReceivingService, the same rules as Purchasing's receiving page. Until receiving is opened in Purchasing they do
+// exactly what these routes did before (test/invoiceTracker/receiving-before-r5.test.js pins it); the response is built
+// here after the step commits, as inbound-submit's always was.
+const receivingSteps = () => require("../modules/purchasing").receiving; // eslint-disable-line global-require
+
 router.post("/:id/inbound-review", auth, checkPermission("invoiceTracker", "edit"), async (req, res) => {
-  const transaction = await sequelize.transaction();
   try {
-    const id = Number(req.params.id);
-    if (!Number.isInteger(id) || id <= 0) {
-      await transaction.rollback();
-      return res.status(400).json({ error: "Invalid invoice id" });
-    }
-
-    const invoice = await InvoiceTrackerInvoice.findOne({
-      where: { id, isArchived: false },
-      transaction,
-      lock: transaction.LOCK.UPDATE,
+    // Only sets the record-only flag while nothing is received (pending); once rows are inbounded it is locked.
+    const { invoiceId } = await receivingSteps().startReceiving({
+      invoiceId: req.params.id,
+      recordOnly: req.body?.skipQuantityOnInbound === true,
+      actor: req.user,
     });
-    if (!invoice) {
-      await transaction.rollback();
-      return res.status(404).json({ error: "Invoice not found" });
-    }
-
-    await ensureInboundEligibility(invoice, transaction);
-
-    // Only set the flag when starting inbound for the first time (pending).
-    // Once rows are being inbounded the flag is locked to prevent mid-process changes.
-    if (invoice.inboundStatus === "pending") {
-      const skipQty = req.body?.skipQuantityOnInbound === true;
-      await invoice.update(
-        { skipQuantityOnInbound: skipQty, lastUpdatedBy: req.user?.id || null },
-        { transaction }
-      );
-    }
-
-    await syncInvoiceInboundRows(invoice, transaction);
-    await recomputeInvoiceInboundStatus(invoice.id, transaction, invoice.inboundCompletedBy || null);
-
-    const payload = await buildInboundReviewResponse(invoice.id, transaction);
-    await transaction.commit();
-    return res.json(payload);
+    return res.json(await buildInboundReviewResponse(invoiceId));
   } catch (error) {
-    await transaction.rollback();
     console.error("Error preparing invoice inbound review:", error);
     return res.status(error.status || 500).json({ error: error.message || "Failed to load inbound review" });
   }
@@ -1373,129 +1297,27 @@ router.put("/:id", auth, checkPermission("invoiceTracker", "edit"), async (req, 
 });
 
 router.post("/:id/inbound-rows/resolve", auth, checkPermission("invoiceTracker", "edit"), async (req, res) => {
-  const transaction = await sequelize.transaction();
   try {
-    const id = Number(req.params.id);
-    const rowId = Number(req.body?.rowId);
-    if (!Number.isInteger(id) || id <= 0 || !Number.isInteger(rowId) || rowId <= 0) {
-      await transaction.rollback();
-      return res.status(400).json({ error: "Invalid invoice or row id" });
-    }
-
-    const invoice = await InvoiceTrackerInvoice.findOne({
-      where: { id, isArchived: false },
-      transaction,
+    const { invoiceId } = await receivingSteps().countLine({
+      invoiceId: req.params.id,
+      rowId: req.body?.rowId,
+      actualQty: req.body?.actualQty,
+      mismatchReason: req.body?.mismatchReason,
+      actor: req.user,
     });
-    if (!invoice) {
-      await transaction.rollback();
-      return res.status(404).json({ error: "Invoice not found" });
-    }
-
-    await ensureInboundEligibility(invoice, transaction);
-
-    const row = await InvoiceTrackerInboundRow.findOne({
-      where: { id: rowId, invoiceId: invoice.id },
-      transaction,
-      lock: transaction.LOCK.UPDATE,
-    });
-    if (!row) {
-      await transaction.rollback();
-      return res.status(404).json({ error: "Inbound row not found" });
-    }
-    if (row.resolutionStatus === "inbounded") {
-      await transaction.rollback();
-      return res.status(409).json({ error: "This row has already been inbounded" });
-    }
-
-    const actualQty = toPositiveInteger(req.body?.actualQty, { allowZero: true });
-    if (actualQty === null) {
-      await transaction.rollback();
-      return res.status(400).json({ error: "Actual quantity must be 0 or greater" });
-    }
-    const mismatchReason = sanitizeString(req.body?.mismatchReason);
-    const isMatch = Number(actualQty) === Number(row.expectedQty || 0);
-
-    if (!isMatch && !VALID_MISMATCH_REASONS.includes(mismatchReason)) {
-      await transaction.rollback();
-      return res.status(400).json({ error: "Mismatch reason is required when actual quantity differs from expected" });
-    }
-
-    await row.update(
-      {
-        actualQty,
-        deltaQty: actualQty - Number(row.expectedQty || 0),
-        resolutionStatus: "resolved",
-        resolutionType: isMatch ? "match" : "mismatch",
-        mismatchReason: isMatch ? null : mismatchReason,
-        resolvedBy: req.user?.id || null,
-        resolvedAt: new Date(),
-      },
-      { transaction }
-    );
-
-    await recomputeInvoiceInboundStatus(invoice.id, transaction, req.user?.id || null);
-    const payload = await buildInboundReviewResponse(invoice.id, transaction);
-    await transaction.commit();
-    return res.json(payload);
+    return res.json(await buildInboundReviewResponse(invoiceId));
   } catch (error) {
-    await transaction.rollback();
     console.error("Error resolving invoice inbound row:", error);
     return res.status(error.status || 500).json({ error: error.message || "Failed to resolve row" });
   }
 });
 
+// After receiving is opened in Purchasing, only lines not counted yet are filled in (decision R5-4).
 router.post("/:id/inbound-rows/resolve-all", auth, checkPermission("invoiceTracker", "edit"), async (req, res) => {
-  const transaction = await sequelize.transaction();
   try {
-    const id = Number(req.params.id);
-    if (!Number.isInteger(id) || id <= 0) {
-      await transaction.rollback();
-      return res.status(400).json({ error: "Invalid invoice id" });
-    }
-
-    const invoice = await InvoiceTrackerInvoice.findOne({
-      where: { id, isArchived: false },
-      transaction,
-    });
-    if (!invoice) {
-      await transaction.rollback();
-      return res.status(404).json({ error: "Invoice not found" });
-    }
-
-    await ensureInboundEligibility(invoice, transaction);
-
-    const rows = await InvoiceTrackerInboundRow.findAll({
-      where: {
-        invoiceId: invoice.id,
-        resolutionStatus: {
-          [Op.ne]: "inbounded",
-        },
-      },
-      transaction,
-    });
-
-    for (const row of rows) {
-      // eslint-disable-next-line no-await-in-loop
-      await row.update(
-        {
-          actualQty: Number(row.expectedQty || 0),
-          deltaQty: 0,
-          resolutionStatus: "resolved",
-          resolutionType: "match",
-          mismatchReason: null,
-          resolvedBy: req.user?.id || null,
-          resolvedAt: new Date(),
-        },
-        { transaction }
-      );
-    }
-
-    await recomputeInvoiceInboundStatus(invoice.id, transaction, req.user?.id || null);
-    const payload = await buildInboundReviewResponse(invoice.id, transaction);
-    await transaction.commit();
-    return res.json(payload);
+    const { invoiceId } = await receivingSteps().verifyAllLines({ invoiceId: req.params.id, actor: req.user });
+    return res.json(await buildInboundReviewResponse(invoiceId));
   } catch (error) {
-    await transaction.rollback();
     console.error("Error resolving all invoice inbound rows:", error);
     return res.status(error.status || 500).json({ error: error.message || "Failed to resolve rows" });
   }
@@ -1538,152 +1360,24 @@ router.post("/:id/inbound-submit", auth, checkPermission("invoiceTracker", "edit
 });
 
 router.post("/:id/reopen", auth, checkPermission("invoiceTracker", "edit"), async (req, res) => {
-  const transaction = await sequelize.transaction();
   try {
-    const id = Number(req.params.id);
-    if (!Number.isInteger(id) || id <= 0) {
-      await transaction.rollback();
-      return res.status(400).json({ error: "Invalid invoice id" });
-    }
-
-    const invoice = await loadInvoiceById(id, { transaction, include: [], lock: true });
-    if (!invoice) {
-      await transaction.rollback();
-      return res.status(404).json({ error: "Invoice not found" });
-    }
-    if (invoice.isArchived) {
-      await transaction.rollback();
-      return res.status(400).json({ error: "Archived invoices cannot be reopened" });
-    }
-    if (invoice.inboundStatus === "pending") {
-      await transaction.rollback();
-      return res.status(400).json({ error: "Invoice is still in pending inbound state — no need to reopen" });
-    }
-
-    await invoice.update(
-      {
-        reopenedAt: new Date(),
-        reopenedBy: req.user?.id || null,
-        lastUpdatedBy: req.user?.id || null,
-      },
-      { transaction }
-    );
-
-    await transaction.commit();
-    const updated = await loadInvoiceById(id);
-    return sendInvoice(res, updated);
+    const { invoiceId } = await receivingSteps().reopen({ invoiceId: req.params.id, actor: req.user });
+    return sendInvoice(res, await loadInvoiceById(invoiceId));
   } catch (error) {
-    await transaction.rollback();
     console.error("Error reopening invoice:", error);
     return res.status(error.status || 500).json({ error: error.message || "Failed to reopen invoice" });
   }
 });
 
+// Items found later ("Reopen — Add Missing SKUs"). Before receiving is opened in Purchasing the invoice becomes
+// record-only, as it always did; after it only the items added later are received without stock (decision R5-5). Either
+// way their stock can then be added once on the invoice's page in Purchasing (decision R2-5), and they don't change what
+// is owed: the invoice shows as "total changed" there until someone decides (decision R2-5).
 router.post("/:id/items/retroactive", auth, checkPermission("invoiceTracker", "edit"), async (req, res) => {
-  const transaction = await sequelize.transaction();
   try {
-    const id = Number(req.params.id);
-    if (!Number.isInteger(id) || id <= 0) {
-      await transaction.rollback();
-      return res.status(400).json({ error: "Invalid invoice id" });
-    }
-
-    const invoice = await InvoiceTrackerInvoice.findOne({
-      where: { id, isArchived: false },
-      transaction,
-      lock: transaction.LOCK.UPDATE,
-    });
-    if (!invoice) {
-      await transaction.rollback();
-      return res.status(404).json({ error: "Invoice not found" });
-    }
-    if (!invoice.reopenedAt) {
-      await transaction.rollback();
-      return res.status(400).json({ error: "Invoice must be reopened before adding retroactive items" });
-    }
-    if (invoice.inboundStatus === "pending") {
-      await transaction.rollback();
-      return res.status(400).json({ error: "Invoice is still pending — use the normal edit flow to add items" });
-    }
-
-    const items = await buildItems(req.body?.items);
-    if (!items.length) {
-      await transaction.rollback();
-      return res.status(400).json({ error: "At least one valid item is required" });
-    }
-
-    const now = new Date();
-    await InvoiceTrackerInvoiceItem.bulkCreate(
-      items.map((item) => ({
-        ...item,
-        invoiceId: invoice.id,
-        addedRetroactively: true,
-        retroactivelyAddedAt: now,
-        retroactivelyAddedBy: req.user?.id || null,
-      })),
-      { transaction }
-    );
-
-    // Create inbound rows directly from only the newly-added items.
-    // We do NOT call syncInvoiceInboundRows here because it merges all invoice items
-    // by sku+price key, which would collide with existing inbounded rows for the same
-    // sku+price and silently skip creating a new row for the retroactive quantity.
-    const retroGroups = groupInvoiceItems(items);
-    const retroRowIds = [];
-    for (const group of retroGroups) {
-      // eslint-disable-next-line no-await-in-loop
-      const retroRow = await InvoiceTrackerInboundRow.create(
-        {
-          invoiceId: invoice.id,
-          sku: group.sku,
-          itemName: group.itemName,
-          unitPrice: group.unitPrice,
-          expectedQty: group.expectedQty,
-          actualQty: null,
-          deltaQty: null,
-          resolutionStatus: "pending",
-          resolutionType: null,
-          mismatchReason: null,
-          inboundedQty: null,
-          inboundCompositeSku: null,
-          resolvedBy: null,
-          resolvedAt: null,
-          inboundedBy: null,
-          inboundedAt: null,
-        },
-        { transaction }
-      );
-      retroRowIds.push(retroRow.id);
-    }
-    // Marks the rows for Purchasing's "Items added later", where their stock can be added once received (decision
-    // R2-5). The column comes with migration 070 and isn't in the model, so this route keeps working on a database
-    // without it; the migration marks such rows itself (it matches them to their retroactive items).
-    try {
-      await sequelize.query("UPDATE invoiceTrackerInboundRows SET addedRetroactively = 1 WHERE id IN (:ids)", {
-        replacements: { ids: retroRowIds },
-        transaction,
-      });
-    } catch (error) {
-      if ((error?.parent?.code || error?.original?.code) !== "ER_BAD_FIELD_ERROR") throw error;
-    }
-    await recomputeInvoiceInboundStatus(invoice.id, transaction, req.user?.id || null);
-
-    // Retroactive items are always record-only — force the flag so inbounding these
-    // rows never adds to product quantity. Once received, someone with Purchasing access can add their stock
-    // if they were never counted (decision R2-5).
-    // They don't change what is owed either: the invoice's payment schedule in Purchasing stays as it was and the
-    // invoice shows there as "total changed" until someone decides: keep it as it is, or add the difference to
-    // what is owed (decision R2-5).
-    await invoice.update(
-      { skipQuantityOnInbound: true, lastUpdatedBy: req.user?.id || null },
-      { transaction }
-    );
-    await transaction.commit();
-
-    const updated = await loadInvoiceById(id);
-    return sendInvoice(res, updated);
+    const { invoiceId } = await receivingSteps().addItemsLater({ invoiceId: req.params.id, items: req.body?.items, actor: req.user });
+    return sendInvoice(res, await loadInvoiceById(invoiceId));
   } catch (error) {
-    await transaction.rollback();
     console.error("Error adding retroactive items:", error);
     return res.status(error.status || 500).json({ error: error.message || "Failed to add retroactive items" });
   }

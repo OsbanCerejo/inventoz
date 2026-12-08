@@ -1,7 +1,7 @@
 // The Purchasing section, separate from the Invoice Tracker (addendum §24). Its sub-navigation shows only the
 // areas the server says this user may read (and whose pages the user's permissions allow). Every area is off until
 // the owner enables it. Admins always also get Settings, where areas are switched on and off (the server keeps those
-// routes admin only and outside the flags, so an area can always be turned back off). Receiving arrives with its release.
+// routes admin only and outside the flags, so an area can always be turned back off).
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { Link as RouterLink, Navigate, Route, Routes, useLocation } from "react-router-dom";
 import { Alert, Box, Button, CircularProgress, Tab, Tabs, ThemeProvider, Typography } from "@mui/material";
@@ -17,6 +17,7 @@ import { FEATURES_CHANGED } from "./menu";
 const OverviewPage = lazy(() => import("./ledger/OverviewPage"));
 const InvoicesArea = lazy(() => import("./ledger/InvoicesArea"));
 const PaymentsArea = lazy(() => import("./ledger/PaymentsArea"));
+const ReceivingArea = lazy(() => import("./receiving/ReceivingArea"));
 const ReportsPage = lazy(() => import("./ledger/ReportsPage"));
 const VendorsArea = lazy(() => import("./vendors/VendorsArea"));
 const SettingsPage = lazy(() => import("./settings/SettingsPage"));
@@ -24,7 +25,7 @@ const SettingsPage = lazy(() => import("./settings/SettingsPage"));
 const LABELS: Record<Area, { label: string; path: string; about: string; release: string }> = {
   overview: { label: "Overview", path: "", about: "What we owe, what is due, and what needs attention today.", release: "R2.4" },
   invoices: { label: "Invoices", path: "invoices", about: "Every vendor invoice with its due dates, payments and documents. Invoices are still entered in the Invoice Tracker.", release: "R2.1" },
-  receiving: { label: "Receiving", path: "receiving", about: "Receipts and discrepancies. Receiving itself stays in the Invoice Tracker until the Receiving Center.", release: "P4a" },
+  receiving: { label: "Receiving", path: "receiving", about: "Count and receive invoices, items found later, and the differences from the invoice.", release: "R5" },
   payments: { label: "Payments", path: "payments", about: "Record payments across invoices, credits, advances and holds.", release: "R2.2" },
   vendors: { label: "Vendors", path: "vendors", about: "Vendor terms, credit facilities, balances and statements.", release: "R2.1" },
   reports: { label: "Reports", path: "reports", about: "Aging, exports for the bookkeeper, and the reconciliation checks.", release: "R2.4" },
@@ -152,6 +153,8 @@ export default function PurchasingSection() {
         return <OverviewPage />;
       case "invoices":
         return <InvoicesArea isAdmin={isAdmin} />;
+      case "receiving":
+        return <ReceivingArea />;
       case "payments":
         return <PaymentsArea isAdmin={isAdmin} />;
       case "vendors":
