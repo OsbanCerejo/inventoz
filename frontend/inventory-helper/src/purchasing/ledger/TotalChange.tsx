@@ -36,7 +36,7 @@ export function TotalChangedPanel({ invoice: d, canDecide, onChanged }: { invoic
       {later.length > 0 && (
         <Box sx={{ mt: 1 }}>
           <Typography variant="body2" sx={{ fontWeight: 600 }}>
-            Items added later in the Invoice Tracker
+            Items added later
           </Typography>
           <Box component="ul" sx={{ m: 0, pl: 2.5, typography: "body2" }}>
             {later.slice(0, 8).map((i, n) => (

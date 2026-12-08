@@ -317,7 +317,7 @@ export default function ReceivingPage() {
           </Panel>
         )}
 
-        <Panel title="Receipts" subtitle="Each time lines were received, here or in the Invoice Tracker.">
+        <Panel title="Receipts" subtitle="Each time lines were received, and by whom.">
           {v.receipts.length === 0 ? (
             <EmptyState title="Nothing received yet." />
           ) : (

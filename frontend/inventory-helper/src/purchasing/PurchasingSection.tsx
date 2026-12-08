@@ -113,7 +113,7 @@ export default function PurchasingSection() {
 
   if (!result) return shell(spinner);
   if (result.state === "updating") {
-    return shell(<Alert severity="info">Purchasing is being updated. The Invoice Tracker works as usual; try Purchasing again shortly.</Alert>);
+    return shell(<Alert severity="info">Purchasing is being updated. Try again in a few minutes.</Alert>);
   }
   if (result.state === "error" || !features || !access) return shell(<Alert severity="error">{result.state === "error" ? result.message : "Purchasing could not be loaded."}</Alert>);
 
@@ -129,7 +129,7 @@ export default function PurchasingSection() {
         ) : undefined
       }
     >
-      Purchasing isn&apos;t enabled for your account yet. Invoices, receiving and payments are still handled in the Invoice Tracker.
+      Purchasing isn&apos;t enabled for your account yet. Ask an admin to give you access.
       {isAdmin ? " As an admin you can turn areas on in Settings." : ""}
     </Alert>
   );
@@ -173,7 +173,7 @@ export default function PurchasingSection() {
       <AuthorityContext.Provider value={authority}>
         <PageHeader
           title="Purchasing"
-          description="Vendors, invoices, receiving and payments. Preview: some areas are read-only while the Invoice Tracker stays in use."
+          description="Vendors, invoices, receiving and payments."
         />
         <Tabs value={current} variant="scrollable" allowScrollButtonsMobile sx={{ mb: 2, borderBottom: `1px solid ${tokens.color.line}` }}>
           {tabs.map((a) => (

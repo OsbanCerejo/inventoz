@@ -271,3 +271,46 @@ test("the Invoice Tracker asks before adding a vendor with a similar name, and a
   const names = (await admin.get(`/vendors?q=${encodeURIComponent("Lakeside")}&status=all`)).items.map((v) => v.name).sort();
   assert.deepEqual(names, [VENDOR, `${VENDOR} Inc`]);
 });
+
+test("R2-4 in Purchasing's form: a typed due date that differs from the vendor's terms asks which one to use", async () => {
+  const terms = (await admin.post("/vendors", { name: "Brightwater Scents", categoryCode: "distributor", vendorCode: "BWS01" })).vendor;
+  await admin.post(`/vendors/${terms.id}/agreements`, { kind: "terms", effectiveFrom: "2026-01-01", termsJson: { schemaVersion: 1, type: "net", netDays: 30, basis: "invoice_date" } });
+  await page.goto(`${stack.appUrl}/purchasing/invoices`);
+  await page.waitForText("LPS-1001");
+  await page.clickText("New invoice", { exact: true });
+  await page.waitFor(`!!document.querySelector(${js(P.DRAWER)}) && document.querySelector(${js(P.DRAWER)}).innerText.includes("Add invoice")`, { label: "the form" });
+  await P.pickVendorIn(page, P.DRAWER, "Vendor", "Brightwater Scents");
+  await P.fillIn(page, P.DRAWER, "Invoice number", "BWS-501");
+  await P.fillIn(page, P.DRAWER, "Order date", "2026-12-01");
+  await P.fillIn(page, P.DRAWER, "Due date on the invoice", "2027-01-15");
+  await P.fillIn(page, LINE(1), "Line 1 SKU", "E2E-ROSE-100");
+  await P.fillIn(page, LINE(1), "Unit price", "30");
+
+  // The first save is refused with both dates; the form asks, and "Add invoice" waits for the answer.
+  await P.clickIn(page, P.DRAWER, "Add invoice");
+  await page.waitFor("!!document.querySelector('[data-testid=due-date-choice]')", { label: "the due-date question" });
+  const asked = await P.textOf(page, "[data-testid=due-date-choice]");
+  assert.match(asked, /The due date on the invoice: Jan 15, 2027/);
+  assert.match(asked, /The vendor's terms \(Net 30 from invoice date\): Dec 31, 2026/);
+  const addDisabled = () => page.evaluate("[...document.querySelectorAll('.MuiDrawer-paper button')].find((b) => b.textContent.trim() === 'Add invoice').disabled");
+  assert.equal(await addDisabled(), true);
+  await shot("r2-4-purchasing-form-due-date-choice");
+
+  // Changing the typed date withdraws the question: the dates it showed no longer apply.
+  await P.fillIn(page, P.DRAWER, "Due date on the invoice", "2027-01-20");
+  await page.waitFor("!document.querySelector('[data-testid=due-date-choice]')", { label: "the question withdrawn" });
+  await P.clickIn(page, P.DRAWER, "Add invoice");
+  await page.waitFor("!!document.querySelector('[data-testid=due-date-choice]')", { label: "the question again" });
+  assert.match(await P.textOf(page, "[data-testid=due-date-choice]"), /The due date on the invoice: Jan 20, 2027/);
+
+  await page.clickText("The due date on the invoice: Jan 20, 2027");
+  assert.equal(await addDisabled(), false);
+  await P.clickIn(page, P.DRAWER, "Add invoice");
+  await page.waitFor("/^\\/purchasing\\/invoices\\/\\d+$/.test(location.pathname)", { label: "the new invoice's page" });
+  await page.waitForText("Invoice BWS-501");
+  const id = Number(await page.evaluate("location.pathname.split('/').pop()"));
+  // The refused saves wrote nothing: this save would have been refused as a duplicate otherwise.
+  const detail = await admin.get(`/invoices/${id}`);
+  assert.deepEqual(detail.obligations.filter((o) => o.status !== "superseded").map((o) => [o.dueDate, o.amountCents]), [["2027-01-20", 3000]]);
+  assert.equal(detail.dueDateChoice ?? null, null, "nothing left to choose");
+});

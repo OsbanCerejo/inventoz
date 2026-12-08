@@ -2,22 +2,42 @@
 // the same service). The vendor is chosen from Purchasing's vendors; lines need a SKU, quantity and price; money is
 // typed as text and sent as whole cents. An edit sends only what changed, with the save stamp it loaded, so a change
 // someone made meanwhile is never overwritten. Once receiving has started the vendor, lines, shipment status and item
-// check are locked (decision R4-4); missing items are added with "Add items later" in the Invoice Tracker.
-import { useCallback, useEffect, useState } from "react";
-import { Alert, Box, Button, IconButton, TextField, Typography } from "@mui/material";
+// check are locked (decision R4-4); items that arrived but weren't on the invoice are added on its receiving page.
+// When the due date typed on a new invoice and the vendor's terms give different dates, the server refuses the first
+// save with both dates (decision R2-4); the form then asks which one the schedule uses and sends the answer.
+import { useCallback, useEffect, useRef, useState } from "react";
+import { Alert, Box, Button, FormControlLabel, IconButton, Radio, RadioGroup, TextField, Typography } from "@mui/material";
 import AddIcon from "@mui/icons-material/Add";
 import DeleteOutlineIcon from "@mui/icons-material/DeleteOutline";
 import { SideDrawer, formatCents, tokens } from "../../ui";
 import { toApiError, type ApiError } from "../../http";
 import { DateInput, FormGrid, MoneyInput, SelectField, TextInput } from "../../shared/fields";
 import { LoadingState, SaveError } from "../../shared/states";
-import { todayIso } from "../../shared/dates";
+import { formatDate, todayIso } from "../../shared/dates";
 import { useOpenReset } from "../../shared/useOpenReset";
 import { VendorPicker, type VendorOption } from "../VendorPicker";
 import { ITEM_CHECK_STATUSES, SHIPMENT_STATUSES, entryApi, type EntryInvoice } from "./entryApi";
 import { LOCKED_WORDS, changesFrom, check, draftOf, emptyDraft, lineTotalCents, listWords, newLine, totals, type Draft, type LineDraft } from "./entryForm";
 
 export type FormTarget = { kind: "new" } | { kind: "edit"; invoiceId: number };
+
+/** The two dates of a refused first save (due_date_choice_needed), as the server sends them. */
+interface DueDateAsk {
+  typedDueDate: string;
+  termsLabel: string;
+  termsDueDates: Array<{ dueDate: string | null; dueNote: string | null }>;
+}
+
+const dueAskOf = (e: ApiError): DueDateAsk | null => {
+  const b = e.body;
+  if (e.code !== "due_date_choice_needed" || typeof b.typedDueDate !== "string" || typeof b.termsLabel !== "string" || !Array.isArray(b.termsDueDates)) return null;
+  return { typedDueDate: b.typedDueDate, termsLabel: b.termsLabel, termsDueDates: b.termsDueDates as DueDateAsk["termsDueDates"] };
+};
+
+const termsDates = (a: DueDateAsk): string => a.termsDueDates.map((r) => (r.dueDate ? formatDate(r.dueDate) : r.dueNote || "No date yet")).join(", ");
+
+// Changing any of these can change either date, so an answer given before no longer applies.
+const DUE_DATE_INPUTS: Array<keyof Draft> = ["vendorId", "orderDate", "dueDate", "shipmentStatus", "receivedDate"];
 
 export function InvoiceFormDrawer({
   open,
@@ -40,6 +60,14 @@ export function InvoiceFormDrawer({
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<ApiError | null>(null);
   const [dirty, setDirty] = useState(false);
+  const [dueAsk, setDueAsk] = useState<DueDateAsk | null>(null);
+  const [dueChoice, setDueChoice] = useState<"" | "typed" | "terms">("");
+  const dueAskRef = useRef<HTMLDivElement | null>(null);
+
+  // The question appears at the top of the panel; bring it into view when it is asked.
+  useEffect(() => {
+    if (dueAsk) dueAskRef.current?.scrollIntoView({ block: "nearest" });
+  }, [dueAsk]);
 
   const load = useCallback(async () => {
     if (invoiceId === null) return;
@@ -63,6 +91,8 @@ export function InvoiceFormDrawer({
     setError(null);
     setBusy(false);
     setDirty(false);
+    setDueAsk(null);
+    setDueChoice("");
     if (isNew) {
       setLoaded(null);
       setLoadError(null);
@@ -78,6 +108,10 @@ export function InvoiceFormDrawer({
   const set = (changes: Partial<Draft>) => {
     setDraft((d) => ({ ...d, ...changes }));
     setDirty(true);
+    if (DUE_DATE_INPUTS.some((k) => k in changes)) {
+      setDueAsk(null);
+      setDueChoice("");
+    }
   };
   const setLine = (key: string, changes: Partial<LineDraft>) => set({ lines: draft.lines.map((l) => (l.key === key ? { ...l, ...changes, itemName: changes.sku !== undefined ? null : l.itemName } : l)) });
   const t = totals(draft);
@@ -95,12 +129,21 @@ export function InvoiceFormDrawer({
     setBusy(true);
     setError(null);
     try {
-      const res = isNew ? await entryApi.create(checked.body) : await entryApi.update(invoiceId as number, changes ?? {});
+      const body = dueAsk && dueChoice ? { ...checked.body, dueDateChoice: dueChoice } : checked.body;
+      const res = isNew ? await entryApi.create(body) : await entryApi.update(invoiceId as number, changes ?? {});
       setDirty(false);
       onSaved(res.invoice);
       onClose();
     } catch (e) {
-      setError(toApiError(e, { write: true }));
+      const err = toApiError(e, { write: true });
+      const ask = isNew ? dueAskOf(err) : null;
+      if (ask) {
+        // Nothing was saved: ask which date to use, then the next "Add invoice" sends the answer.
+        setDueAsk(ask);
+        setDueChoice("");
+      } else {
+        setError(err);
+      }
     } finally {
       setBusy(false);
     }
@@ -125,6 +168,18 @@ export function InvoiceFormDrawer({
     content = (
       <>
         <SaveError error={error} />
+        {isNew && dueAsk && (
+          <Alert ref={dueAskRef} severity="warning" sx={{ mb: 2 }} role="alert" data-testid="due-date-choice">
+            <Typography sx={{ fontWeight: 600, mb: 0.5 }}>Which due date should the payment schedule use?</Typography>
+            <Typography variant="body2">
+              The due date you typed and this vendor&apos;s payment terms give different dates. Choose one, then click &quot;Add invoice&quot; again.
+            </Typography>
+            <RadioGroup aria-label="Which due date" value={dueChoice} onChange={(e) => setDueChoice(e.target.value as "typed" | "terms")}>
+              <FormControlLabel value="typed" control={<Radio size="small" />} label={`The due date on the invoice: ${formatDate(dueAsk.typedDueDate)}`} />
+              <FormControlLabel value="terms" control={<Radio size="small" />} label={`The vendor's terms (${dueAsk.termsLabel}): ${termsDates(dueAsk)}`} />
+            </RadioGroup>
+          </Alert>
+        )}
         {stale && (
           <Alert severity="warning" sx={{ mb: 2 }} action={<Button color="inherit" size="small" onClick={() => void load()}>Load the saved invoice</Button>}>
             Someone saved this invoice after you opened it. Load what is saved now, then make your change again.
@@ -132,8 +187,8 @@ export function InvoiceFormDrawer({
         )}
         {locked.size > 0 && (
           <Alert severity="info" sx={{ mb: 2 }} data-testid="receiving-locks">
-            Receiving has started for this invoice, so its {listWords([...locked].map((f) => LOCKED_WORDS[f]))} can&apos;t change. Missing items are added with
-            &quot;Add items later&quot; in the Invoice Tracker.
+            Receiving has started for this invoice, so its {listWords([...locked].map((f) => LOCKED_WORDS[f]))} can&apos;t change. Items that arrived but
+            weren&apos;t on the invoice are added on its receiving page with &quot;Add items found later&quot;.
           </Alert>
         )}
         <FormGrid>
@@ -260,7 +315,7 @@ export function InvoiceFormDrawer({
     );
   }
 
-  const canSave = !busy && (isNew || (loaded !== null && !loaded.isArchived && !nothingChanged));
+  const canSave = !busy && (isNew ? !(dueAsk && !dueChoice) : loaded !== null && !loaded.isArchived && !nothingChanged);
   return (
     <SideDrawer
       open={open}
