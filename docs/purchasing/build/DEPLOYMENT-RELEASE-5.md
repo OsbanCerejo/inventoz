@@ -1,7 +1,9 @@
-# Release 5 deployment: receiving in Purchasing
+# Release 5 deployment: receiving in Purchasing (Dec 8 2026)
 
-**Not started.** Nothing here runs without the owner's explicit authorization. The owner runs every production step;
-Claude never connects to production. What Release 5 does and the rehearsal results are in `RELEASE-5.md`.
+**Done Dec 8 2026 by the owner: Part A and Part B** (details in `RELEASE-5.md`, Progress). The opening's dry run was
+the same as the rehearsal's; no past R5-5 invoices to check. Still to do: step B7 (the first real receipt, the nightly
+check every morning) and step B8 (delete both snapshots about Jan 7, 2027). Nothing here runs without the owner's
+explicit authorization. The owner runs every production step; Claude never connects to production. What Release 5 does and the rehearsal results are in `RELEASE-5.md`.
 
 The release goes out in two parts, the same day (owner: no overnight waits):
 
@@ -21,7 +23,7 @@ The release goes out in two parts, the same day (owner: no overnight waits):
 | --- | --- | --- |
 | Full automated suite green on the exact commit that goes to `production` | Claude | **Done Dec 8** on `fc16325` (the later commit adds only documents): backend 435 of 435, browser 96 of 96, screen kit 14 of 14, type check unchanged (93 old errors, none in Purchasing). Nothing skipped |
 | The release rehearsed on the latest backup | Claude | **Done Dec 8** on the Dec 8 nightly backup, database only: all 5 steps pass; 0 Invoice Tracker or stock rows changed; all 423 invoices read the same; still owed $669,639.06 before and after; 13 of 13 checks; no past R5-5 invoices to check (`RELEASE-5.md`, Progress) |
-| The owner tried it on a local copy | Owner | Optional |
+| The owner tried it on a local copy | Owner | **Skipped** (owner, Dec 8) |
 | Decisions R5-1 to R5-6 made | Owner | **Done Dec 8** (`RELEASE-5.md`) |
 | Release 4 deployed and invoice entry opened | Owner | **Done Dec 8**: `production` is `52cad14` |
 | Nightly encrypted database backup running | Owner | `status/latest.json` says `"ok": true` |
