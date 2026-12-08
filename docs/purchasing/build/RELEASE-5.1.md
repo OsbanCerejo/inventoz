@@ -1,7 +1,7 @@
 # Release 5.1: "Show old data" (a blank slate in Purchasing from Dec 8, 2026)
 
 Status: **built, tested and rehearsed on Dec 8; ready to deploy, not deployed** (`DEPLOYMENT-RELEASE-5.1.md`). Branch `purchasing/old-data`, from
-`purchasing/release5` 849d69a (production runs `897823a`; the later commit is documents only). Nothing in production
+`purchasing/release5` 849d69a; production's screen-text fixes (`b9e0904`, pushed Dec 8 4:42 PM) merged in before deploying. Nothing in production
 changes until the owner approves the deployment.
 
 ## What it does, in plain words
@@ -69,3 +69,4 @@ Small choices the decisions didn't spell out. Each follows one of them; none cha
 | Dec 8 | Full automated suite | Backend 442/442 (old data 7/7), browser 102/102 (old data 6/6), screen kit 15/15, type check unchanged (93 old errors, none in Purchasing), lint unchanged. Nothing skipped |
 | Dec 8 | Rehearsal, first on a made-up copy (9 invoices, 6 moved to Nov 20), then on the Dec 8 nightly backup | All 6 steps pass on both. The backup: 423 invoices, all entered before Dec 8; shown reads the same as Release 5 (still owed $669,639.06); hidden leaves nothing in lists and totals, every invoice still opens, 13 of 13 checks; the Release 5 code (the rollback) reads as before; 0 Invoice Tracker, stock or ledger rows changed. Decrypted copy deleted afterwards |
 | Dec 8 | Deployment guide written | `DEPLOYMENT-RELEASE-5.1.md` |
+| Dec 8 | `production` had moved to `b9e0904` (screen-text fixes, 4:42 PM): merged into Release 5.1, no conflicts | Browser 103/103, screen kit 15/15, type check and lint unchanged; backend unchanged by the merge (442/442 stands); the guide now expects `b9e0904` |

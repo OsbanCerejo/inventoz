@@ -65,6 +65,8 @@ export interface EntryBody {
   miscellaneousCents?: number;
   lines?: Array<{ sku: string; quantity: number; unitPriceCents: number }>;
   expectedUpdatedAt?: string;
+  /** New invoices only: which due date the schedule uses when the typed one and the vendor's terms differ (R2-4). */
+  dueDateChoice?: "typed" | "terms";
 }
 
 export const SHIPMENT_STATUSES = [

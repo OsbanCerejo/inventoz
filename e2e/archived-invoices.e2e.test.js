@@ -158,7 +158,7 @@ test("the vendor statement: no archived invoice, the payment at its full amount,
     ]
   );
   await page.waitForText(`Closing balance ${P.money(16000)}`);
-  await page.waitForText("Invoices archived in the Invoice Tracker aren't on it.");
+  await page.waitForText("Archived invoices aren't on it.");
   await page.evaluate("window.scrollTo({ top: document.querySelector('table[aria-label=\"Statement\"]').getBoundingClientRect().top + window.scrollY - 260, behavior: 'instant' })");
   await P.sleep(200);
   await P.shot(page, "r2-3-statement");

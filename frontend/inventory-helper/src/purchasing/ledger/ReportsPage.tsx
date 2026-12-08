@@ -130,7 +130,9 @@ function ControlsPanel() {
           </Box>
           {c.needsResync.length > 0 && (
             <Alert severity="info" sx={{ mt: 1.5 }}>
-              {c.needsResync.length} {c.needsResync.length === 1 ? "invoice's" : "invoices'"} total changed in the Invoice Tracker. Open the invoice to decide whether the difference is owed.
+              {c.needsResync.length === 1
+                ? "1 invoice's total changed after its payment schedule was set up. Open the invoice to decide whether the difference is owed."
+                : `${c.needsResync.length} invoices' totals changed after their payment schedules were set up. Open each invoice to decide whether the difference is owed.`}
             </Alert>
           )}
         </>
@@ -154,7 +156,7 @@ function StatementPanel() {
     { key: "bal", label: "Balance", align: "right", render: (l) => formatCents(l.balanceCents) },
   ];
   return (
-    <Panel title="Vendor statement" subtitle="Invoices add to the balance; payments and credits take it down. It ends at what we owe net of credits. Invoices archived in the Invoice Tracker aren't on it." flush>
+    <Panel title="Vendor statement" subtitle="Invoices add to the balance; payments and credits take it down. It ends at what we owe net of credits. Archived invoices aren't on it." flush>
       <Box sx={{ p: 1.5 }}>
         <Box sx={{ display: "flex", gap: 1.5, flexWrap: "wrap", mb: 1.5 }}>
           <Box sx={{ width: { xs: "100%", sm: 280 } }}>

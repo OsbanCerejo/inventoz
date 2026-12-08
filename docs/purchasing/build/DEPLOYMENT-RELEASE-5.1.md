@@ -18,11 +18,11 @@ Two parts, the same day (owner: no overnight waits):
 
 | Check | Who | Evidence |
 | --- | --- | --- |
-| Full automated suite green on the exact commit that goes to `production` | Claude | **Done Dec 8** on the files committed as Release 5.1 (only documents changed after the run): backend 442 of 442 (old data 7 of 7), browser 102 of 102 (old data 6 of 6), screen kit 15 of 15, type check unchanged (93 old errors, none in Purchasing), lint unchanged. Nothing skipped |
-| The release rehearsed on the latest backup | Claude | **Done Dec 8** on the Dec 8 nightly backup (08:15 UTC), database only: all 6 steps pass. Shown: all 423 invoices, 343 payments, 63 vendors and every report and export read the same as with Release 5 (still owed $669,639.06), and all 423 carry "Before Dec 8" (the backup holds none entered from Dec 8). Hidden: nothing left in lists and totals, every invoice still opens, 13 of 13 checks, and the Release 5 code (the rollback) still reads everything as before. Shown again: the same as before hiding; 0 Invoice Tracker, stock or ledger rows changed. Exercise with invented values: a new invoice and a payment split over an old and the new one add up, hidden and shown; migration 110's undo refuses once the setting has history |
+| Full automated suite green on the exact commit that goes to `production` | Claude | **Done Dec 8** on the files committed as Release 5.1 (only documents changed after the run): backend 442 of 442 (old data 7 of 7), browser 102 of 102 (old data 6 of 6), screen kit 15 of 15, type check unchanged (93 old errors, none in Purchasing), lint unchanged. Nothing skipped. **Again Dec 8 on the merge with `b9e0904`** (screens only; the backend is unchanged, so its 442 hold): browser 103 of 103 (the new due-date test included), screen kit 15 of 15, type check and lint unchanged |
+| The release rehearsed on the latest backup | Claude | **Done Dec 8** on the Dec 8 nightly backup (08:15 UTC), database only: all 6 steps pass. Shown: all 423 invoices, 343 payments, 63 vendors and every report and export read the same as with Release 5 (still owed $669,639.06), and all 423 carry "Before Dec 8" (the backup holds none entered from Dec 8). Hidden: nothing left in lists and totals, every invoice still opens, 13 of 13 checks, and the Release 5 code (the rollback) still reads everything as before. Shown again: the same as before hiding; 0 Invoice Tracker, stock or ledger rows changed. Exercise with invented values: a new invoice and a payment split over an old and the new one add up, hidden and shown; migration 110's undo refuses once the setting has history. `b9e0904` changes screens only, so this holds for the merge |
 | The owner tried it on a local copy | Owner | Optional |
 | Decisions OD-1 to OD-11 made | Owner | **Done Dec 8** (`RELEASE-5.1.md`) |
-| Release 5 deployed and receiving opened | Owner | **Done Dec 8**: `production` is `897823a` |
+| Release 5 deployed and receiving opened | Owner | **Done Dec 8**. `production` is now `b9e0904`: Release 5 plus the screen-text fixes pushed at 4:42 PM (due date question on New invoice, no Invoice Tracker wording; screens only). Release 5.1 includes them (merge commit) |
 | Nightly encrypted database backup running | Owner | `status/latest.json` says `"ok": true` |
 | Named RDS snapshot right before Part A | Owner | Snapshot name (step A1) |
 
@@ -37,10 +37,11 @@ Never create test data in production: no test invoices, payments, vendors or pro
 3. In PowerShell:
    - `cd "C:\Inventoz\inventoz\.claude\worktrees\inspiring-sammet-6262f3"`
    - `git fetch origin`
-   - `git log --oneline -1 origin/production` must show `897823a Release 5 deployment guide`. Anything else means
+   - `git log --oneline -1 origin/production` must show `b9e0904 Purchasing: ask which due date on New invoice, drop Invoice
+     Tracker wording`. Anything else means
      someone changed `production`: stop and ask.
    - `git status --short` may list only `backend/node_modules/.package-lock.json` and `e2e/.build/`.
-   - `git log --oneline -1` must show `Release 5.1: show old data (OD-1 to OD-11) and its deployment guide`.
+   - `git log --oneline -1` must show `Release 5.1: include production's screen-text fixes (b9e0904)`.
 
 ### Step A1. Take the database snapshot (10 to 20 minutes, mostly waiting)
 
@@ -51,7 +52,7 @@ Never create test data in production: no test invoices, payments, vendors or pro
 ### Step A2. Put the code on the production branch (1 minute)
 
 1. `git push origin purchasing/old-data:production`
-2. Expected: one line like `897823a..xxxxxxx  purchasing/old-data -> production`.
+2. Expected: one line like `b9e0904..xxxxxxx  purchasing/old-data -> production`.
 3. `rejected` or `non-fast-forward` means `production` changed meanwhile: stop and ask. Nothing was changed.
 
 ### Step A3. Deploy the backend (5 to 10 minutes)
@@ -135,7 +136,7 @@ history accepts a third kind of row (`setting`) besides area switches and author
 | Situation | Action | Data |
 | --- | --- | --- |
 | Something looks wrong after Part B | Settings → Old data → **Show old data** (with a reason). Everything is back at once | Nothing was changed or deleted |
-| Problem in Part A | Put the previous version back: `git push --force-with-lease origin 897823a:production`, then deploy the backend and the frontend. Don't undo the migration | The settings table stays; the old code ignores it and shows everything (checked in the rehearsal) |
+| Problem in Part A | Put the previous version back: `git push --force-with-lease origin b9e0904:production`, then deploy the backend and the frontend. Don't undo the migration | The settings table stays; the old code ignores it and shows everything (checked in the rehearsal) |
 | Migration failure (A4) | Stop. Don't run it again. Save the error lines and `npx sequelize-cli db:migrate:status`, then ask | The Invoice Tracker keeps working; Purchasing stays "being updated" |
 | Something seriously wrong | Restore snapshot A1 as a new database and point the backend to it. Owner decision; loses every change made after the snapshot | Changes after the snapshot are lost |
 
