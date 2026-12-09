@@ -6,6 +6,8 @@
 // lines ("was $", "Not on latest list") and never locks the cart.
 // Step 2: each offer shows our product (stock, minimum, sales, last price paid); an unmatched item is linked to our
 // product by hand; the Reorder tab lists what to buy with the cheapest offer, minus what the cart holds.
+// Layout A: four tabs (Reorder first; Vendor lists first while there are no lists), the cart in the header, one search
+// card per product, ticked Reorder rows added in one go, and lists over 30 days old marked.
 // Every vendor, product and item here is invented.
 
 const { test, before, after } = require("node:test");
@@ -73,11 +75,14 @@ const chooseFile = async (file) => {
   await page.waitFor(`document.body.textContent.includes(${JSON.stringify(path.basename(file))})`, { label: `file ${path.basename(file)} chosen` });
 };
 
-/** Clicks the button labelled `button` in the table row that contains all of `texts`. */
+/** The rows a person can see: the open tab's and an open dialog's (hidden tabs stay on the page). */
+const VISIBLE_ROWS = "[...document.querySelectorAll('[role=tabpanel]:not([hidden]) tr, [role=dialog] tr')]";
+
+/** Clicks the button labelled `button` in the visible table row that contains all of `texts`. */
 const clickInRow = async (texts, button) => {
   const ok = await page.evaluate(`(() => {
     const texts = ${JSON.stringify(texts)};
-    const row = [...document.querySelectorAll('tr')].find((tr) => texts.every((t) => tr.innerText.includes(t)));
+    const row = ${VISIBLE_ROWS}.find((tr) => texts.every((t) => tr.innerText.includes(t)));
     const b = row && [...row.querySelectorAll('button')].find((el) => el.textContent.trim() === ${JSON.stringify(button)});
     if (!b || b.disabled) return false;
     b.click();
@@ -85,11 +90,47 @@ const clickInRow = async (texts, button) => {
   if (!ok) throw new Error(`No enabled "${button}" in the row with ${texts.join(", ")}`);
 };
 
+/** Clicks `button` on the vendor's line in the search card for `item` (the item's name is the card's heading). */
+const clickOffer = async (vendor, item, button = "Add") => {
+  const ok = await page.evaluate(`(() => {
+    const panel = document.querySelector('[role=tabpanel]:not([hidden])');
+    const cards = [...panel.querySelectorAll('.MuiPaper-root')].filter((c) => c.innerText.includes(${JSON.stringify(item)}));
+    const row = cards.flatMap((c) => [...c.querySelectorAll('tr')]).find((tr) => tr.innerText.includes(${JSON.stringify(vendor)}));
+    const b = row && [...row.querySelectorAll('button')].find((el) => el.textContent.trim() === ${JSON.stringify(button)});
+    if (!b || b.disabled) return false;
+    b.click();
+    return true; })()`);
+  if (!ok) throw new Error(`No enabled "${button}" for ${vendor} in the card for ${item}`);
+};
+
+/** Opens a tab by its name (its label may end with a count). */
+const openTab = async (name) => {
+  const ok = await page.evaluate(`(() => {
+    const tab = [...document.querySelectorAll('[role=tab]')].find((t) => t.textContent.trim().startsWith(${JSON.stringify(name)}));
+    if (!tab) return false;
+    tab.click();
+    return true; })()`);
+  if (!ok) throw new Error(`No tab "${name}"`);
+  await page.waitFor(`[...document.querySelectorAll('[role=tab][aria-selected=true]')].some((t) => t.textContent.trim().startsWith(${JSON.stringify(name)}))`, {
+    label: `tab ${name} open`,
+  });
+};
+
+/** Waits for a button with this text (buttons show in capitals, so its own text is compared, not the screen's). */
+const waitForButton = (text) =>
+  page.waitFor(`[...document.querySelectorAll('button')].some((b) => b.textContent.replace(/\\s+/g, ' ').trim() === ${JSON.stringify(text)})`, {
+    label: `button "${text}"`,
+  });
+
+const selectedTab = () => page.evaluate("document.querySelector('[role=tab][aria-selected=true]').textContent.trim()");
+
 const dialogSelects = () => page.evaluate("[...document.querySelectorAll('[role=dialog] [role=combobox]')].map((e) => e.textContent.trim())");
 
 test("a near-miss vendor name offers the listed vendor, and its first list asks for the columns once", async () => {
   await page.goto(`${stack.appUrl}/price-list`);
   await page.waitForText("Upload Price List");
+  await page.waitForText("No vendor lists yet. Upload one on the Vendor lists tab.");
+  assert.equal(await selectedTab(), "Vendor lists", "no list yet: the page opens where lists are uploaded");
   await page.fill("Vendor", "Northwind Fragance Supply");
   await page.waitForText("isn't listed. Did you mean:");
   await page.clickText("Northwind Fragrance Supply", { exact: true });
@@ -113,7 +154,7 @@ test("a near-miss vendor name offers the listed vendor, and its first list asks 
   assert.deepEqual(await dialogSelects(), ["Cost", "Description", "UPC", "Avail", "Brand"], "Cost suggested, not MSRP");
   await page.clickText("Save columns and upload");
   await page.waitForText("Uploaded 3 items for Northwind Fragrance Supply from 2 tabs.");
-  await page.waitFor("[...document.querySelectorAll('tr')].some((tr) => tr.innerText.includes('northwind-dec.xlsx') && tr.innerText.includes('Saved'))", {
+  await page.waitFor(`${VISIBLE_ROWS}.some((tr) => tr.innerText.includes('northwind-dec.xlsx') && tr.innerText.includes('Saved') && tr.innerText.includes('today'))`, {
     label: "the list row with saved columns",
   });
 });
@@ -127,30 +168,42 @@ test("search compares vendors cheapest first and marks the best price", async ()
   await page.clickText("Save columns and upload");
   await page.waitForText("Uploaded 1 item for Alder Supply.");
 
-  await page.fill("Search by UPC, brand, or product name", "rose");
-  await page.waitForText("2 vendors");
-  await page.waitForText("2 matches, cheapest first.");
-  const rows = await page.evaluate(
-    "[...document.querySelectorAll('tbody tr')].filter((tr) => tr.querySelector('button')).map((tr) => tr.innerText.replace(/\\s+/g, ' ').trim())"
+  await openTab("Find and compare");
+  await page.waitForText("Type a name, UPC or brand");
+  await page.fill("Search by name, UPC, brand or vendor", "rose");
+  await page.waitForText("2 vendors, cheapest first");
+  await page.waitForText("2 matches in 1 product, cheapest first.");
+  // One card: the item once at the top, then each vendor's line, cheapest first.
+  const cards = await page.evaluate(
+    "[...document.querySelector('[role=tabpanel]:not([hidden])').querySelectorAll('.MuiPaper-root')].map((c) => ({ text: c.innerText, rows: [...c.querySelectorAll('tr')].map((tr) => tr.innerText.replace(/\\s+/g, ' ').trim()) }))"
   );
-  const offerRows = rows.filter((r) => r.includes("Rose Oud"));
+  assert.equal(cards.length, 1, JSON.stringify(cards));
+  assert.ok(cards[0].text.includes("Rose Oud 100ml") && cards[0].text.includes("Not matched to our products"), cards[0].text);
+  const offerRows = cards[0].rows;
   assert.ok(offerRows[0].startsWith("Northwind Fragrance Supply") && offerRows[0].includes("Best price"), offerRows[0]);
   assert.ok(offerRows[1].startsWith("Alder Supply") && !offerRows[1].includes("Best price"), offerRows[1]);
 });
 
 test("a vendor's new list goes straight in, updates only its cart lines, and the cart stays open", async () => {
-  await clickInRow(["Northwind Fragrance Supply", "Rose Oud 100ml"], "Add");
+  await clickOffer("Northwind Fragrance Supply", "Rose Oud 100ml");
   await page.waitForText("Item added to cart.");
-  await page.fill("Search by UPC, brand, or product name", "amber");
-  await page.waitForText("1 match, cheapest first.");
-  await clickInRow(["Northwind Fragrance Supply", "Amber Night 50ml"], "Add");
-  await page.waitFor("document.body.innerText.includes('Northwind Fragrance Supply: 2 lines')", { label: "2 Northwind cart lines" });
-  await page.fill("Search by UPC, brand, or product name", "rose");
-  await page.waitForText("2 vendors");
-  await clickInRow(["Alder Supply", "Rose Oud 100ml"], "Add");
-  await page.waitFor("document.body.innerText.includes('Alder Supply: 1 line |')", { label: "1 Alder cart line" });
+  await waitForButton("Cart · 1 line · $18.50"); // the header, on every tab
+  await page.fill("Search by name, UPC, brand or vendor", "amber");
+  await page.waitForText("1 match in 1 product, cheapest first.");
+  await clickOffer("Northwind Fragrance Supply", "Amber Night 50ml");
+  await waitForButton("Cart · 2 lines · $40.50");
+  await page.fill("Search by name, UPC, brand or vendor", "rose");
+  await page.waitForText("2 vendors, cheapest first");
+  await clickOffer("Alder Supply", "Rose Oud 100ml");
+  await waitForButton("Cart · 3 lines · $59.50");
+  await page.clickText("Cart · 3 lines · $59.50");
+  assert.equal(await selectedTab(), "Cart3", "the header button opens the Cart tab");
+  await page.waitForText("2 lines · 2 units · $40.50"); // Northwind
+  await page.waitForText("1 line · 1 unit · $19.00"); // Alder
+  await waitForButton("Download 2 order files");
 
   // Northwind's new list: Rose Oud cheaper, Amber Night gone. Saved columns: no question.
+  await openTab("Vendor lists");
   await page.fill("Vendor", "Northwind Fragrance Supply");
   await page.waitForText("Columns are saved");
   await chooseFile(workbookFile("northwind-dec-2.xlsx", { Fragrance: [HEADINGS, ["012345678905", "Rose Oud 100ml", "Test House", 95, 17.9, 40]] }));
@@ -158,23 +211,26 @@ test("a vendor's new list goes straight in, updates only its cart lines, and the
   await page.waitForText("1 cart line changed price. 1 cart line is not on the new list.");
   assert.equal(await page.evaluate("!!document.querySelector('[role=dialog]')"), false, "no column check");
 
+  await openTab("Cart");
   await page.waitForText("was $18.50");
   await page.waitForText("Not on latest list");
   await page.waitForText("1 line changed price since added; 1 line is not on the vendor's latest list.");
   const alderLine = await page.evaluate(
-    "[...document.querySelectorAll('tr')].filter((tr) => tr.innerText.includes('Rose Oud') && tr.innerText.includes('$19.00') && !tr.innerText.includes('Alder')).map((tr) => tr.innerText)"
+    `${VISIBLE_ROWS}.filter((tr) => tr.innerText.includes('Rose Oud') && tr.innerText.includes('$19.00')).map((tr) => tr.innerText)`
   );
   assert.ok(alderLine.length > 0 && !alderLine.some((t) => t.includes("was")), "Alder's line is untouched");
 
   // Still open: add again right after the upload.
-  await clickInRow(["Alder Supply", "Rose Oud 100ml"], "Add");
+  await openTab("Find and compare");
+  await page.waitForText("2 vendors, cheapest first");
+  await clickOffer("Alder Supply", "Rose Oud 100ml");
   await page.waitForText("Item added to cart.");
 
   const serverErrors = page.responses.filter((r) => r.url.startsWith(stack.apiUrl) && r.status >= 500);
   assert.deepEqual(serverErrors, []);
   assert.deepEqual(page.errors.filter((e) => !/Download the React DevTools/.test(e)), []);
   await page.screenshot(path.join(__dirname, ".build", "price-list.png"));
-  await page.evaluate("window.scrollTo(0, document.body.scrollHeight)");
+  await openTab("Cart");
   await page.screenshot(path.join(__dirname, ".build", "price-list-cart.png"));
 });
 
@@ -196,9 +252,11 @@ test("offers show our stock, an item is linked by hand, and Reorder suggests wha
     "INSERT INTO ProductVendorPrices (sku, vendorInvoiceNumber, vendorName, price, quantity, isActive, createdAt, updatedAt) VALUES ('RO-100', 'E2E-INV-1', 'Alder Supply', 19.7, 1, 1, NOW(), NOW())"
   );
 
-  // Alder's new list adds an item without a UPC.
-  await page.fill("Vendor", "Alder Supply");
+  // Alder's new list adds an item without a UPC (from the list's own "Upload new list").
+  await openTab("Vendor lists");
+  await clickInRow(["Alder Supply", "alder.xlsx"], "New list");
   await page.waitForText("Columns are saved");
+  assert.equal(await page.evaluate("document.querySelector('[role=tabpanel]:not([hidden]) input[aria-autocomplete]').value"), "Alder Supply");
   await chooseFile(
     workbookFile("alder-2.xlsx", {
       List: [HEADINGS, ["012345678905", "Rose Oud 100ml", "Test House", 95, 19, 8], ["", "Cedar Balm Jar", "Test House", 20, 8.75, 3]],
@@ -208,8 +266,9 @@ test("offers show our stock, an item is linked by hand, and Reorder suggests wha
   await page.waitForText("Uploaded 2 items for Alder Supply.");
 
   // Search: our product beside each vendor's offer, and the price against what we last paid (admin sees cost).
-  await page.fill("Search by UPC, brand, or product name", "rose");
-  await page.waitForText("2 vendors");
+  await openTab("Find and compare");
+  await page.fill("Search by name, UPC, brand or vendor", "rose");
+  await page.waitForText("2 vendors, cheapest first");
   await page.waitForText("RO-100 · Test House Rose Oud · 100 ml");
   await page.waitForText("4 on hand · min 10 · sells ~13/mo");
   await page.waitForText("Last paid $19.70 · $1.80 less"); // Northwind $17.90
@@ -217,9 +276,9 @@ test("offers show our stock, an item is linked by hand, and Reorder suggests wha
   await page.screenshot(path.join(__dirname, ".build", "price-list-ours.png"));
 
   // Link the unmatched item by hand.
-  await page.fill("Search by UPC, brand, or product name", "cedar balm jar");
+  await page.fill("Search by name, UPC, brand or vendor", "cedar balm jar");
   await page.waitForText("Not matched to our products");
-  await clickInRow(["Alder Supply", "Cedar Balm Jar"], "Link to our product");
+  await clickOffer("Alder Supply", "Cedar Balm Jar", "Link to our product");
   await page.waitForText("Alder Supply's item");
   await page.fill("Search our products by SKU, UPC, brand or name", "cedar balm");
   await page.waitFor("[...document.querySelectorAll('[role=dialog] tr')].some((tr) => tr.innerText.includes('CB-1'))", { label: "CB-1 in the picker" });
@@ -227,13 +286,14 @@ test("offers show our stock, an item is linked by hand, and Reorder suggests wha
   await page.waitForText(`Linked Alder Supply's "Cedar Balm Jar" to CB-1.`);
   await page.waitForText("Linked by hand");
   await page.waitForText("0 on hand · min 5 · no recent sales");
+  await page.waitFor("document.body.innerText.includes('CB-1 · Test House Cedar Balm 2oz')", { label: "the card is now our CB-1" });
 
   // Reorder: most urgent first; the cart's 3 Rose Oud already count.
-  await page.clickText("Reorder", { exact: true });
+  await openTab("Reorder");
   await page.waitForText("Most urgent first.");
   const reorderRows = async () =>
     page.evaluate(
-      "[...document.querySelectorAll('tbody tr')].filter((tr) => tr.querySelector('input[aria-label^=\"How many\"]')).map((tr) => ({ text: tr.innerText.replace(/\\s+/g, ' ').trim(), qty: tr.querySelector('input[aria-label^=\"How many\"]').value }))"
+      `${VISIBLE_ROWS}.filter((tr) => tr.querySelector('input[aria-label^="How many"]')).map((tr) => ({ text: tr.innerText.replace(/\\s+/g, ' ').trim(), qty: tr.querySelector('input[aria-label^="How many"]').value, ticked: tr.querySelector('input[type=checkbox]').checked }))`
     );
   await page.waitFor("document.body.innerText.includes('Runs out in ~1.2 weeks')", { label: "Rose Oud runs out" });
   let rows = await reorderRows();
@@ -248,18 +308,33 @@ test("offers show our stock, an item is linked by hand, and Reorder suggests wha
   assert.equal(rose.qty, "6", "9 suggested, 3 already in the cart");
   assert.ok(rose.text.includes("Northwind Fragrance Supply") && rose.text.includes("$17.90 · 40 avail. · cheapest"), rose.text);
   assert.ok(rose.text.includes("2 vendors have it"), rose.text);
-  assert.equal(
-    await page.evaluate("[...document.querySelectorAll('tbody tr')].find((tr) => tr.innerText.includes('LONELY-1')).querySelector('button').disabled"),
-    true,
-    "nothing to add when no vendor has it"
-  );
+  // Rows a vendor has start ticked; one no vendor has can't be ticked.
+  assert.deepEqual(rows.map((r) => r.ticked), [true, true, false]);
+  assert.equal(await page.evaluate("document.querySelector('input[aria-label=\"Tick LONELY-1\"]').disabled"), true, "nothing to add when no vendor has it");
+  await page.waitForText("2 of 2 rows ticked");
+  await page.waitForText("$151.15 from 2 vendors"); // 5 x $8.75 at Alder + 6 x $17.90 at Northwind
+  await waitForButton("Add 2 selected");
 
-  // Add Rose Oud's 6 from Northwind: the cart covers it now.
-  await clickInRow(["RO-100"], "Add");
-  await page.waitForText("Item added to cart.");
-  await page.waitFor("document.body.innerText.includes('In cart: 9')", { label: "Rose Oud in cart: 9" });
+  // Untick Cedar Balm and add the rest: Rose Oud's 6 from Northwind, in one go. The cart covers it now.
+  await page.evaluate("document.querySelector('input[aria-label=\"Tick CB-1\"]').click()");
+  await page.waitForText("1 of 2 rows ticked");
+  await page.clickText("Add 1 selected", { exact: true });
+  await page.waitForText("Added 1 line from 1 vendor to the cart.");
+  await page.waitFor("document.body.innerText.includes('In cart: 9 · enough')", { label: "Rose Oud in cart: 9" });
   rows = await reorderRows();
-  assert.equal(rows.find((r) => r.text.startsWith("RO-100")).qty, "");
+  const roseNow = rows.find((r) => r.text.startsWith("RO-100"));
+  assert.equal(roseNow.qty, "");
+  assert.equal(roseNow.ticked, false, "covered by the cart: unticked");
+  await page.waitForText("0 of 2 rows ticked");
+
+  // Tick all, and Add: Rose Oud's Buy box is empty so it is named, not added; Cedar Balm is capped at Alder's 3.
+  await page.evaluate("document.querySelector('input[aria-label=\"Tick all rows\"]').click()");
+  await page.waitForText("2 of 2 rows ticked");
+  await page.clickText("Add 2 selected", { exact: true });
+  await page.waitForText("Not added: RO-100. Enter how many to buy.");
+  await page.waitForText("Added 1 line from 1 vendor to the cart.");
+  await page.waitForText("Capped to what the vendor has: Cedar Balm Jar (Alder Supply has 3).");
+  await page.waitFor("document.body.innerText.includes('In cart: 3')", { label: "Cedar Balm in cart: 3" });
 
   // Cover 8 weeks: 26 needed, 4 on hand and 9 in the cart -> 13 more.
   await page.fill("Cover", "8");
@@ -271,4 +346,19 @@ test("offers show our stock, an item is linked by hand, and Reorder suggests wha
   assert.deepEqual(serverErrors, []);
   assert.deepEqual(page.errors.filter((e) => !/Download the React DevTools/.test(e)), []);
   await page.screenshot(path.join(__dirname, ".build", "price-list-reorder.png"));
+});
+
+test("on a fresh visit Reorder opens first, and a list over 30 days old is marked", async () => {
+  await stack.db.sequelize.query("UPDATE priceListUploads SET createdAt = NOW() - INTERVAL 41 DAY WHERE vendorName = 'Northwind Fragrance Supply' AND isActive = 1");
+  await page.goto(`${stack.appUrl}/price-list`);
+  await page.waitForText("Most urgent first.");
+  assert.ok((await selectedTab()).startsWith("Reorder"), "Reorder opens first");
+  await page.waitForText("2 vendor lists · newest uploaded today");
+  await page.waitFor("[...document.querySelectorAll('[role=tab]')].some((t) => t.textContent.trim() === 'Vendor lists1 old')", { label: "Vendor lists tab: 1 old" });
+  await openTab("Vendor lists");
+  await page.waitForText("41 days ago · ask for a fresh list");
+  const alderRow = await page.evaluate(`${VISIBLE_ROWS}.find((tr) => tr.innerText.includes('Alder Supply')).innerText`);
+  assert.ok(alderRow.includes("today") && !alderRow.includes("fresh list"), alderRow);
+  assert.deepEqual(page.errors.filter((e) => !/Download the React DevTools/.test(e)), []);
+  await page.screenshot(path.join(__dirname, ".build", "price-list-lists.png"));
 });

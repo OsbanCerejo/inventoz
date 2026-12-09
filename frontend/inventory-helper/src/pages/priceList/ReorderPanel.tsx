@@ -24,16 +24,22 @@ import {
   TextField,
   Typography,
 } from "@mui/material";
-import { Add as AddIcon, Search as SearchIcon } from "@mui/icons-material";
+import { AddShoppingCart as AddShoppingCartIcon, Search as SearchIcon } from "@mui/icons-material";
 import { getApiUrl } from "../../config/api";
 import { apiError } from "./apiError";
 import {
+  chosenOfferFor,
   filterReorder,
+  isTicked,
   lastPaidText,
   money,
+  plural,
   productLabel,
+  quantityFor,
   reorderReason,
+  reorderSelection,
   salesMonthsLabel,
+  type ReorderChoices,
   type ReorderOffer,
   type ReorderResponse,
   type ReorderRow,
@@ -44,8 +50,12 @@ type Props = {
   canEdit: boolean;
   /** Changes whenever the cart changes, so "In cart" and "Buy" stay current. */
   cartKey: string;
-  /** Adds the offer to the shared cart; true when it was added. */
-  onAdd: (offerId: number, quantity: number) => Promise<boolean>;
+  /** The tab is showing: the list is only fetched then (and again each time the tab is opened). */
+  active: boolean;
+  /** Adds the lines to the shared cart in one go; true when they were added. */
+  onAddMany: (items: { offerId: number; quantity: number }[]) => Promise<boolean>;
+  /** How many products need ordering, for the tab's count. */
+  onTotal?: (total: number) => void;
 };
 
 const offerLabel = (offer: ReorderOffer) =>
@@ -55,26 +65,32 @@ const offerLabel = (offer: ReorderOffer) =>
 
 const ROWS_PER_PAGE = 50;
 
+const withoutKeys = <T,>(record: Record<string, T>, keys: string[]) => {
+  const next = { ...record };
+  keys.forEach((key) => delete next[key]);
+  return next;
+};
+
 /**
  * The Reorder tab: our products below their minimum or running out within the chosen weeks, what to buy, and the
- * cheapest vendor offer for each (another vendor can be picked).
+ * cheapest vendor offer for each (another vendor can be picked). Rows a vendor has start ticked; "Add selected" puts
+ * every ticked row in the cart at once, each with its own vendor and Buy number.
  */
-const ReorderPanel = ({ token, canEdit, cartKey, onAdd }: Props) => {
+const ReorderPanel = ({ token, canEdit, cartKey, active, onAddMany, onTotal }: Props) => {
   const [weeksInput, setWeeksInput] = useState("4");
   const [data, setData] = useState<ReorderResponse | null>(null);
   const [loading, setLoading] = useState(false);
   const [text, setText] = useState("");
   const [onlyWithOffers, setOnlyWithOffers] = useState(false);
   const [page, setPage] = useState(0);
-  const [chosenOffer, setChosenOffer] = useState<Record<string, number>>({});
-  const [quantities, setQuantities] = useState<Record<string, string>>({});
-  const [adding, setAdding] = useState<string | null>(null);
+  const [choices, setChoices] = useState<ReorderChoices>({ ticks: {}, quantities: {}, chosenOffer: {} });
+  const [adding, setAdding] = useState(false);
   const requestRef = useRef(0);
 
   const weeks = Math.min(26, Math.max(1, Math.round(Number(weeksInput)) || 4));
 
   useEffect(() => {
-    if (!token) return;
+    if (!token || !active) return;
     const timer = window.setTimeout(async () => {
       requestRef.current += 1;
       const requestId = requestRef.current;
@@ -84,7 +100,10 @@ const ReorderPanel = ({ token, canEdit, cartKey, onAdd }: Props) => {
           params: { weeks },
           headers: { Authorization: `Bearer ${token}` },
         });
-        if (requestId === requestRef.current) setData(response.data);
+        if (requestId === requestRef.current) {
+          setData(response.data);
+          onTotal?.(response.data.total);
+        }
       } catch (error) {
         if (requestId === requestRef.current) toast.error(apiError(error, "Failed to load the reorder list."));
       } finally {
@@ -92,37 +111,40 @@ const ReorderPanel = ({ token, canEdit, cartKey, onAdd }: Props) => {
       }
     }, 350);
     return () => window.clearTimeout(timer);
-  }, [token, weeks, cartKey]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [token, weeks, cartKey, active]);
 
   const rows = useMemo(() => filterReorder(data?.rows || [], { text, onlyWithOffers }), [data, text, onlyWithOffers]);
   const pageRows = rows.slice(page * ROWS_PER_PAGE, (page + 1) * ROWS_PER_PAGE);
+  const selection = useMemo(() => reorderSelection(rows, choices), [rows, choices]);
 
   useEffect(() => setPage(0), [text, onlyWithOffers, weeks]);
 
-  const offerFor = (row: ReorderRow): ReorderOffer | null =>
-    row.offers.find((offer) => offer.offerId === chosenOffer[row.sku]) || row.offers[0] || null;
+  const setTick = (skus: string[], ticked: boolean) =>
+    setChoices((prev) => ({ ...prev, ticks: { ...prev.ticks, ...Object.fromEntries(skus.map((sku) => [sku, ticked])) } }));
 
-  const quantityFor = (row: ReorderRow) => quantities[row.sku] ?? (row.toBuy > 0 ? String(row.toBuy) : "");
+  const tickAll = () =>
+    setTick(
+      rows.filter((row) => chosenOfferFor(row, choices.chosenOffer)).map((row) => row.sku),
+      !selection.allTicked
+    );
 
-  const add = async (row: ReorderRow) => {
-    const offer = offerFor(row);
-    const quantity = Math.floor(Number(quantityFor(row)));
-    if (!offer) return;
-    if (!Number.isFinite(quantity) || quantity < 1) {
-      toast.error("Enter how many to buy.");
-      return;
+  const addSelected = async () => {
+    if (selection.noQuantity.length > 0) {
+      toast.warning(`Not added: ${selection.noQuantity.join(", ")}. Enter how many to buy.`);
     }
-    setAdding(row.sku);
-    const added = await onAdd(offer.offerId, quantity);
-    setAdding(null);
+    if (selection.items.length === 0) return;
+    setAdding(true);
+    const added = await onAddMany(selection.items.map(({ offerId, quantity }) => ({ offerId, quantity })));
+    setAdding(false);
     if (added) {
-      setQuantities((prev) => {
-        const next = { ...prev };
-        delete next[row.sku];
-        return next;
-      });
+      // The cart now holds them: their rows go back to the (new) suggestion, unticked once covered.
+      const skus = selection.items.map((item) => item.sku);
+      setChoices((prev) => ({ ...prev, ticks: withoutKeys(prev.ticks, skus), quantities: withoutKeys(prev.quantities, skus) }));
     }
   };
+
+  const someTicked = selection.selected > 0 && !selection.allTicked;
 
   return (
     <Box>
@@ -158,10 +180,10 @@ const ReorderPanel = ({ token, canEdit, cartKey, onAdd }: Props) => {
 
       {data && (
         <Typography variant="body2" color="text.secondary" sx={{ mt: 1.5 }}>
-          Products below their minimum, or that would run out within {data.weeks} week{data.weeks === 1 ? "" : "s"} at
-          their recent sales (monthly average of {salesMonthsLabel(data.sales)}; HBA orders not counted). Buy = enough for{" "}
-          {data.weeks} week{data.weeks === 1 ? "" : "s"} of sales, never less than refilling to the minimum, minus what the
-          cart already has. Most urgent first.
+          Products below their minimum, or that would run out within {plural(data.weeks, "week", "weeks")} at their
+          recent sales (monthly average of {salesMonthsLabel(data.sales)}; HBA orders not counted). Buy = enough for{" "}
+          {plural(data.weeks, "week", "weeks")} of sales, never less than refilling to the minimum, minus what the cart
+          already has. Most urgent first.
         </Typography>
       )}
 
@@ -178,11 +200,47 @@ const ReorderPanel = ({ token, canEdit, cartKey, onAdd }: Props) => {
       )}
 
       {rows.length > 0 && (
-        <>
-          <TableContainer component={Paper} variant="outlined" sx={{ mt: 1.5 }}>
+        <Paper variant="outlined" sx={{ mt: 1.5 }}>
+          <Stack
+            direction="row"
+            alignItems="center"
+            spacing={1.5}
+            useFlexGap
+            flexWrap="wrap"
+            sx={{ px: 1, py: 1, bgcolor: "action.hover", borderBottom: 1, borderColor: "divider" }}
+          >
+            <Checkbox
+              checked={selection.allTicked}
+              indeterminate={someTicked}
+              disabled={!canEdit || selection.tickable === 0}
+              onChange={tickAll}
+              inputProps={{ "aria-label": "Tick all rows" }}
+            />
+            <Typography variant="body2">
+              {selection.selected} of {plural(selection.tickable, "row", "rows")} ticked
+              {rows.length > ROWS_PER_PAGE ? " (all pages)" : ""}
+            </Typography>
+            <Box sx={{ flex: 1 }} />
+            {selection.items.length > 0 && (
+              <Typography variant="body2" color="text.secondary">
+                {money(selection.total)} from {plural(selection.vendorCount, "vendor", "vendors")}
+              </Typography>
+            )}
+            <Button
+              variant="contained"
+              startIcon={adding ? <CircularProgress size={16} color="inherit" /> : <AddShoppingCartIcon />}
+              disabled={!canEdit || adding || selection.selected === 0}
+              onClick={addSelected}
+              sx={{ whiteSpace: "nowrap" }}
+            >
+              {selection.selected > 0 ? `Add ${selection.selected} selected` : "Add selected"}
+            </Button>
+          </Stack>
+          <TableContainer>
             <Table size="small">
               <TableHead>
                 <TableRow>
+                  <TableCell padding="checkbox" />
                   <TableCell>Our product</TableCell>
                   <TableCell align="right">On hand</TableCell>
                   <TableCell align="right">Min</TableCell>
@@ -190,17 +248,29 @@ const ReorderPanel = ({ token, canEdit, cartKey, onAdd }: Props) => {
                   <TableCell>Why</TableCell>
                   <TableCell sx={{ width: 120 }}>Buy</TableCell>
                   <TableCell>Vendor offer</TableCell>
-                  <TableCell align="right">Action</TableCell>
                 </TableRow>
               </TableHead>
               <TableBody>
-                {pageRows.map((row) => {
-                  const offer = offerFor(row);
-                  const quantity = Number(quantityFor(row));
+                {pageRows.map((row: ReorderRow) => {
+                  const offer = chosenOfferFor(row, choices.chosenOffer);
+                  const cheapest = row.offers[0];
+                  const ticked = isTicked(row, choices);
+                  const quantityText = quantityFor(row, choices.quantities);
+                  const quantity = Number(quantityText);
                   const short = offer && offer.availableQty !== null && quantity > offer.availableQty;
+                  const covered = row.toBuy === 0;
                   const paid = offer ? lastPaidText(offer.price, row) : null;
+                  const extra = offer && cheapest && offer.offerId !== cheapest.offerId ? offer.price - cheapest.price : 0;
                   return (
-                    <TableRow key={row.sku}>
+                    <TableRow key={row.sku} selected={ticked} sx={covered && !ticked ? { opacity: 0.6 } : undefined}>
+                      <TableCell padding="checkbox">
+                        <Checkbox
+                          checked={ticked}
+                          disabled={!canEdit || !offer}
+                          onChange={(event) => setTick([row.sku], event.target.checked)}
+                          inputProps={{ "aria-label": `Tick ${row.sku}` }}
+                        />
+                      </TableCell>
                       <TableCell sx={{ minWidth: 200 }}>
                         <Typography variant="body2" fontWeight={600}>
                           {productLabel(row)}
@@ -233,24 +303,32 @@ const ReorderPanel = ({ token, canEdit, cartKey, onAdd }: Props) => {
                         <TextField
                           size="small"
                           type="number"
-                          value={quantityFor(row)}
-                          onChange={(event) => setQuantities((prev) => ({ ...prev, [row.sku]: event.target.value }))}
-                          onKeyDown={(event) => {
-                            if (event.key === "Enter" && canEdit && offer) add(row);
+                          value={quantityText}
+                          disabled={!canEdit || !offer}
+                          onChange={(event) => {
+                            const value = event.target.value;
+                            setChoices((prev) => ({
+                              ...prev,
+                              quantities: { ...prev.quantities, [row.sku]: value },
+                              // Typing a number means "buy this": tick the row.
+                              ticks: Number(value) > 0 ? { ...prev.ticks, [row.sku]: true } : prev.ticks,
+                            }));
                           }}
                           inputProps={{ min: 1, step: 1, "aria-label": `How many ${row.sku} to buy` }}
                           helperText={
                             short
                               ? `only ${offer?.availableQty} available`
                               : row.inCart > 0
-                                ? `In cart: ${row.inCart}`
+                                ? `In cart: ${row.inCart}${covered ? " · enough" : ""}`
                                 : `Suggested ${row.suggested}`
                           }
                           sx={{ width: 96 }}
-                          FormHelperTextProps={{ sx: { mx: 0, whiteSpace: "nowrap", color: short ? "error.main" : undefined } }}
+                          FormHelperTextProps={{
+                            sx: { mx: 0, whiteSpace: "nowrap", color: short ? "error.main" : covered ? "success.main" : undefined },
+                          }}
                         />
                       </TableCell>
-                      <TableCell sx={{ minWidth: 200, maxWidth: 260 }}>
+                      <TableCell sx={{ minWidth: 220, maxWidth: 280 }}>
                         {!offer ? (
                           <Typography variant="body2" color="text.secondary">
                             Not on any price list
@@ -262,8 +340,11 @@ const ReorderPanel = ({ token, canEdit, cartKey, onAdd }: Props) => {
                             size="small"
                             fullWidth
                             value={offer.offerId}
+                            disabled={!canEdit}
                             renderValue={() => offer.vendorName}
-                            onChange={(event) => setChosenOffer((prev) => ({ ...prev, [row.sku]: Number(event.target.value) }))}
+                            onChange={(event) =>
+                              setChoices((prev) => ({ ...prev, chosenOffer: { ...prev.chosenOffer, [row.sku]: Number(event.target.value) } }))
+                            }
                             inputProps={{ "aria-label": `Vendor for ${row.sku}` }}
                           >
                             {row.offers.map((option, index) => (
@@ -279,10 +360,15 @@ const ReorderPanel = ({ token, canEdit, cartKey, onAdd }: Props) => {
                             {[
                               money(offer.price),
                               offer.availableQty === null ? null : `${offer.availableQty} avail.`,
-                              row.offers.length > 1 && offer.offerId === row.offers[0].offerId ? "cheapest" : null,
+                              row.offers.length > 1 && extra === 0 ? "cheapest" : null,
                             ]
                               .filter(Boolean)
                               .join(" · ")}
+                          </Typography>
+                        )}
+                        {extra > 0 && (
+                          <Typography variant="caption" color="warning.dark" component="div">
+                            {money(extra)} more than the cheapest
                           </Typography>
                         )}
                         {offer && row.offers.length > 1 && (
@@ -300,17 +386,6 @@ const ReorderPanel = ({ token, canEdit, cartKey, onAdd }: Props) => {
                           </Typography>
                         )}
                       </TableCell>
-                      <TableCell align="right">
-                        <Button
-                          variant="contained"
-                          size="small"
-                          startIcon={adding === row.sku ? <CircularProgress size={14} color="inherit" /> : <AddIcon />}
-                          disabled={!canEdit || !offer || adding !== null}
-                          onClick={() => add(row)}
-                        >
-                          Add
-                        </Button>
-                      </TableCell>
                     </TableRow>
                   );
                 })}
@@ -325,7 +400,7 @@ const ReorderPanel = ({ token, canEdit, cartKey, onAdd }: Props) => {
             rowsPerPage={ROWS_PER_PAGE}
             rowsPerPageOptions={[ROWS_PER_PAGE]}
           />
-        </>
+        </Paper>
       )}
     </Box>
   );

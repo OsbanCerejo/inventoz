@@ -1,5 +1,6 @@
 // Price List screen rules that don't need React: vendor-name matching, grouping search results by product, the
-// cart's notices, and (step 2) how our stock, sales, last price paid and the Reorder list read. Tested by test/priceList/priceListLogic.test.ts (npm run test:pricelist).
+// cart's notices, (step 2) how our stock, sales, last price paid and the Reorder list read, and (layout A) what
+// "Add selected" adds and which vendor lists are old. Tested by test/priceList/*.test.ts (npm run test:pricelist).
 
 export type VendorOption = {
   name: string;
@@ -156,24 +157,40 @@ export const upcKey = (upc?: string | null): string | null => {
   return /^\d+$/.test(trimmed) ? trimmed.replace(/^0+/, "") || "0" : trimmed.toUpperCase();
 };
 
-export type OfferGroup = { key: string; upc: string | null; offers: SearchOffer[]; bestPrice: number };
+export type OfferGroup = { key: string; upc: string | null; offers: SearchOffer[]; bestPrice: number; ours: OurProduct[] };
+
+/** The product an offer belongs to: our product(s) when matched (by hand link or UPC), else its barcode, else none. */
+const productKey = (offer: SearchOffer): string | null => {
+  const skus = (offer.ours || []).map((product) => product.sku).sort();
+  if (skus.length > 0) return `sku:${skus.join("+")}`;
+  const key = upcKey(offer.upc);
+  return key ? `upc:${key}` : null;
+};
 
 /**
- * Search results grouped by product. Offers inside a group are cheapest first; groups keep the order of their
- * cheapest offer (the server sends cheapest first).
+ * Search results grouped by product, one card each: offers matched to our product together (even one linked by hand
+ * that has no UPC), else by barcode (leading zeros ignored); an item with neither is alone. Offers inside a group are
+ * cheapest first; groups keep the order of their cheapest offer (the server sends cheapest first).
  */
 export const groupOffers = (offers: SearchOffer[]): OfferGroup[] => {
   const groups: OfferGroup[] = [];
   const byKey = new Map<string, OfferGroup>();
   offers.forEach((offer) => {
-    const key = upcKey(offer.upc);
+    const key = productKey(offer);
     const existing = key ? byKey.get(key) : undefined;
     if (existing) {
       existing.offers.push(offer);
       existing.bestPrice = Math.min(existing.bestPrice, Number(offer.price));
+      if (!existing.upc && offer.upc) existing.upc = offer.upc;
       return;
     }
-    const group: OfferGroup = { key: key ? `upc:${key}` : `offer:${offer.id}`, upc: offer.upc || null, offers: [offer], bestPrice: Number(offer.price) };
+    const group: OfferGroup = {
+      key: key || `offer:${offer.id}`,
+      upc: offer.upc || null,
+      offers: [offer],
+      bestPrice: Number(offer.price),
+      ours: offer.ours || [],
+    };
     if (key) byKey.set(key, group);
     groups.push(group);
   });
@@ -207,7 +224,7 @@ export const cartNotices = (items: CartItem[]) => ({
 
 export const money = (value: number | string | null | undefined): string => `$${Number(value || 0).toFixed(2)}`;
 
-const plural = (n: number, one: string, many: string) => `${n} ${n === 1 ? one : many}`;
+export const plural = (n: number, one: string, many: string) => `${n} ${n === 1 ? one : many}`;
 
 /** One sentence for the cart notice, or null when there is nothing to say. */
 export const cartNoticeText = (items: CartItem[]): string | null => {
@@ -281,4 +298,100 @@ export const salesMonthsLabel = (sales: ReorderResponse["sales"]): string => {
   const from = name(sales.from);
   const to = name(sales.to);
   return from.year === to.year ? `${from.month}–${to.month} ${to.year}` : `${from.month} ${from.year}–${to.month} ${to.year}`;
+};
+
+// ── Layout A (Dec 9): four tabs, "Add selected" on Reorder, old vendor lists ────────────────────────────────────
+
+export type UploadSummary = {
+  id: number;
+  vendorName: string;
+  originalName: string;
+  productCount: number;
+  createdAt: string;
+  columnsSaved: boolean;
+};
+
+export type DashboardResponse = {
+  uploads: UploadSummary[];
+  cartItems: CartItem[];
+  cartHasItems: boolean;
+};
+
+/** A vendor list older than this many days is marked, so someone asks the vendor for a fresh one. */
+export const STALE_LIST_DAYS = 30;
+
+const DAY_MS = 24 * 60 * 60 * 1000;
+
+/** Whole days since the list was uploaded (0 on the day itself). */
+export const listAgeDays = (createdAt: string, now: Date = new Date()): number =>
+  Math.max(0, Math.floor((now.getTime() - new Date(createdAt).getTime()) / DAY_MS));
+
+/** "today", "1 day ago", "41 days ago". */
+export const listAgeText = (days: number): string => (days === 0 ? "today" : days === 1 ? "1 day ago" : `${days} days ago`);
+
+export const isStaleList = (createdAt: string, now: Date = new Date()): boolean => listAgeDays(createdAt, now) > STALE_LIST_DAYS;
+
+/** What the person changed on the Reorder tab; anything not set falls back to the suggestion. */
+export type ReorderChoices = {
+  /** Ticked (true) or unticked (false) by hand, by SKU. */
+  ticks: Record<string, boolean>;
+  /** The Buy box as typed, by SKU. */
+  quantities: Record<string, string>;
+  /** The vendor offer picked instead of the cheapest, by SKU. */
+  chosenOffer: Record<string, number>;
+};
+
+/** The picked vendor offer, else the cheapest; null when no vendor has it. */
+export const chosenOfferFor = (row: ReorderRow, chosenOffer: Record<string, number>): ReorderOffer | null =>
+  row.offers.find((offer) => offer.offerId === chosenOffer[row.sku]) || row.offers[0] || null;
+
+/** The Buy box: what was typed, else what is still to buy ("" when the cart already covers it). */
+export const quantityFor = (row: ReorderRow, quantities: Record<string, string>): string =>
+  quantities[row.sku] ?? (row.toBuy > 0 ? String(row.toBuy) : "");
+
+/** A row starts ticked when a vendor has it and the cart doesn't cover it yet; a row no vendor has can't be ticked. */
+export const isTicked = (row: ReorderRow, choices: ReorderChoices): boolean =>
+  chosenOfferFor(row, choices.chosenOffer) !== null && (choices.ticks[row.sku] ?? row.toBuy > 0);
+
+export type ReorderSelection = {
+  /** Rows a vendor has (only these have a tick box). */
+  tickable: number;
+  selected: number;
+  allTicked: boolean;
+  /** What "Add selected" sends: each ticked row's chosen offer and Buy number. */
+  items: { sku: string; offerId: number; quantity: number }[];
+  /** Ticked rows with an empty or zero Buy box: not added, and named to the person. */
+  noQuantity: string[];
+  total: number;
+  vendorCount: number;
+};
+
+/** The ticked rows (among those shown) and what adding them would cost. */
+export const reorderSelection = (rows: ReorderRow[], choices: ReorderChoices): ReorderSelection => {
+  const tickable = rows.filter((row) => chosenOfferFor(row, choices.chosenOffer) !== null);
+  const selected = tickable.filter((row) => isTicked(row, choices));
+  const items: ReorderSelection["items"] = [];
+  const noQuantity: string[] = [];
+  const vendors = new Set<string>();
+  let total = 0;
+  selected.forEach((row) => {
+    const offer = chosenOfferFor(row, choices.chosenOffer) as ReorderOffer;
+    const quantity = Math.floor(Number(quantityFor(row, choices.quantities)));
+    if (!Number.isFinite(quantity) || quantity < 1) {
+      noQuantity.push(row.sku);
+      return;
+    }
+    items.push({ sku: row.sku, offerId: offer.offerId, quantity });
+    total += quantity * Number(offer.price);
+    vendors.add(normalizeVendorName(offer.vendorName));
+  });
+  return {
+    tickable: tickable.length,
+    selected: selected.length,
+    allTicked: tickable.length > 0 && selected.length === tickable.length,
+    items,
+    noQuantity,
+    total: Math.round(total * 100) / 100,
+    vendorCount: vendors.size,
+  };
 };

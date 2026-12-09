@@ -170,6 +170,50 @@ const capQuantity = (desiredQuantity, availableQty) => {
 };
 
 /**
+ * Puts an offer in the shared cart (inside the caller's transaction): adds to the line already there for the same
+ * vendor item, else makes a new line, capped at what the vendor has. Returns { warning } when it was capped.
+ */
+const addOfferToCart = async ({ offer, requestedQuantity, userId, transaction }) => {
+  const existingItem = await PriceListCartItem.findOne({
+    where: { vendorName: offer.vendorName, identityKey: offer.identityKey },
+    transaction,
+  });
+  const currentQuantity = existingItem ? Number(existingItem.quantity || 0) : 0;
+  const { quantity, warning } = capQuantity(currentQuantity + requestedQuantity, offer.availableQty);
+
+  if (existingItem) {
+    existingItem.upc = offer.upc;
+    existingItem.brand = offer.brand;
+    existingItem.productName = offer.productName;
+    existingItem.price = offer.price;
+    existingItem.availableQty = offer.availableQty;
+    existingItem.missingFromListAt = null;
+    existingItem.quantity = quantity;
+    existingItem.sourceUploadId = offer.priceListUploadId;
+    existingItem.lastUpdatedBy = userId;
+    await existingItem.save({ transaction });
+  } else {
+    await PriceListCartItem.create(
+      {
+        vendorName: offer.vendorName,
+        identityKey: offer.identityKey,
+        upc: offer.upc,
+        brand: offer.brand,
+        productName: offer.productName,
+        price: offer.price,
+        availableQty: offer.availableQty,
+        quantity,
+        sourceUploadId: offer.priceListUploadId,
+        createdBy: userId,
+        lastUpdatedBy: userId,
+      },
+      { transaction }
+    );
+  }
+  return { warning };
+};
+
+/**
  * Re-checks the cart lines of one vendor against that vendor's new list (inside the upload's transaction).
  * A line is found by its identity (vendor + UPC, or vendor + name), else by UPC, else by name.
  */
@@ -672,51 +716,9 @@ router.post("/cart/items", auth, checkPermission("pricelist", "edit"), async (re
       return res.status(404).json({ error: "Offer not found in the active price lists." });
     }
 
-    const result = await sequelize.transaction(async (transaction) => {
-      const existingItem = await PriceListCartItem.findOne({
-        where: {
-          vendorName: offer.vendorName,
-          identityKey: offer.identityKey,
-        },
-        transaction,
-      });
-
-      const currentQuantity = existingItem ? Number(existingItem.quantity || 0) : 0;
-      const desiredQuantity = currentQuantity + requestedQuantity;
-      const { quantity, warning } = capQuantity(desiredQuantity, offer.availableQty);
-
-      if (existingItem) {
-        existingItem.upc = offer.upc;
-        existingItem.brand = offer.brand;
-        existingItem.productName = offer.productName;
-        existingItem.price = offer.price;
-        existingItem.availableQty = offer.availableQty;
-        existingItem.missingFromListAt = null;
-        existingItem.quantity = quantity;
-        existingItem.sourceUploadId = offer.priceListUploadId;
-        existingItem.lastUpdatedBy = req.user?.id || null;
-        await existingItem.save({ transaction });
-      } else {
-        await PriceListCartItem.create(
-          {
-            vendorName: offer.vendorName,
-            identityKey: offer.identityKey,
-            upc: offer.upc,
-            brand: offer.brand,
-            productName: offer.productName,
-            price: offer.price,
-            availableQty: offer.availableQty,
-            quantity,
-            sourceUploadId: offer.priceListUploadId,
-            createdBy: req.user?.id || null,
-            lastUpdatedBy: req.user?.id || null,
-          },
-          { transaction }
-        );
-      }
-
-      return { warning };
-    });
+    const result = await sequelize.transaction((transaction) =>
+      addOfferToCart({ offer, requestedQuantity, userId: req.user?.id || null, transaction })
+    );
 
     const summary = await getCartSummary();
     res.json({
@@ -727,6 +729,69 @@ router.post("/cart/items", auth, checkPermission("pricelist", "edit"), async (re
   } catch (error) {
     console.error("Error adding item to cart:", error);
     res.status(500).json({ error: "Failed to add item to cart" });
+  }
+});
+
+const BULK_LIMIT = 500;
+
+/**
+ * Adds many offers at once (the Reorder tab's "Add selected"): body { items: [{ offerId, quantity }] }.
+ * All lines go in together or none do. An offer no longer on an active list (its vendor uploaded a new one since the
+ * page loaded) is skipped and named in the answer; quantities above what the vendor has are capped, as for one item.
+ */
+router.post("/cart/items/bulk", auth, checkPermission("pricelist", "edit"), async (req, res) => {
+  try {
+    const raw = Array.isArray(req.body.items) ? req.body.items : [];
+    if (raw.length === 0) return res.status(400).json({ error: "Nothing to add: tick at least one row." });
+    if (raw.length > BULK_LIMIT) return res.status(400).json({ error: `Add at most ${BULK_LIMIT} lines at a time.` });
+
+    // The same offer twice adds up.
+    const wanted = new Map();
+    for (const item of raw) {
+      const offerId = Number(item?.offerId);
+      const quantity = Math.floor(Number(item?.quantity));
+      if (!Number.isInteger(offerId) || offerId < 1 || !Number.isFinite(quantity) || quantity < 1) {
+        return res.status(400).json({ error: "Each line needs an item and a quantity of at least 1." });
+      }
+      wanted.set(offerId, (wanted.get(offerId) || 0) + quantity);
+    }
+
+    const offers = await PriceListOffer.findAll({
+      where: { id: [...wanted.keys()] },
+      include: [{ model: PriceListUpload, as: "upload", required: true, where: { isActive: true, status: "completed" } }],
+      order: [["id", "ASC"]],
+    });
+    const skipped = [...wanted.keys()].filter((id) => !offers.some((offer) => offer.id === id));
+    if (offers.length === 0) {
+      return res.status(404).json({ error: "None of these items are on an active price list any more. Reload the page and try again." });
+    }
+
+    const capped = await sequelize.transaction(async (transaction) => {
+      const names = [];
+      for (const offer of offers) {
+        const { warning } = await addOfferToCart({ offer, requestedQuantity: wanted.get(offer.id), userId: req.user?.id || null, transaction });
+        if (warning) names.push(`${offer.productName} (${offer.vendorName} has ${offer.availableQty})`);
+      }
+      return names;
+    });
+
+    const vendorCount = new Set(offers.map((offer) => normalizeName(offer.vendorName))).size;
+    const warnings = [];
+    if (capped.length) warnings.push(`Capped to what the vendor has: ${capped.join("; ")}.`);
+    if (skipped.length) {
+      warnings.push(`${skipped.length} ${skipped.length === 1 ? "item is" : "items are"} no longer on an active price list and ${skipped.length === 1 ? "was" : "were"} not added. Reload the page to see the new list.`);
+    }
+    const summary = await getCartSummary();
+    res.json({
+      message: `Added ${offers.length} ${offers.length === 1 ? "line" : "lines"} from ${vendorCount} ${vendorCount === 1 ? "vendor" : "vendors"} to the cart.`,
+      warning: warnings.length ? warnings.join(" ") : null,
+      added: offers.length,
+      skipped,
+      ...summary,
+    });
+  } catch (error) {
+    console.error("Error adding items to cart:", error);
+    res.status(500).json({ error: "Failed to add the items to the cart" });
   }
 });
 

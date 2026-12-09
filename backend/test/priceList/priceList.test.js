@@ -295,3 +295,49 @@ test("search: cheapest first, every vendor, filters by vendor and brand, with a 
   const brands = await get("/api/price-list/brands");
   assert.deepEqual(brands.body, ["Other Brand", "Test House"]);
 });
+
+test("Add selected: many lines in one go, quantities capped, an item from a replaced list skipped and named", async () => {
+  await uploadList(cedarFile({ extraTab: false }), { vendorName: "Cedar Bay Wholesale", columnMapping: CEDAR_COLUMNS });
+  const otherFile = workbookFile({ List: [["UPC", "Name", "Cost", "Avail"], ["099999999990", "Lotus Mist", 12, 50]] });
+  await uploadList(otherFile, { vendorName: "Lotus Lane Supply", columnMapping: { upc: "UPC", name: "Name", price: "Cost", qty: "Avail" } });
+  const offer = (upc) => db.PriceListOffer.findOne({ where: { upc }, raw: true });
+  const rose = await offer("012345678905");
+  const amber = await offer("012345678912");
+  const lotus = await offer("099999999990");
+  await post("/api/price-list/cart/items", { offerId: rose.id, quantity: 2 });
+
+  const res = await post("/api/price-list/cart/items/bulk", {
+    items: [
+      { offerId: rose.id, quantity: 3 },
+      { offerId: amber.id, quantity: 20 },
+      { offerId: lotus.id, quantity: 4 },
+      { offerId: lotus.id, quantity: 1 },
+    ],
+  });
+  assert.equal(res.status, 200, JSON.stringify(res.body));
+  assert.equal(res.body.message, "Added 3 lines from 2 vendors to the cart.");
+  assert.equal(res.body.warning, "Capped to what the vendor has: Amber Night 50ml (Cedar Bay Wholesale has 12).");
+  assert.deepEqual(res.body.skipped, []);
+  assert.equal(res.body.cartItems.length, 3, "the answer carries the cart, as for one item");
+  const qty = async (upc) => (await db.PriceListCartItem.findOne({ where: { upc }, raw: true })).quantity;
+  assert.equal(await qty("012345678905"), 5, "added to the line already there");
+  assert.equal(await qty("012345678912"), 12);
+  assert.equal(await qty("099999999990"), 5, "the same item twice adds up");
+
+  // Cedar Bay uploads a new list: its old offers are gone. Lotus still goes in; Rose Oud is named as skipped.
+  await uploadList(workbookFile({ Fragrance: [CEDAR_HEADINGS, ["012345678905", "Rose Oud 100ml", "Test House", 95, 17.9, 40]] }), {
+    vendorName: "Cedar Bay Wholesale",
+  });
+  const later = await post("/api/price-list/cart/items/bulk", { items: [{ offerId: rose.id, quantity: 1 }, { offerId: lotus.id, quantity: 1 }] });
+  assert.equal(later.status, 200, JSON.stringify(later.body));
+  assert.equal(later.body.message, "Added 1 line from 1 vendor to the cart.");
+  assert.deepEqual(later.body.skipped, [rose.id]);
+  assert.match(later.body.warning, /1 item is no longer on an active price list and was not added/);
+  assert.equal(await qty("099999999990"), 6);
+
+  const none = await post("/api/price-list/cart/items/bulk", { items: [{ offerId: rose.id, quantity: 1 }] });
+  assert.equal(none.status, 404);
+  assert.equal((await post("/api/price-list/cart/items/bulk", { items: [] })).status, 400);
+  assert.equal((await post("/api/price-list/cart/items/bulk", { items: [{ offerId: lotus.id, quantity: 0 }] })).status, 400);
+  assert.equal(await qty("099999999990"), 6, "a refused request adds nothing");
+});
