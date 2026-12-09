@@ -27,6 +27,8 @@ build/
 !docs/purchasing/build/
 out/
 .next/
+# End-to-end test output: the built app, screenshots and recorded demo clips.
+e2e/.build/
 
 # Logs
 logs/
