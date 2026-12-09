@@ -1,6 +1,7 @@
 # Release 5.3: Corrections, fix a line entered under the wrong SKU
 
-Status: **built Dec 9 on `purchasing/sku-corrections` (from `production` `324a1e2`); not deployed.** All decisions
+Status: **LIVE Dec 9** (`production` = `93f687c`; Corrections turned on for admins the same day; the rehearsal on the
+latest backup was skipped by the owner's choice). Built Dec 9 on `purchasing/sku-corrections`. All decisions
 made (SC-1 to SC-6). The owner asked for it on Dec 9 ("plan the button") and said "Yes, start building". It goes live
 through the usual gates (full suite, rehearsal on the latest backup, the owner's deploy): see
 `DEPLOYMENT-RELEASE-5.3.md`.
@@ -105,5 +106,5 @@ Not changed: the invoice's total, bill total, payments, credits, the receipt its
 | 1 | Backend: the correction service (one transaction; the invoice, then its lines, then both products locked in SKU order), its routes (admins only), the area's switch (migration 130, off), a preview that runs the correction and rolls it back | **Done Dec 9** (`backend/modules/purchasing/corrections/`) |
 | 2 | Screen: the Corrections section (find, lines, Correct SKU panel with preview and the stock warning, recent corrections); Settings keeps its audience at admins only | **Done Dec 9** (`frontend/inventory-helper/src/purchasing/corrections/`) |
 | 3 | Tests: server 16 (every case above, including a correction and its undo returning every row to where it was, and nothing changing when it is refused), screen words 6, browser 6 | **Done Dec 9** |
-| 4 | Rehearsal on the latest backup: every read the same before and after; a survey of every received invoice; one correction on the copy, checked record by record; then undone | Kit ready (`Downloads\inventoz-claude-handover\release5.3-rehearsal`), tried on a made-up copy (7 of 7); waits for the backup |
-| 5 | The owner's deploy, then the section switched on for admins | Not started |
+| 4 | Rehearsal on the latest backup: every read the same before and after; a survey of every received invoice; one correction on the copy, checked record by record; then undone | Kit ready (`Downloads\inventoz-claude-handover\release5.3-rehearsal`), tried on a made-up copy (7 of 7); **skipped on the real backup** (owner, Dec 9) |
+| 5 | The owner's deploy, then the section switched on for admins | **Done Dec 9** (`production` = `93f687c`, on for admins) |

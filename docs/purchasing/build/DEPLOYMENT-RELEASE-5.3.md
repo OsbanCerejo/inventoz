@@ -1,8 +1,9 @@
 # Release 5.3 deployment: Corrections, for a line entered under the wrong SKU (Dec 9 2026)
 
-**Not deployed yet.** Nothing here runs without the owner's explicit authorization. The owner runs every production
-step; Claude never connects to production. What Release 5.3 does, the decisions (SC-1 to SC-6) and the rules chosen
-while building are in `RELEASE-5.3.md`.
+**LIVE Dec 9 2026.** The owner deployed it (`production` = `93f687c`) and turned Corrections on (read and write,
+admins only) the same day, and reported "It's live and on". The rehearsal on the latest backup was **skipped by the
+owner's choice** (see section 1). The owner runs every production step; Claude never connects to production. What
+Release 5.3 does, the decisions (SC-1 to SC-6) and the rules chosen while building are in `RELEASE-5.3.md`.
 
 Two parts:
 
@@ -23,12 +24,12 @@ Easy to undo: turn the area off in Settings, or put the previous version back (s
 | Check | Who | Evidence |
 | --- | --- | --- |
 | Full automated suite green on the exact commit that goes to `production` | Claude | **Done Dec 9** on the files committed as Release 5.3 (only documents changed after the run): backend 483 of 483 (corrections 16 of 16), browser 117 of 117 (corrections 6 of 6, Settings 8 of 8 with the new row), screen kit 25 of 25 (corrections 6 of 6), Price List screen tests 13 of 13, type check unchanged (93 old errors, none in Purchasing), Purchasing lint unchanged (2 old warnings). Nothing skipped |
-| The release rehearsed on the latest backup | Claude | _To be done_: kit `Downloads\inventoz-claude-handover\release5.3-rehearsal`, tried 7 of 7 on a made-up copy; needs the owner to decrypt the latest backup |
+| The release rehearsed on the latest backup | Claude | **Skipped, the owner's choice (Dec 9).** The kit (`Downloads\inventoz-claude-handover\release5.3-rehearsal`) passed 7 of 7 on a made-up copy only. Not checked on real data before go-live: how many real lines Corrections refuses (two lines alike, lines that don't add up, old lines whose stock can't be told), and a real correction undone record by record. The deploy itself only adds a switch row (off); real data changes only when an admin confirms a correction, so the first real correction's preview was to be checked against both product pages |
 | The owner tried it on a local copy | Owner | Optional |
 | Decisions SC-1 to SC-6 made | Owner | **Done Dec 9** (`RELEASE-5.3.md`) |
 | Release 5.2 deployed | Owner | **Done Dec 9**: `production` is `324a1e2` (Release 5.2 `585cb3e` plus a demo clip that changes no app code) |
 | Nightly encrypted database backup running | Owner | `status/latest.json` says `"ok": true` |
-| Named RDS snapshot right before the deploy | Owner | Snapshot name (step A1) |
+| Named RDS snapshot right before the deploy | Owner | Step A1, suggested name `inventoz-before-release5-3-2026-12-09`; delete it about 30 days after the deploy if all is well |
 
 ## 2. Part A: deploy (owner, about 30 minutes)
 
