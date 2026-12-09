@@ -31,12 +31,14 @@ import {
   Paper,
   Select,
   Stack,
+  Tab,
   Table,
   TableBody,
   TableCell,
   TableContainer,
   TableHead,
   TableRow,
+  Tabs,
   TextField,
   Typography,
 } from "@mui/material";
@@ -48,6 +50,7 @@ import {
   exactVendor,
   groupOffers,
   isBestPrice,
+  lastPaidText,
   money,
   overAvailable,
   priceChange,
@@ -56,6 +59,10 @@ import {
   type SearchOffer,
   type VendorOption,
 } from "./priceList/priceListLogic";
+import { apiError } from "./priceList/apiError";
+import LinkProductDialog from "./priceList/LinkProductDialog";
+import OurProductCell from "./priceList/OurProductCell";
+import ReorderPanel from "./priceList/ReorderPanel";
 
 type UploadSummary = {
   id: number;
@@ -143,10 +150,6 @@ const vendorHint = (vendor: VendorOption) => {
   return parts.join(" · ");
 };
 
-/** The server's error message, or the fallback. */
-const apiError = (error: unknown, fallback: string): string =>
-  (axios.isAxiosError(error) && (error.response?.data as { error?: string } | undefined)?.error) || fallback;
-
 const quantitiesOf = (items: CartItem[]) =>
   items.reduce<Record<number, string>>((acc, item) => {
     acc[item.id] = String(item.quantity || 1);
@@ -185,6 +188,8 @@ const PriceList = () => {
   const [searchNonce, setSearchNonce] = useState(0);
   const searchRequestRef = useRef(0);
   const [rowQuantities, setRowQuantities] = useState<Record<number, string>>({});
+  const [offersTab, setOffersTab] = useState<"search" | "reorder">("search");
+  const [linkOffer, setLinkOffer] = useState<SearchOffer | null>(null);
 
   // Cart
   const [cartItems, setCartItems] = useState<CartItem[]>([]);
@@ -307,6 +312,8 @@ const PriceList = () => {
   }, [cartGroups, cartItems]);
 
   const cartNotice = useMemo(() => cartNoticeText(cartItems), [cartItems]);
+  // Changes whenever the cart does, so the Reorder tab's "In cart" and "Buy" are re-read.
+  const cartKey = useMemo(() => cartItems.map((item) => `${item.id}:${item.quantity}`).join(","), [cartItems]);
 
   const doUpload = async (file: File, vendor: string, options: { mapping?: ColumnMapping; review?: boolean } = {}) => {
     const formData = new FormData();
@@ -391,25 +398,33 @@ const PriceList = () => {
     }
   };
 
-  const handleAddToCart = async (offer: SearchOffer) => {
+  /** Adds an offer to the shared cart (from Search or Reorder); true when it was added. */
+  const addOffer = async (offerId: number, quantity: number): Promise<boolean> => {
     try {
-      const rawQuantity = Number(rowQuantities[offer.id] || 1);
-      const quantity = Number.isFinite(rawQuantity) && rawQuantity > 0 ? Math.floor(rawQuantity) : 1;
       const response = await axios.post<DashboardResponse & { warning?: string | null; message?: string }>(
         getApiUrl("api/price-list/cart/items"),
-        { offerId: offer.id, quantity },
+        { offerId, quantity },
         { headers: authHeaders }
       );
       applySummary(response.data);
+      if (response.data.warning) toast.warning(response.data.warning);
+      else toast.success(response.data.message || "Added to cart.");
+      return true;
+    } catch (error) {
+      toast.error(apiError(error, "Failed to add item to cart."));
+      return false;
+    }
+  };
+
+  const handleAddToCart = async (offer: SearchOffer) => {
+    const rawQuantity = Number(rowQuantities[offer.id] || 1);
+    const quantity = Number.isFinite(rawQuantity) && rawQuantity > 0 ? Math.floor(rawQuantity) : 1;
+    if (await addOffer(offer.id, quantity)) {
       setRowQuantities((prev) => {
         const next = { ...prev };
         delete next[offer.id];
         return next;
       });
-      if (response.data.warning) toast.warning(response.data.warning);
-      else toast.success(response.data.message || "Added to cart.");
-    } catch (error) {
-      toast.error(apiError(error, "Failed to add item to cart."));
     }
   };
 
@@ -693,9 +708,18 @@ const PriceList = () => {
 
         <Card>
           <CardContent>
-            <Typography variant="h6" fontWeight={700} sx={{ mb: 2 }}>
-              Search Active Offers
-            </Typography>
+            <Tabs
+              value={offersTab}
+              onChange={(_, value) => setOffersTab(value)}
+              sx={{ mb: 2, borderBottom: 1, borderColor: "divider" }}
+            >
+              <Tab value="search" label="Search Active Offers" sx={{ fontWeight: 700 }} />
+              <Tab value="reorder" label="Reorder" sx={{ fontWeight: 700 }} />
+            </Tabs>
+            {offersTab === "reorder" ? (
+              <ReorderPanel token={token} canEdit={canEdit} cartKey={cartKey} onAdd={addOffer} />
+            ) : (
+            <>
             <Stack direction={{ xs: "column", md: "row" }} spacing={2}>
               <TextField
                 label="Search by UPC, brand, or product name"
@@ -750,11 +774,10 @@ const PriceList = () => {
                   <TableHead>
                     <TableRow>
                       <TableCell>Vendor</TableCell>
-                      <TableCell>Brand</TableCell>
                       <TableCell>Item</TableCell>
-                      <TableCell>UPC</TableCell>
                       <TableCell>Price</TableCell>
                       <TableCell>Available</TableCell>
+                      <TableCell>Ours</TableCell>
                       <TableCell>Qty</TableCell>
                       <TableCell align="right">Action</TableCell>
                     </TableRow>
@@ -766,7 +789,7 @@ const PriceList = () => {
                         <Fragment key={group.key}>
                           {isGroup && (
                             <TableRow sx={{ bgcolor: "action.hover" }}>
-                              <TableCell colSpan={8} sx={{ py: 0.5, pl: 2 }}>
+                              <TableCell colSpan={7} sx={{ py: 0.5, pl: 2 }}>
                                 <Stack direction="row" spacing={1} alignItems="center" useFlexGap flexWrap="wrap">
                                   <Chip label={`${group.offers.length} vendors`} size="small" color="primary" variant="outlined" />
                                   <Typography variant="body2" fontWeight={700}>
@@ -789,18 +812,41 @@ const PriceList = () => {
                               key={offer.id}
                               sx={isGroup ? { borderLeft: "3px solid", borderLeftColor: "primary.main" } : {}}
                             >
-                              <TableCell sx={isGroup ? { pl: 3 } : {}}>{offer.vendorName}</TableCell>
-                              <TableCell>{offer.brand || "-"}</TableCell>
-                              <TableCell>{offer.productName}</TableCell>
-                              <TableCell>{offer.upc || "-"}</TableCell>
+                              <TableCell sx={{ minWidth: 130, ...(isGroup ? { pl: 3 } : {}) }}>{offer.vendorName}</TableCell>
+                              <TableCell sx={{ minWidth: 200 }}>
+                                {offer.brand && (
+                                  <Typography variant="caption" color="text.secondary" component="div">
+                                    {offer.brand}
+                                  </Typography>
+                                )}
+                                {offer.productName}
+                                <Typography variant="caption" color="text.secondary" component="div">
+                                  {offer.upc ? `UPC ${offer.upc}` : "No UPC"}
+                                </Typography>
+                              </TableCell>
                               <TableCell>
                                 <Stack direction="row" spacing={1} alignItems="center">
                                   <span>{money(offer.price)}</span>
                                   {isBestPrice(group, offer) && <Chip label="Best price" size="small" color="success" />}
                                 </Stack>
+                                {(() => {
+                                  const paid = lastPaidText(offer.price, offer.ours?.[0]);
+                                  return paid ? (
+                                    <Typography
+                                      variant="caption"
+                                      component="div"
+                                      color={paid.direction === "down" ? "success.main" : paid.direction === "up" ? "error.main" : "text.secondary"}
+                                    >
+                                      {paid.text}
+                                    </Typography>
+                                  ) : null;
+                                })()}
                               </TableCell>
                               <TableCell>
                                 {offer.availableQty === null || offer.availableQty === undefined ? "-" : offer.availableQty}
+                              </TableCell>
+                              <TableCell sx={{ minWidth: 220 }}>
+                                <OurProductCell offer={offer} canEdit={canEdit} onLink={setLinkOffer} />
                               </TableCell>
                               <TableCell sx={{ width: 110 }}>
                                 <TextField
@@ -834,8 +880,17 @@ const PriceList = () => {
                 </Table>
               </TableContainer>
             )}
+            </>
+            )}
           </CardContent>
         </Card>
+
+        <LinkProductDialog
+          offer={linkOffer}
+          token={token}
+          onClose={() => setLinkOffer(null)}
+          onChanged={() => setSearchNonce((n) => n + 1)}
+        />
 
         <Card>
           <CardContent>

@@ -11,9 +11,13 @@ const {
   PriceListOffer,
   PriceListCartItem,
   PriceListVendorSetting,
+  PriceListProductLink,
+  Products,
 } = require("../models");
 const { auth } = require("../middleware/auth");
 const { checkPermission } = require("../middleware/permissions");
+const PermissionService = require("../Services/PermissionService");
+const stock = require("../Services/PriceListStock");
 const {
   sanitizeString,
   normalizeName,
@@ -32,6 +36,9 @@ const {
 //
 // Each vendor's file columns are confirmed by a person on its first upload and remembered (priceListVendorSettings);
 // later files with the same headings are read without asking.
+//
+// Step 2: offers are matched to our products (by a link made by hand, else by UPC) to show our stock, sales and, for
+// users with the pricing permission, what we last paid; the Reorder list suggests what to buy (Services/PriceListStock).
 
 const router = express.Router();
 
@@ -106,6 +113,9 @@ const purchasingVendors = async ({ normalized = null, transaction } = {}) => {
     return run("id, name");
   }
 };
+
+/** Cost figures (last price paid, average cost) only for users who may see pricing, as on the product page. */
+const canSeeCost = (req) => PermissionService.hasResourceAction(req.user, "pricing", "view");
 
 const usable = (vendor) => !vendor.status || ["active", "prospective"].includes(vendor.status);
 
@@ -332,6 +342,7 @@ router.get("/search", auth, checkPermission("pricelist", "view"), async (req, re
       }),
     ]);
 
+    const matches = await stock.matchOffers({ sequelize, offers, withCost: await canSeeCost(req) });
     res.json({
       total,
       limit: SEARCH_LIMIT,
@@ -344,11 +355,82 @@ router.get("/search", auth, checkPermission("pricelist", "view"), async (req, re
         price: Number(offer.price),
         availableQty: offer.availableQty,
         identityKey: offer.identityKey,
+        linkId: matches.get(offer.id)?.linkId ?? null,
+        ours: matches.get(offer.id)?.ours ?? [],
       })),
     });
   } catch (error) {
     console.error("Error searching price list offers:", error);
     res.status(500).json({ error: "Failed to search price lists" });
+  }
+});
+
+/** The Reorder list: our products to buy, each with the vendor offers for it. Query: weeks (1-26, default 4). */
+router.get("/reorder", auth, checkPermission("pricelist", "view"), async (req, res) => {
+  try {
+    res.json(await stock.buildReorder({ sequelize, weeks: req.query.weeks, withCost: await canSeeCost(req) }));
+  } catch (error) {
+    console.error("Error building the reorder list:", error);
+    res.status(500).json({ error: "Failed to build the reorder list" });
+  }
+});
+
+/** Our products for the "Link to our product" picker. Query: query (SKU, UPC, brand or name). */
+router.get("/products", auth, checkPermission("pricelist", "view"), async (req, res) => {
+  try {
+    const rows = await stock.findProducts({ sequelize, query: sanitizeString(req.query.query) });
+    res.json({ products: rows.map((row) => stock.shapeProduct(row, { sales: new Map(), paid: new Map(), withCost: false })) });
+  } catch (error) {
+    console.error("Error looking up products for a price list link:", error);
+    res.status(500).json({ error: "Failed to look up products" });
+  }
+});
+
+/** Link a vendor's item to one of our products. Body: offerId, sku. Replaces an earlier link for the same item. */
+router.post("/links", auth, checkPermission("pricelist", "edit"), async (req, res) => {
+  try {
+    const offerId = Number(req.body.offerId);
+    const sku = sanitizeString(req.body.sku);
+    const offer = Number.isInteger(offerId)
+      ? await PriceListOffer.findByPk(offerId, {
+          include: [{ model: PriceListUpload, as: "upload", required: true, where: { isActive: true, status: "completed" }, attributes: [] }],
+        })
+      : null;
+    if (!offer) return res.status(404).json({ error: "That item is no longer on an active price list." });
+    const product = sku ? await Products.findOne({ where: { sku }, attributes: ["sku", "brand", "itemName"] }) : null;
+    if (!product) return res.status(404).json({ error: `No active product with SKU ${sku || "(blank)"}.` });
+
+    const values = {
+      identityKey: offer.identityKey,
+      normalizedVendorName: normalizeName(offer.vendorName),
+      vendorName: offer.vendorName,
+      productName: offer.productName,
+      upc: offer.upc || null,
+      sku: product.sku,
+      linkedBy: req.user?.id || null,
+    };
+    const existing = await PriceListProductLink.findOne({ where: { identityKey: offer.identityKey } });
+    const link = existing ? await existing.update(values) : await PriceListProductLink.create(values);
+    res.json({
+      message: `Linked ${offer.vendorName}'s "${offer.productName}" to ${product.sku}.`,
+      link: { id: link.id, identityKey: link.identityKey, sku: link.sku },
+    });
+  } catch (error) {
+    console.error("Error linking a price list item:", error);
+    res.status(500).json({ error: "Failed to link the item" });
+  }
+});
+
+/** Remove a link made by hand; the item goes back to matching by UPC. */
+router.delete("/links/:id", auth, checkPermission("pricelist", "edit"), async (req, res) => {
+  try {
+    const link = await PriceListProductLink.findByPk(Number(req.params.id));
+    if (!link) return res.status(404).json({ error: "Link not found." });
+    await link.destroy();
+    res.json({ message: `Removed the link to ${link.sku}. The item is matched by UPC again.` });
+  } catch (error) {
+    console.error("Error removing a price list link:", error);
+    res.status(500).json({ error: "Failed to remove the link" });
   }
 });
 

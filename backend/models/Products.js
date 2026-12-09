@@ -55,8 +55,9 @@ module.exports = (sequelize, DataTypes) => {
         type: DataTypes.STRING,
         allowNull: true,
       },
+      // The column is varchar(255): a UPC is text (leading zeros kept), not a number.
       upc: {
-        type: DataTypes.INTEGER,
+        type: DataTypes.STRING,
         allowNull: true,
       },
       warehouseLocations: {
