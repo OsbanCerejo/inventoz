@@ -16,6 +16,7 @@ import { DetailList, Panel } from "../shared/Panel";
 import { formatDate, formatLocalDate } from "../shared/dates";
 import { ledgerApi } from "./ledgerApi";
 import { BUCKET_LABELS, TERMS_SOURCE, TYPE_LABELS, bucketStatus, holdReasonLabel, invoiceStatus } from "./format";
+import { termsText } from "../vendors/format";
 import { NotMovedBanner } from "./LedgerNotice";
 import { useAuthority } from "./authority";
 import { PaymentDrawer } from "./drawers/PaymentDrawer";
@@ -38,6 +39,9 @@ import type { DueDateChoice, Hold, InvoiceApplication, InvoiceDetail as Detail, 
 const termsDates = (c: DueDateChoice): string => c.termsDueDates.map((r) => (r.dueDate ? formatDate(r.dueDate) : r.dueNote || "No date yet")).join(", ");
 
 type Open = null | "pay" | "markPaid" | "credit" | "hold" | "schedule" | "capture" | "basis" | "edit" | "archive" | "restore" | { release: Hold } | { unapply: InvoiceApplication } | { move: MoveSource };
+
+/** The terms in the header. The server writes a fixed date as "Due 2027-01-07"; show it as dates read everywhere else. */
+const termsLine = (d: Detail): string => (d.terms?.type === "fixed_date" ? termsText(d.terms) : d.termsLabel ?? "");
 
 export default function InvoiceDetail({ isAdmin }: { isAdmin: boolean }) {
   const { invoiceId } = useParams();
@@ -210,7 +214,7 @@ export default function InvoiceDetail({ isAdmin }: { isAdmin: boolean }) {
         )}
         {" · "}Ordered {formatDate(d.orderDate)}
         {d.receivedDate ? ` · Received ${formatDate(d.receivedDate)}` : ""}
-        {d.scheduled && d.termsLabel ? ` · ${d.termsLabel}${d.termsSource ? ` (from ${TERMS_SOURCE[d.termsSource] ?? d.termsSource})` : ""}` : ""}
+        {d.scheduled && d.termsLabel ? ` · ${termsLine(d)}${d.termsSource ? ` (from ${TERMS_SOURCE[d.termsSource] ?? d.termsSource})` : ""}` : ""}
       </Typography>
 
       {((live && (entry.canEdit || entry.canArchive || access.read("receiving"))) || (!live && entry.canArchive)) && (
