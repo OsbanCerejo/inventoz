@@ -133,6 +133,7 @@ const CLIPS = {
       await r.type(find.field("Quantity", { within: LINE(2) }), "6", { clear: true });
       await r.type(find.field("Unit price", { within: LINE(2) }), "55.00", { clear: true });
       await r.say('Check that the items add up to the bill\'s total, then click "Add invoice".');
+      await r.highlight(find.css("[data-testid=form-bill-compare]"), 1600);
       await r.click(inDrawer("Add invoice"), { until: onInvoicePage, settle: 1400 });
       await r.highlight(find.css('table[aria-label="Schedule"]'), 1600);
       await r.done("The invoice's page opens with its payment schedule already set up from the vendor's terms.");
@@ -237,6 +238,30 @@ const CLIPS = {
       await r.type(fieldInDrawer("Reason"), "Entered twice");
       await r.click(inDrawer("Archive"), { until: drawerClosed, settle: 1000 });
       await r.done('The invoice shows as archived. "Restore" brings it back if it was archived by mistake.');
+    },
+  },
+
+  "check-totals": {
+    guide: "Invoices › When the items don't add up to the bill",
+    run: async (r, { go }) => {
+      await go("/purchasing", "invoice needs its totals checked");
+      await r.title("Invoices", "When the items don't add up to the bill", "Once the goods are received and checked, Purchasing compares the items with the bill's total.");
+      await r.say("If an invoice's items don't add up to its bill, Overview says so. Click \"Show them\".");
+      await r.highlight(find.css("[data-testid=overview-totals-to-check]"), 1600);
+      await r.click(find.text("Show them"), { until: pageSays("BHC-2279"), settle: 900 });
+      await r.say('The "Totals to check" list shows each invoice to look at, tagged "Totals to check". Open the invoice.');
+      await r.highlight(find.row("Invoices", "BHC-2279"), 1600, { pad: 2 });
+      await r.click(find.text("BHC-2279"), { until: pageSays("The totals don't match"), settle: 900 });
+      await r.say("The invoice says by how much the items differ. The bill's total is still what is owed.");
+      await r.highlight(find.css("[data-testid=totals-to-check]"), 2000);
+      await r.say('Find out why. A forgotten shipping or other charge is added with "Edit invoice", missing items in Receiving.');
+      await r.say('If the difference is right, click "Checked…" and say why it stays.');
+      await r.click(find.text("Checked…"), { until: drawerSays("Mark checked") });
+      await r.type(fieldInDrawer("Why does the difference stay?"), "Billed for 13 bottles, 12 arrived. Vendor will credit 1 bottle.");
+      await r.say('Click "Mark checked".');
+      await r.click(inDrawer("Mark checked"), { until: drawerClosed, settle: 1000 });
+      await r.highlight(find.css("[data-testid=bill-total-panel]"), 2200);
+      await r.done('The alert is gone. The "Bill total" panel keeps the difference, the reason and who checked it.');
     },
   },
 

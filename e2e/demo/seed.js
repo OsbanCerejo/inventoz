@@ -151,7 +151,9 @@ const seedThroughApi = async (stack) => {
   await entered("moveTo", "golden", "GMD-389", -9, [["LA-MUSK-30", 20, 11.5]], ARRIVED(-5));
   await entered("later", "silverleaf", "SBW-0951", -7, [["LA-CEDAR-100", 6, 27], ["LA-MUSK-30", 12, 11.5]], ARRIVED(-2));
   await entered("archive", "northwind", "NWF-1131", -3, [["MA-OUD-50", 6, 55]], SHIPPED);
-  for (const id of [ids.reverse, ids.credit, ids.hold, ids.payOne, ids.payA, ids.payB, ids.moveFrom, ids.moveTo, ids.later]) {
+  // Release 5.2: billed for 13 bottles, 12 arrived and were typed, so the items come to $18.50 less than the bill.
+  await entered("totals", "harbor", "BHC-2279", -8, [["VS-CITRUS-100", 12, 18.5]], { ...ARRIVED(-2), billTotalCents: 24050 });
+  for (const id of [ids.reverse, ids.credit, ids.hold, ids.payOne, ids.payA, ids.payB, ids.moveFrom, ids.moveTo, ids.later, ids.totals]) {
     // eslint-disable-next-line no-await-in-loop
     await receiveAll(id);
   }
