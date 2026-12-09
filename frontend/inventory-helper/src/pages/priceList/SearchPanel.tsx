@@ -67,12 +67,17 @@ const StockBoxes = ({ product }: { product: OurProduct }) => (
       <Box
         key={fact.label}
         aria-label={`${fact.label}: ${fact.value}`}
-        sx={{ bgcolor: "background.paper", border: 1, borderColor: "divider", borderRadius: 1, px: 1.25, py: 0.5 }}
+        sx={{ bgcolor: "grey.100", borderRadius: 1, px: 1.25, py: 0.5 }}
       >
         <Typography variant="caption" color="text.secondary" component="div">
           {fact.label}
         </Typography>
-        <Typography variant="h6" fontWeight={700} sx={{ lineHeight: 1.25 }} color={fact.alert ? "error.main" : "text.primary"}>
+        <Typography
+          variant="h6"
+          fontWeight={fact.muted ? 400 : 700}
+          sx={{ lineHeight: 1.25 }}
+          color={fact.alert ? "error.main" : fact.muted ? "text.secondary" : "text.primary"}
+        >
           {fact.value}
         </Typography>
       </Box>
@@ -81,15 +86,15 @@ const StockBoxes = ({ product }: { product: OurProduct }) => (
 );
 
 /**
- * The card's coloured band: our product(s) with stock and sales in big numbers (grey), or, when no product of ours
- * matches, the first vendor's item with "Not matched to our products" (amber).
+ * The card's heading: our product(s) with stock and sales in big numbers, or, when no product of ours matches, the
+ * first vendor's item with a small amber "Not matched to our products" tag. The card's top edge carries the colour.
  */
 const CardHeading = ({ group }: { group: OfferGroup }) => {
   const first = group.offers[0];
   const vendors = `${plural(group.offers.length, "vendor", "vendors")}${group.offers.length > 1 ? ", cheapest first" : ""}`;
   if (group.ours.length === 0) {
     return (
-      <Box sx={{ px: 2, py: 1.5, bgcolor: (theme) => alpha(theme.palette.warning.main, 0.14) }}>
+      <Box sx={{ px: 2, py: 1.5 }}>
         <Stack direction={{ xs: "column", md: "row" }} justifyContent="space-between" spacing={1}>
           <Box>
             <Typography variant="subtitle1" fontWeight={700} sx={{ lineHeight: 1.3 }}>
@@ -99,15 +104,19 @@ const CardHeading = ({ group }: { group: OfferGroup }) => {
               {[group.upc ? `UPC ${group.upc}` : "No UPC", vendors].join(" · ")}
             </Typography>
           </Box>
-          <Typography variant="body2" color="warning.dark" fontWeight={700} sx={{ whiteSpace: "nowrap" }}>
-            Not matched to our products
-          </Typography>
+          <Box sx={{ flexShrink: 0 }}>
+            <Chip
+              label="Not matched to our products"
+              size="small"
+              sx={{ bgcolor: (theme) => alpha(theme.palette.warning.main, 0.16), color: "warning.dark", fontWeight: 600 }}
+            />
+          </Box>
         </Stack>
       </Box>
     );
   }
   return (
-    <Box sx={{ px: 2, py: 1.5, bgcolor: "grey.200" }}>
+    <Box sx={{ px: 2, py: 1.5 }}>
       <Stack spacing={1.5}>
         {group.ours.map((product) => (
           <Box key={product.sku}>
@@ -255,10 +264,7 @@ const SearchPanel = ({ token, canEdit, activeVendorNames, brands, searchNonce, o
         )}
       </Box>
 
-      <Stack
-        spacing={2}
-        sx={{ mt: 1.5, ...(groups.length > 0 ? { bgcolor: "grey.100", borderRadius: 2, p: { xs: 1, md: 2 } } : {}) }}
-      >
+      <Stack spacing={2} sx={{ mt: 1.5 }}>
         {groups.map((group) => (
           <Paper
             key={group.key}
@@ -268,7 +274,9 @@ const SearchPanel = ({ token, canEdit, activeVendorNames, brands, searchNonce, o
               overflow: "hidden",
               borderRadius: 2,
               border: 1,
-              borderColor: group.ours.length > 0 ? "grey.400" : "warning.light",
+              borderColor: "grey.300",
+              borderTop: 4,
+              borderTopColor: group.ours.length > 0 ? "primary.main" : "warning.main",
             }}
           >
             <CardHeading group={group} />
@@ -315,11 +323,7 @@ const SearchPanel = ({ token, canEdit, activeVendorNames, brands, searchNonce, o
                           {best && <Chip label="Best price" size="small" color="success" />}
                         </Stack>
                         {paid && (
-                          <Typography
-                            variant="caption"
-                            component="div"
-                            color={paid.direction === "down" ? "success.main" : paid.direction === "up" ? "error.main" : "text.secondary"}
-                          >
+                          <Typography variant="caption" component="div" color="text.secondary">
                             {paid.text}
                           </Typography>
                         )}

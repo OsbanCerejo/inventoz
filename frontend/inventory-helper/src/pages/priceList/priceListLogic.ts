@@ -263,7 +263,8 @@ export const lastsText = (product: OurProduct): string => {
   return months >= 12 ? "Over a year" : plural(months, "month", "months");
 };
 
-export type StockFact = { label: string; value: string; alert: boolean };
+/** alert: shown in red. muted: not a number ("None", "Not set", "No sales"), shown in grey. */
+export type StockFact = { label: string; value: string; alert: boolean; muted: boolean };
 
 /**
  * The four numbers at the top of a search card: on hand (red when sold out or below the minimum), sales per month,
@@ -273,11 +274,18 @@ export const stockFacts = (product: OurProduct): StockFact[] => {
   const belowMinimum = Boolean(product.minimum && product.minimum > 0 && product.onHand < product.minimum);
   const rate = product.soldPerMonth > 0 ? product.soldPerMonth : 0;
   const weeksLeft = rate > 0 ? Math.max(product.onHand, 0) / (rate / WEEKS_PER_MONTH) : null;
+  const hasMinimum = Boolean(product.minimum && product.minimum > 0);
+  const lasts = lastsText(product);
   return [
-    { label: "On hand", value: String(product.onHand), alert: product.onHand <= 0 || belowMinimum },
-    { label: "Sells per month", value: rate > 0 ? `~${oneDecimal(rate)}` : "None", alert: false },
-    { label: "Minimum", value: product.minimum && product.minimum > 0 ? String(product.minimum) : "Not set", alert: false },
-    { label: "Lasts about", value: lastsText(product), alert: product.onHand <= 0 || (weeksLeft !== null && weeksLeft < 2) },
+    { label: "On hand", value: String(product.onHand), alert: product.onHand <= 0 || belowMinimum, muted: false },
+    { label: "Sells per month", value: rate > 0 ? `~${oneDecimal(rate)}` : "None", alert: false, muted: rate <= 0 },
+    { label: "Minimum", value: hasMinimum ? String(product.minimum) : "Not set", alert: false, muted: !hasMinimum },
+    {
+      label: "Lasts about",
+      value: lasts,
+      alert: product.onHand <= 0 || (weeksLeft !== null && weeksLeft < 2),
+      muted: lasts === "No sales",
+    },
   ];
 };
 
