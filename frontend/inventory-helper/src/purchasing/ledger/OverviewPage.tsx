@@ -2,7 +2,7 @@
 // figure is summed by the server from the same open schedule lines the invoice list shows.
 import { useCallback, useMemo } from "react";
 import { Link as RouterLink, useNavigate } from "react-router-dom";
-import { Box, Link, Typography } from "@mui/material";
+import { Alert, Box, Button, Link, Typography } from "@mui/material";
 import { DataTable, KpiRow, KpiTile, StatusChip, formatCents, tokens, type Column } from "../ui";
 import { usePurchasingAccess } from "../context";
 import { useLoad } from "../shared/useLoad";
@@ -100,6 +100,23 @@ export default function OverviewPage() {
         </Typography>
       )}
       {access.read("reports") && <NightlyLine />}
+      {(d.totalsToCheck ?? 0) > 0 && (
+        <Alert
+          severity="warning"
+          sx={{ mt: 1.5 }}
+          data-testid="overview-totals-to-check"
+          action={
+            invoicesReadable ? (
+              <Button color="inherit" size="small" onClick={() => navigate("/purchasing/invoices?view=totals_to_check")}>
+                Show them
+              </Button>
+            ) : undefined
+          }
+        >
+          {d.totalsToCheck === 1 ? "1 invoice needs its totals checked" : `${d.totalsToCheck} invoices need their totals checked`}: the items don&apos;t add up to the
+          bill&apos;s total now that the shipment is received and checked.
+        </Alert>
+      )}
       <Box sx={{ display: "grid", gap: 2, mt: 2, gridTemplateColumns: { xs: "1fr", lg: "minmax(0, 1fr) minmax(0, 2.2fr)" }, alignItems: "start" }}>
         <Panel title="When it is due" flush>
           <Box sx={{ p: 1.5 }}>

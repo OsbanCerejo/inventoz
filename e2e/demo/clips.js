@@ -118,6 +118,8 @@ const CLIPS = {
       await r.say("Choose the vendor and type the invoice number exactly as printed.");
       await pickVendor(r, fieldInDrawer("Vendor"), "Northwind Fragrance Supply");
       await r.type(fieldInDrawer("Invoice number"), "NWF-1146");
+      await r.say('Type "Invoice total (from the bill)": the total printed on the bill. It is what the invoice is for, even before the items are added.');
+      await r.type(fieldInDrawer("Invoice total (from the bill)"), "834.00");
       await r.say('Set "Order date" to the invoice\'s date. Leave "Due date on the invoice" empty.');
       await r.type(fieldInDrawer("Order date"), addDays(-2));
       await r.say('Set "Shipment" to where the goods are now.');
@@ -130,7 +132,7 @@ const CLIPS = {
       await r.type(find.field("Line 2 SKU", { within: LINE(2) }), "MA-OUD-50");
       await r.type(find.field("Quantity", { within: LINE(2) }), "6", { clear: true });
       await r.type(find.field("Unit price", { within: LINE(2) }), "55.00", { clear: true });
-      await r.say('Check the total against the invoice, then click "Add invoice".');
+      await r.say('Check that the items add up to the bill\'s total, then click "Add invoice".');
       await r.click(inDrawer("Add invoice"), { until: onInvoicePage, settle: 1400 });
       await r.highlight(find.css('table[aria-label="Schedule"]'), 1600);
       await r.done("The invoice's page opens with its payment schedule already set up from the vendor's terms.");
@@ -146,6 +148,7 @@ const CLIPS = {
       await r.click(find.text("New invoice"), { until: drawerSays("Add invoice"), settle: 400 });
       await pickVendor(r, fieldInDrawer("Vendor"), "Blue Harbor Cosmetics");
       await r.type(fieldInDrawer("Invoice number"), "BHC-2270");
+      await r.type(fieldInDrawer("Invoice total (from the bill)"), "140.00");
       await r.type(fieldInDrawer("Order date"), addDays(-1));
       await r.type(fieldInDrawer("Due date on the invoice"), addDays(29));
       await r.type(find.field("Line 1 SKU", { within: LINE(1) }), "VS-FIG-50");

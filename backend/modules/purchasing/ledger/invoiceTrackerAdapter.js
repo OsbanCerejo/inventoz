@@ -323,6 +323,8 @@ const createInvoiceTrackerAdapter = ({ sequelize, authority, today = () => today
       noBalance,
       totalPaidCents: s ? s.appliedCents : 0,
       openCents: s ? s.openCents : totalCents,
+      // Release 5.2: what the invoice is for (its typed bill total when there is one).
+      totalCents,
       // Decision R2-5: a total that changed without the schedule (items added later) waits for someone in
       // Purchasing to decide; a difference they kept out of what is owed is shown, with nothing else changing.
       totalChangeCents: s && s.needsResync ? totalCents - s.keptCents - s.scheduledCents : null,

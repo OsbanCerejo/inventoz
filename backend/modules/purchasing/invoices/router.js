@@ -37,6 +37,9 @@ const toServiceBody = (body) => {
   });
   if (body.vendorId !== undefined) out.vendorId = body.vendorId;
   if (body.dueDate !== undefined) out.paymentDueBy = body.dueDate === null ? "" : body.dueDate;
+  // Release 5.2: the bill's total stays in cents (InvoiceService checks it); its reason is required when it changes.
+  if (body.billTotalCents !== undefined) out.billTotalCents = body.billTotalCents === null ? null : Math.round(dollarsOf(body.billTotalCents, "billTotalCents") * 100);
+  if (body.billTotalReason !== undefined) out.billTotalReason = body.billTotalReason === null ? "" : String(body.billTotalReason);
   if (body.shippingCents !== undefined) out.shippingAmount = dollarsOf(body.shippingCents, "shippingCents");
   if (body.miscellaneousCents !== undefined) out.miscellaneousAmount = dollarsOf(body.miscellaneousCents, "miscellaneousCents");
   if (body.lines !== undefined) {
@@ -150,6 +153,19 @@ const createInvoiceEntryRouter = ({ featureFlags, invoices, oldData = null }) =>
       const current = await viewOr404(id);
       await invoices.edit(id, { ...fromView(current), ...toServiceBody(bodyOf(req)) }, req.user, SOURCE);
       return { invoice: await invoices.view(id) };
+    })
+  );
+
+  // Release 5.2 (TT-5, TT-6): "Checked, with a reason" for a difference between the bill and the items. For whoever may
+  // edit invoices. Body: { reason, billCents, itemsCents } (the amounts the person saw). Answers the invoice's totals.
+  router.post(
+    "/invoices/:id/total-check",
+    g("write", "invoices", "edit"),
+    wrap(async (req) => {
+      const id = idParam(req);
+      const { reason, billCents, itemsCents } = bodyOf(req);
+      await invoices.checkTotals(id, { reason, billCents, itemsCents }, req.user);
+      return { billTotal: await invoices.billTotalView(id) };
     })
   );
 

@@ -17,6 +17,8 @@ export const INVOICE_VIEWS: Array<{ value: string; label: string }> = [
   { value: "overdue", label: "Overdue" },
   { value: "paid", label: "Paid" },
   { value: "not_scheduled", label: "No schedule yet" },
+  // Release 5.2 (TT-7): the bill and the items differ once received and checked, and nobody checked it yet.
+  { value: "totals_to_check", label: "Totals to check" },
 ];
 
 export const BUCKET_LABELS: Record<DueBucket, string> = {

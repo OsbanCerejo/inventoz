@@ -120,6 +120,8 @@ test("R4-1: an invoice added in Purchasing's form is the Invoice Tracker's invoi
   await P.fillIn(page, LINE(2), "Line 2 SKU", "E2E-CEDAR-50");
   await P.fillIn(page, LINE(2), "Unit price", "18.25");
   await P.fillIn(page, P.DRAWER, "Shipping", "12.50");
+  // Release 5.2: the bill's total is required; here the items add up to it.
+  await P.fillIn(page, P.DRAWER, "Invoice total (from the bill)", "113.75");
   await page.waitFor(`document.querySelector('[data-testid=form-total]').innerText === ${js(P.money(11375))}`, { label: "total $113.75" });
   await shot("r4-new-invoice-form");
   await P.clickIn(page, P.DRAWER, "Add invoice");
@@ -285,6 +287,7 @@ test("R2-4 in Purchasing's form: a typed due date that differs from the vendor's
   await P.fillIn(page, P.DRAWER, "Due date on the invoice", "2027-01-15");
   await P.fillIn(page, LINE(1), "Line 1 SKU", "E2E-ROSE-100");
   await P.fillIn(page, LINE(1), "Unit price", "30");
+  await P.fillIn(page, P.DRAWER, "Invoice total (from the bill)", "30");
 
   // The first save is refused with both dates; the form asks, and "Add invoice" waits for the answer.
   await P.clickIn(page, P.DRAWER, "Add invoice");

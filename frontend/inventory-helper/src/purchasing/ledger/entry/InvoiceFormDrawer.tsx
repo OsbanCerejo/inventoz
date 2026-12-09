@@ -17,7 +17,20 @@ import { formatDate, todayIso } from "../../shared/dates";
 import { useOpenReset } from "../../shared/useOpenReset";
 import { VendorPicker, type VendorOption } from "../VendorPicker";
 import { ITEM_CHECK_STATUSES, SHIPMENT_STATUSES, entryApi, type EntryInvoice } from "./entryApi";
-import { LOCKED_WORDS, changesFrom, check, draftOf, emptyDraft, lineTotalCents, listWords, newLine, totals, type Draft, type LineDraft } from "./entryForm";
+import {
+  LOCKED_WORDS,
+  billComparison,
+  changesFrom,
+  check,
+  draftOf,
+  emptyDraft,
+  lineTotalCents,
+  listWords,
+  newLine,
+  totals,
+  type Draft,
+  type LineDraft,
+} from "./entryForm";
 
 export type FormTarget = { kind: "new" } | { kind: "edit"; invoiceId: number };
 
@@ -108,6 +121,9 @@ export function InvoiceFormDrawer({
   const set = (changes: Partial<Draft>) => {
     setDraft((d) => ({ ...d, ...changes }));
     setDirty(true);
+    // The bill's total and its reason stop showing a problem once they are typed again (Release 5.2).
+    const retyped = (["billTotal", "billReason"] as const).filter((k) => k in changes);
+    if (retyped.length) setShown((s) => Object.fromEntries(Object.entries(s).filter(([k]) => !retyped.includes(k as "billTotal" | "billReason"))));
     if (DUE_DATE_INPUTS.some((k) => k in changes)) {
       setDueAsk(null);
       setDueChoice("");
@@ -115,7 +131,11 @@ export function InvoiceFormDrawer({
   };
   const setLine = (key: string, changes: Partial<LineDraft>) => set({ lines: draft.lines.map((l) => (l.key === key ? { ...l, ...changes, itemName: changes.sku !== undefined ? null : l.itemName } : l)) });
   const t = totals(draft);
-  const checked = check(draft, { isNew });
+  // Release 5.2: the bill's total against what the items add up to (quiet words here; the alert is on the invoice page).
+  const billBefore = loaded?.billTotalCents ?? null;
+  const bill = billComparison(draft, t.totalCents);
+  const billChanged = !isNew && bill !== null && bill.billCents !== billBefore;
+  const checked = check(draft, { isNew, billBefore });
   const changes = !isNew && loaded && checked.body ? changesFrom(checked.body, loaded) : null;
   const nothingChanged = !isNew && changes !== null && Object.keys(changes).length === 0;
   const problem = (key: string) => shown[key];
@@ -230,6 +250,35 @@ export function InvoiceFormDrawer({
           <TextInput className="span" label="Notes" value={draft.notes} onChange={(v) => set({ notes: v })} multiline minRows={2} inputProps={{ maxLength: 5000 }} />
         </FormGrid>
 
+        <Box sx={{ mt: 2 }}>
+          <FormGrid>
+            <MoneyInput
+              label="Invoice total (from the bill)"
+              required={isNew || billBefore !== null}
+              value={draft.billTotal}
+              onChange={(v) => set({ billTotal: v })}
+              error={Boolean(problem("billTotal"))}
+              helperText={
+                problem("billTotal") ?? (isNew || billBefore !== null ? "What the vendor's invoice says. Items can be added later." : "None typed yet. Add it if you have the bill.")
+              }
+              inputProps={{ "data-testid": "bill-total" }}
+            />
+            {billChanged ? (
+              <TextInput
+                label={billBefore === null ? "Why add the bill's total now" : "Why the bill's total changed"}
+                required
+                value={draft.billReason}
+                onChange={(v) => set({ billReason: v })}
+                error={Boolean(problem("billReason"))}
+                helperText={problem("billReason") ?? (billBefore === null ? "Kept with the invoice's history." : `Was ${formatCents(billBefore)}. Kept with the invoice's history.`)}
+                inputProps={{ maxLength: 500, "data-testid": "bill-reason" }}
+              />
+            ) : (
+              <Box sx={{ display: { xs: "none", sm: "block" } }} aria-hidden />
+            )}
+          </FormGrid>
+        </Box>
+
         <Typography variant="subtitle2" component="h3" sx={{ mt: 3, mb: 1 }}>
           Items
         </Typography>
@@ -302,9 +351,25 @@ export function InvoiceFormDrawer({
             </Box>
           ))}
           <Box sx={{ display: "flex", justifyContent: "space-between", fontWeight: 600 }}>
-            <span>Total</span>
+            <span>{bill ? "Items, shipping and other charges" : "Total"}</span>
             <span data-testid="form-total">{formatCents(t.totalCents)}</span>
           </Box>
+          {bill && (
+            <>
+              <Box sx={{ display: "flex", justifyContent: "space-between", fontWeight: 600 }}>
+                <span>Invoice total (from the bill)</span>
+                <span data-testid="form-bill-total">{formatCents(bill.billCents)}</span>
+              </Box>
+              <Typography variant="body2" sx={{ color: tokens.color.muted }} data-testid="form-bill-compare">
+                {bill.differenceCents === 0
+                  ? "The items add up to the bill's total."
+                  : bill.differenceCents < 0
+                    ? `Items still to add: ${formatCents(-bill.differenceCents)}.`
+                    : `The items come to ${formatCents(bill.differenceCents)} more than the bill.`}
+                {bill.differenceCents !== 0 && " The bill's total is what is owed. If they still differ once the shipment is received and checked, the invoice is marked to check."}
+              </Typography>
+            </>
+          )}
         </Box>
         {Object.keys(shown).length > 0 && (
           <Alert severity="warning" sx={{ mt: 2 }} role="alert">

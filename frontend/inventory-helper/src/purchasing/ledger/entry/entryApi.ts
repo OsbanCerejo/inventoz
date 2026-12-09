@@ -4,6 +4,7 @@
 import { get, post, put } from "../../http";
 import { documentApi } from "../../vendors/vendorApi";
 import type { DocumentList } from "../../vendors/types";
+import type { BillTotal } from "../types";
 
 export interface EntryStatus {
   /** Invoice entry is open in Purchasing (the opening step has run). */
@@ -42,7 +43,10 @@ export interface EntryInvoice {
   shippingCents: number;
   miscellaneousCents: number;
   itemsCents: number;
+  /** What the items add up to, with shipping and other charges. */
   totalCents: number;
+  /** Release 5.2: the bill's total typed for the invoice (what it is for); null when none was typed. */
+  billTotalCents: number | null;
   typedDueDate: string | null;
   isArchived: boolean;
   archivedAt: string | null;
@@ -64,6 +68,9 @@ export interface EntryBody {
   shippingCents?: number;
   miscellaneousCents?: number;
   lines?: Array<{ sku: string; quantity: number; unitPriceCents: number }>;
+  /** Release 5.2: the bill's total in cents (required on a new invoice); a change needs billTotalReason. */
+  billTotalCents?: number;
+  billTotalReason?: string;
   expectedUpdatedAt?: string;
   /** New invoices only: which due date the schedule uses when the typed one and the vendor's terms differ (R2-4). */
   dueDateChoice?: "typed" | "terms";
@@ -89,6 +96,9 @@ export const entryApi = {
   update: (id: number, body: EntryBody) => put<{ invoice: EntryInvoice }>(`/invoices/${id}`, body),
   archive: (id: number, body: { expectedUpdatedAt: string; reason?: string }) => post<{ invoice: EntryInvoice }>(`/invoices/${id}/archive`, body),
   restore: (id: number, body: { expectedUpdatedAt: string }) => post<{ invoice: EntryInvoice }>(`/invoices/${id}/restore`, body),
+  /** Release 5.2 (TT-5): leave a difference between the bill and the items as it is, for the amounts shown, with a reason. */
+  checkTotals: (id: number, body: { reason: string; billCents: number; itemsCents: number }) =>
+    post<{ billTotal: BillTotal | null }>(`/invoices/${id}/total-check`, body),
   /** The invoice's files in private storage (its invoice file and payment proofs). */
   files: (id: number) => get<DocumentList>(`/documents?ownerType=invoice&ownerId=${id}`),
   uploadFile: (id: number, file: File, kind: "vendor_invoice" | "payment_proof", onProgress?: (fraction: number) => void) =>

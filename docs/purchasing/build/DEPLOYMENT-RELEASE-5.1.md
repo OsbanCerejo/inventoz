@@ -1,7 +1,8 @@
 # Release 5.1 deployment: "Show old data" (Dec 8 2026)
 
-**Not deployed yet.** Nothing here runs without the owner's explicit authorization. The owner runs every production
-step; Claude never connects to production. What Release 5.1 does, the decisions (OD-1 to OD-11) and the rules chosen
+**Part A live Dec 9** (it reached `production` with the Price List work, `436f1db`; the owner confirmed Settings → Old
+data is there). Old data is still shown; Part B (hide old data) is the owner's step, whenever ready. The owner runs
+every production step; Claude never connects to production. What Release 5.1 does, the decisions (OD-1 to OD-11) and the rules chosen
 while building are in `RELEASE-5.1.md`.
 
 Two parts, the same day (owner: no overnight waits):

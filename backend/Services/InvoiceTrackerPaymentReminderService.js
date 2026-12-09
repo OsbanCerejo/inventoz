@@ -142,6 +142,8 @@ const getLedgerFacts = async (invoiceId) => {
       payableNowCents: facts.payableNowCents,
       openCents: facts.openCents,
       holdReasons: facts.holdReasons,
+      // Release 5.2: what the invoice is for (the bill's total typed in Purchasing, else what its items add up to).
+      totalCents: facts.totalCents,
     };
   } catch (error) {
     console.error(`Payment reminder for invoice ${invoiceId}: the ledger could not be read, sending the usual email:`, error.message);
@@ -161,7 +163,8 @@ const holdLineOf = (facts) => {
 };
 
 const buildReminderEmailContent = (invoice, reminderLabel, dayOffset, triggerSource, facts = null) => {
-  const totalAmount = Number(invoice.totalAmount || 0).toFixed(2);
+  const totalAmount =
+    facts && Number.isInteger(facts.totalCents) ? centsText(facts.totalCents) : Number(invoice.totalAmount || 0).toFixed(2);
   const partialPaymentAmount =
     invoice.partialPaymentAmount === null || invoice.partialPaymentAmount === undefined
       ? null

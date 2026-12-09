@@ -60,6 +60,7 @@ const newInvoice = (overrides = {}) => ({
     { sku: "TST-ROSE-100", quantity: 2, unitPriceCents: 4150 },
     { sku: "TST-CEDAR-50", quantity: 1, unitPriceCents: 1825 },
   ],
+  billTotalCents: 11375, // Release 5.2: the bill's total is required on a new invoice; here the items match it
   ...overrides,
 }); // $83.00 + $18.25 + $12.50 shipping = $113.75
 

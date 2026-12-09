@@ -26,6 +26,8 @@ export interface InvoiceQuery {
   q?: string;
   archived?: "include" | "exclude" | "only";
   overdue?: "true";
+  /** Release 5.2: only invoices whose totals are to check. */
+  totals?: "to_check";
   sort?: string;
   direction?: "asc" | "desc";
   page?: number;

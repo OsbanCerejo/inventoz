@@ -39,7 +39,32 @@ export interface InvoiceListItem {
   status: InvoiceStatus;
   projectedPaymentStatus: string | null;
   balanceUnconfirmed: boolean;
+  /** Release 5.2: the bill and the items differ, the shipment is received and checked, and nobody checked it yet. */
+  totalsToCheck?: boolean;
   old?: boolean;
+}
+
+/**
+ * Release 5.2: how the bill's total stands against the items (items + shipping + other charges).
+ * none: no total typed (items are the total); items_to_add / items_over: they differ, not received and checked yet;
+ * to_check: they differ once received and checked (the alert); checked: someone left that difference, with a reason.
+ */
+export type BillTotalState = "none" | "matches" | "items_to_add" | "items_over" | "to_check" | "checked";
+
+export type BillTotalEvent =
+  | { kind: "set"; at: string; byName: string | null; reason: string | null; fromCents: number | null; toCents: number }
+  | { kind: "checked"; at: string; byName: string | null; reason: string | null; billCents: number; itemsCents: number };
+
+export interface BillTotal {
+  billCents: number | null;
+  itemsCents: number;
+  /** Items minus the bill; negative when items are still to add. Null with no bill total. */
+  differenceCents: number | null;
+  received: boolean;
+  state: BillTotalState;
+  checked: { reason: string; byName: string | null; at: string } | null;
+  /** Newest first. */
+  history: BillTotalEvent[];
 }
 
 export interface InvoiceList extends OldDataAware {
@@ -131,6 +156,8 @@ export interface InvoiceDetail extends OldDataAware {
   orderDate: string | null;
   receivedDate?: string | null;
   isArchived: boolean;
+  /** Release 5.2: the bill's total against the items (null before the release's migration). */
+  billTotal?: BillTotal | null;
   migrated?: boolean;
   balanceUnconfirmed?: boolean;
   scheduled: boolean;
@@ -328,6 +355,8 @@ export interface Dashboard extends OldDataAware {
   paidSince: string;
   paidDays: number;
   openInvoices: number;
+  /** Release 5.2: invoices whose bill and items differ once received and checked, not checked yet. */
+  totalsToCheck?: number;
   vendors: VendorBalance[];
 }
 

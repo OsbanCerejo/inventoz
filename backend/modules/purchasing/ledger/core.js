@@ -95,24 +95,71 @@ const emptyBuckets = (keys) => Object.fromEntries(keys.map((k) => [k, 0]));
 
 // ---------- invoice totals ----------
 
+/** SQL: what an invoice's items add up to, plus shipping and miscellaneous (alias `it` must be joined with ITEMS_JOIN). */
+const ITEMS_SUM = "i.shippingAmount + i.miscellaneousAmount + COALESCE(it.itemsTotal, 0)";
+const itemsJoin = (ids) => `LEFT JOIN (SELECT invoiceId, SUM(unitPrice * quantity) AS itemsTotal FROM invoiceTrackerInvoiceItems
+                   ${ids ? "WHERE invoiceId IN (:ids)" : ""} GROUP BY invoiceId) it ON it.invoiceId = i.id`;
+const missingTable = (error) => (error?.parent?.code || error?.original?.code) === "ER_NO_SUCH_TABLE";
+
 /**
- * The invoice total in cents, exactly as the Invoice Tracker's computeInvoiceGrandTotal:
+ * What the invoice's items add up to, in cents, exactly as the Invoice Tracker's computeInvoiceGrandTotal:
  * Σ items (unitPrice × quantity) + shipping + miscellaneous. DECIMAL arithmetic in SQL is exact.
  * Returns Map(invoiceId → cents); with ids = null, every invoice.
  */
-const invoiceTotals = async (sequelize, ids, transaction = null) => {
+const itemTotals = async (sequelize, ids, transaction = null) => {
   if (ids && !ids.length) return new Map();
   const rows = await select(
     sequelize,
-    `SELECT i.id, i.shippingAmount + i.miscellaneousAmount + COALESCE(it.itemsTotal, 0) AS total
-       FROM invoiceTrackerInvoices i
-       LEFT JOIN (SELECT invoiceId, SUM(unitPrice * quantity) AS itemsTotal FROM invoiceTrackerInvoiceItems
-                   ${ids ? "WHERE invoiceId IN (:ids)" : ""} GROUP BY invoiceId) it ON it.invoiceId = i.id
-      ${ids ? "WHERE i.id IN (:ids)" : ""}`,
+    `SELECT i.id, ${ITEMS_SUM} AS total FROM invoiceTrackerInvoices i ${itemsJoin(ids)} ${ids ? "WHERE i.id IN (:ids)" : ""}`,
     { ids },
     transaction
   );
   return new Map(rows.map((r) => [r.id, cents(r.total)]));
+};
+
+/**
+ * The invoice total in cents: what the invoice is for, and so what is owed. Release 5.2 (TT-1): the bill's total
+ * typed when the invoice was entered, when there is one; otherwise (every invoice before Release 5.2, and any entered
+ * in the Invoice Tracker) what its items add up to (itemTotals). Before migration 120 there are no typed totals.
+ * Returns Map(invoiceId → cents); with ids = null, every invoice.
+ */
+const invoiceTotals = async (sequelize, ids, transaction = null) => {
+  if (ids && !ids.length) return new Map();
+  try {
+    const rows = await select(
+      sequelize,
+      `SELECT i.id, COALESCE(b.billTotal, ${ITEMS_SUM}) AS total
+         FROM invoiceTrackerInvoices i ${itemsJoin(ids)}
+         LEFT JOIN invoiceBillTotals b ON b.invoiceId = i.id
+        ${ids ? "WHERE i.id IN (:ids)" : ""}`,
+      { ids },
+      transaction
+    );
+    return new Map(rows.map((r) => [r.id, cents(r.total)]));
+  } catch (error) {
+    if (missingTable(error)) return itemTotals(sequelize, ids, transaction);
+    throw error;
+  }
+};
+
+/**
+ * Release 5.2: the typed bill totals, Map(invoiceId → cents), for the given invoices (null: all). Empty before
+ * migration 120.
+ */
+const billTotals = async (sequelize, ids, transaction = null) => {
+  if (ids && !ids.length) return new Map();
+  try {
+    const rows = await select(
+      sequelize,
+      `SELECT invoiceId, billTotal FROM invoiceBillTotals ${ids ? "WHERE invoiceId IN (:ids)" : ""}`,
+      { ids },
+      transaction
+    );
+    return new Map(rows.map((r) => [r.invoiceId, cents(r.billTotal)]));
+  } catch (error) {
+    if (missingTable(error)) return new Map();
+    throw error;
+  }
 };
 
 /**
@@ -379,6 +426,8 @@ module.exports = {
   AGING,
   emptyBuckets,
   invoiceTotals,
+  itemTotals,
+  billTotals,
   keptTotals,
   lockVendor,
   lockInvoices,

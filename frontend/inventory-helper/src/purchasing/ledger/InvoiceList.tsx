@@ -93,8 +93,9 @@ export default function InvoiceList() {
   const loader = useCallback(
     () =>
       ledgerApi.invoices({
-        status: view && view !== "overdue" ? view : undefined,
+        status: view && view !== "overdue" && view !== "totals_to_check" ? view : undefined,
         overdue: view === "overdue" ? "true" : undefined,
+        totals: view === "totals_to_check" ? "to_check" : undefined,
         q: q || undefined,
         vendorId: vendorId ?? undefined,
         archived,
@@ -167,6 +168,9 @@ export default function InvoiceList() {
           <Box sx={{ display: "flex", gap: 0.5, flexWrap: "wrap" }}>
             <StatusChip {...invoiceStatus[i.status]} />
             {i.needsResync && !i.isArchived && <StatusChip tone="warn" label="Total changed" title="The total changed after the schedule was set. Open the invoice to decide whether the difference is owed." />}
+            {i.totalsToCheck && (
+              <StatusChip tone="warn" label="Totals to check" title="The items don't add up to the bill's total, and the shipment is received and checked. Open the invoice to check it." />
+            )}
             {i.balanceUnconfirmed && <StatusChip tone="neutral" label="Balance unconfirmed" />}
             {i.isArchived && <StatusChip tone="neutral" label="Archived" />}
             {i.old && <OldTag />}

@@ -129,6 +129,8 @@ const seedThroughApi = async (stack) => {
       shippingCents: 0,
       miscellaneousCents: 0,
       lines: lines.map(([sku, quantity, price]) => ({ sku, quantity, unitPriceCents: Math.round(price * 100) })),
+      // Release 5.2: the bill's total is required; here it is what the lines add up to.
+      billTotalCents: lines.reduce((sum, [, quantity, price]) => sum + quantity * Math.round(price * 100), 0),
       ...extra,
     });
     ids[name] = r.invoice.id;

@@ -33,6 +33,7 @@ import { InvoiceFormDrawer } from "./entry/InvoiceFormDrawer";
 import { InvoiceFilesPanel } from "./entry/InvoiceFilesPanel";
 import { entryApi } from "./entry/entryApi";
 import { KeptDifferencesPanel, LaterItemsPanel, TotalChangedPanel } from "./TotalChange";
+import { BillTotalAlert, BillTotalPanel } from "./BillTotal";
 import type { DueDateChoice, Hold, InvoiceApplication, InvoiceDetail as Detail, Obligation } from "./types";
 
 /** The vendor's terms dates in words: "Dec 2, 2026", or "When received" for a line still waiting for a date. */
@@ -288,6 +289,7 @@ export default function InvoiceDetail({ isAdmin }: { isAdmin: boolean }) {
         </Alert>
       )}
       {d.needsResync && live && <TotalChangedPanel invoice={d} canDecide={canSchedule} onChanged={reloadAll} />}
+      {live && <BillTotalAlert invoice={d} canCheck={entry.canEdit} onChecked={reloadAll} />}
       {d.balanceUnconfirmed && (
         <Alert severity="info" sx={{ mb: 2 }}>
           This balance was brought over from the Invoice Tracker and hasn&apos;t been confirmed yet.
@@ -369,6 +371,7 @@ export default function InvoiceDetail({ isAdmin }: { isAdmin: boolean }) {
           </Panel>
         )}
         {(d.keptDifferences?.length ?? 0) > 0 && <KeptDifferencesPanel invoice={d} canDecide={canSchedule} onChanged={reloadAll} />}
+        <BillTotalPanel invoice={d} />
         {legacy && (
           <Panel title="Invoice Tracker" subtitle="What the Invoice Tracker shows. Purchasing doesn't change it.">
             <DetailList

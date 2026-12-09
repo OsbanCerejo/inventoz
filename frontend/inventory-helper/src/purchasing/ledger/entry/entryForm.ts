@@ -27,8 +27,15 @@ export interface Draft {
   notes: string;
   shipping: string;
   misc: string;
+  /** Release 5.2: the bill's total, as the vendor's invoice says (required on a new invoice, TT-3). */
+  billTotal: string;
+  /** Why the bill's total changed (an edit only, required when it changes, TT-8). */
+  billReason: string;
   lines: LineDraft[];
 }
+
+export const REASON_MIN = 5;
+export const REASON_MAX = 500;
 
 const DATE = /^\d{4}-\d{2}-\d{2}$/;
 export const MAX_QUANTITY = 100000;
@@ -54,6 +61,8 @@ export const emptyDraft = (today: string): Draft => ({
   notes: "",
   shipping: "",
   misc: "",
+  billTotal: "",
+  billReason: "",
   lines: [newLine()],
 });
 
@@ -69,6 +78,8 @@ export const draftOf = (inv: EntryInvoice): Draft => ({
   notes: inv.notes ?? "",
   shipping: inv.shippingCents ? centsText(inv.shippingCents) : "",
   misc: inv.miscellaneousCents ? centsText(inv.miscellaneousCents) : "",
+  billTotal: inv.billTotalCents === null || inv.billTotalCents === undefined ? "" : centsText(inv.billTotalCents),
+  billReason: "",
   lines: inv.lines.map((l) => ({ ...newLine(), sku: l.sku, quantity: String(l.quantity), price: centsText(l.unitPriceCents), itemName: l.itemName, addedLater: l.addedLater })),
 });
 
@@ -94,9 +105,21 @@ export interface Checked {
   body: EntryBody | null;
 }
 
-/** Checks the form and builds the whole body. Blank lines are left out. */
-export const check = (d: Draft, { isNew }: { isNew: boolean }): Checked => {
+/**
+ * Checks the form and builds the whole body. Blank lines are left out. `billBefore` is the bill's total as loaded
+ * (an edit; null when the invoice has none): changing it needs a reason, removing it isn't possible.
+ */
+export const check = (d: Draft, { isNew, billBefore = null }: { isNew: boolean; billBefore?: number | null }): Checked => {
   const problems: Record<string, string> = {};
+  const bill = amount(d.billTotal);
+  const billChanged = !isNew && typeof bill === "number" && bill !== billBefore;
+  const billReason = d.billReason.trim();
+  if (bill === undefined) problems.billTotal = "Enter an amount like 1000.00.";
+  else if (bill === null && isNew) problems.billTotal = "Type the bill's total (what the vendor's invoice says).";
+  else if (bill === null && billBefore !== null) problems.billTotal = "The bill's total can be changed, not removed.";
+  if (billChanged && (billReason.length < REASON_MIN || billReason.length > REASON_MAX)) {
+    problems.billReason = `Say why the bill's total ${billBefore === null ? "is added" : "changed"} (${REASON_MIN} to ${REASON_MAX} characters).`;
+  }
   if (!d.vendorId) problems.vendor = "Choose the vendor.";
   if (!d.invoiceNumber.trim()) problems.invoiceNumber = "Enter the invoice number.";
   if (!DATE.test(d.orderDate)) problems.orderDate = "Enter the order date.";
@@ -129,6 +152,8 @@ export const check = (d: Draft, { isNew }: { isNew: boolean }): Checked => {
     shippingCents: shipping ?? 0,
     miscellaneousCents: misc ?? 0,
     lines,
+    ...(typeof bill === "number" ? { billTotalCents: bill } : {}),
+    ...(billChanged ? { billTotalReason: billReason } : {}),
     ...(isNew && d.dueDate ? { dueDate: d.dueDate } : {}),
   };
   return { problems, body };
@@ -144,6 +169,15 @@ export const totals = (d: Draft): { itemsCents: number; shippingCents: number; m
   const shippingCents = amount(d.shipping) || 0;
   const miscCents = amount(d.misc) || 0;
   return { itemsCents, shippingCents, miscCents, totalCents: itemsCents + shippingCents + miscCents };
+};
+
+/**
+ * Release 5.2 (TT-2): how the items stand against the bill's total, in quiet words while the invoice is being typed.
+ * Null while no bill total is typed. The alert itself only opens once the shipment is received and checked.
+ */
+export const billComparison = (d: Draft, itemsTotalCents: number): { billCents: number; differenceCents: number } | null => {
+  const bill = amount(d.billTotal);
+  return typeof bill === "number" ? { billCents: bill, differenceCents: itemsTotalCents - bill } : null;
 };
 
 export const lineTotalCents = (l: LineDraft): number | null => {
@@ -173,6 +207,10 @@ export const changesFrom = (body: EntryBody, loaded: EntryInvoice): EntryBody =>
   if (body.shippingCents !== loaded.shippingCents) out.shippingCents = body.shippingCents;
   if (body.miscellaneousCents !== loaded.miscellaneousCents) out.miscellaneousCents = body.miscellaneousCents;
   if (body.lines && signature(body.lines) !== signature(loaded.lines)) out.lines = body.lines;
+  if (body.billTotalCents !== undefined && body.billTotalCents !== (loaded.billTotalCents ?? null)) {
+    out.billTotalCents = body.billTotalCents;
+    if (body.billTotalReason) out.billTotalReason = body.billTotalReason;
+  }
   return Object.keys(out).length ? { ...out, expectedUpdatedAt: loaded.updatedAt } : {};
 };
 

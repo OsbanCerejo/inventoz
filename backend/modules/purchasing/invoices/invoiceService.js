@@ -19,6 +19,11 @@ const { Transaction } = require("sequelize");
 const { httpError, recordEvent } = require("../shared/db");
 const R = require("./rules");
 const od = require("../shared/oldData");
+const bt = require("../shared/billTotal");
+
+const MAX_BILL_CENTS = 100000000; // $1,000,000, the Invoice Tracker's limit
+const REASON_MIN = 5;
+const REASON_MAX = 500;
 
 const OPEN_WRITE_TYPE = "invoice.header_lines";
 const SOURCES = ["invoice_tracker", "purchasing"];
@@ -216,6 +221,79 @@ const createInvoiceService = ({ sequelize, models, adapter, vendorService }) => 
       transaction,
     });
 
+  // ---------------------------------------------------------------- Release 5.2: the bill's total
+
+  /**
+   * The invoice's typed bill total in cents, or null (none typed). Locked for the edit when in a transaction. Null
+   * before migration 120 too, so the Invoice Tracker keeps saving while a deploy waits for its migration.
+   */
+  const billOf = async (invoiceId, transaction) => {
+    try {
+      const rows = await q(`SELECT billTotal FROM invoiceBillTotals WHERE invoiceId = :id${transaction ? " FOR UPDATE" : ""}`, { id: invoiceId }, transaction);
+      return rows.length ? toCents(rows[0].billTotal) : null;
+    } catch (error) {
+      if ((error?.parent?.code || error?.original?.code) === "ER_NO_SUCH_TABLE") return null;
+      throw error;
+    }
+  };
+
+  const billCentsOf = (value) => {
+    const n = Number(value);
+    if (value === "" || !Number.isInteger(n) || n < 0 || n > MAX_BILL_CENTS) {
+      throw Object.assign(httpError(400, `The bill's total must be a whole number of cents from 0 to ${MAX_BILL_CENTS}.`, "bad_amount"), { field: "billTotalCents" });
+    }
+    return n;
+  };
+
+  /**
+   * TT-8: what an edit does to the typed total. Left out: nothing. Changed, or typed for the first time on an invoice
+   * without one: a reason is required. It can be changed, not removed. Returns { cents, changed, reason }.
+   */
+  const billChangeOf = async (invoice, input, transaction) => {
+    const current = await billOf(invoice.id, transaction);
+    if (input.billTotalCents === undefined) return { cents: current, changed: false, reason: null };
+    if (input.billTotalCents === null) {
+      if (current === null) return { cents: null, changed: false, reason: null };
+      throw Object.assign(httpError(400, "The bill's total can be changed, not removed.", "bill_total_required"), { field: "billTotalCents" });
+    }
+    const cents = billCentsOf(input.billTotalCents);
+    if (cents === current) return { cents, changed: false, reason: null };
+    const reason = R.sanitizeString(input.billTotalReason);
+    if (reason.length < REASON_MIN || reason.length > REASON_MAX) {
+      throw Object.assign(
+        httpError(400, `Say why the bill's total ${current === null ? "is added" : "changed"} (${REASON_MIN} to ${REASON_MAX} characters).`, "bill_total_reason_required"),
+        { field: "billTotalReason" }
+      );
+    }
+    return { cents, changed: true, reason, before: current };
+  };
+
+  /** Writes the typed total and its history row (who, when, from, to, why). */
+  const writeBill = async ({ invoice, cents, before = null, reason = null, actor, source, transaction }) => {
+    const dollars = (c) => (c === null ? null : (c / 100).toFixed(2));
+    if (before === null) {
+      await q(
+        "INSERT INTO invoiceBillTotals (invoiceId, billTotal, createdBy, updatedBy) VALUES (:id, :total, :by, :by)",
+        { id: invoice.id, total: dollars(cents), by: actor?.id || null },
+        transaction
+      );
+    } else {
+      await q(
+        "UPDATE invoiceBillTotals SET billTotal = :total, updatedBy = :by, updatedAt = CURRENT_TIMESTAMP(3) WHERE invoiceId = :id",
+        { id: invoice.id, total: dollars(cents), by: actor?.id || null },
+        transaction
+      );
+    }
+    await event(transaction, actor, {
+      action: "invoice.bill_total_set",
+      invoiceId: invoice.id,
+      vendorId: invoice.vendorId,
+      before: { billTotal: dollars(before) },
+      after: { billTotal: dollars(cents), source },
+      reason,
+    });
+  };
+
   // ---------------------------------------------------------------- create
 
   const create = async (body, actor, options = {}) => {
@@ -232,6 +310,11 @@ const createInvoiceService = ({ sequelize, models, adapter, vendorService }) => 
         // A typed due date is the invoice's own due date (bought on terms); without one the vendor's terms give it.
         if (paymentDueBy && !DATE.test(paymentDueBy)) throw httpError(400, "The due date must be in YYYY-MM-DD format.", "bad_date");
         paymentStatus = paymentDueBy ? "credit" : "unpaid";
+      }
+      // Release 5.2 (TT-3): an invoice entered in Purchasing carries the bill's total, which is what it is for (TT-1).
+      const billCents = source === "purchasing" && input.billTotalCents !== undefined && input.billTotalCents !== null ? billCentsOf(input.billTotalCents) : null;
+      if (source === "purchasing" && billCents === null) {
+        throw Object.assign(httpError(400, "Type the bill's total (what the vendor's invoice says).", "bill_total_required"), { field: "billTotalCents" });
       }
       const items = await rules.buildItems(input.items);
       const invoiceGrandTotal = R.computeInvoiceGrandTotal({ items, miscellaneousAmount: h.miscellaneousAmount, shippingAmount: h.shippingAmount });
@@ -316,6 +399,9 @@ const createInvoiceService = ({ sequelize, models, adapter, vendorService }) => 
         );
       }
 
+      // Before its schedule, so the schedule is for the bill's total.
+      if (billCents !== null) await writeBill({ invoice, cents: billCents, actor, source, transaction });
+
       if (moved) {
         // Its schedule, then the payment it was entered with: paid in full on its payment date, or a first part
         // dated with the payment date given for it, else today (before the move that row took the due date).
@@ -351,7 +437,7 @@ const createInvoiceService = ({ sequelize, models, adapter, vendorService }) => 
           action: "invoice.created",
           invoiceId: invoice.id,
           vendorId: vendor.vendorId,
-          after: { ...snapshotOf(invoice, items), source },
+          after: { ...snapshotOf(invoice, items), ...(billCents !== null ? { billTotal: (billCents / 100).toFixed(2) } : {}), source },
         });
       }
       return { invoiceId: invoice.id };
@@ -423,6 +509,8 @@ const createInvoiceService = ({ sequelize, models, adapter, vendorService }) => 
       shippingAmount,
     });
     if (validationError) throw httpError(400, validationError);
+    // Release 5.2 (TT-8): the bill's total can still be corrected after receiving started (Purchasing's form only).
+    const bill = source === "purchasing" ? await billChangeOf(invoice, input, transaction) : { cents: await billOf(invoice.id, transaction), changed: false };
 
     const duplicate = await rules.findDuplicateInvoice({
       vendorId: invoice.vendorId,
@@ -434,7 +522,8 @@ const createInvoiceService = ({ sequelize, models, adapter, vendorService }) => 
     if (duplicate) throw httpError(409, "An invoice with this vendor and invoice number already exists", "duplicate_invoice");
 
     if (moved) {
-      await adapter.beforeEdit({ invoiceId: invoice.id, vendorId: invoice.vendorId, paymentChange, newTotalCents: Math.round(newTotal * 100) }, transaction);
+      const newTotalCents = bill.cents === null ? Math.round(newTotal * 100) : bill.cents;
+      await adapter.beforeEdit({ invoiceId: invoice.id, vendorId: invoice.vendorId, paymentChange, newTotalCents }, transaction);
     }
     const before = snapshotOf(invoice);
     const previousReceivedDate = invoice.receivedDate || null;
@@ -448,9 +537,11 @@ const createInvoiceService = ({ sequelize, models, adapter, vendorService }) => 
       notes,
     };
     const change = diff(before, snapshotOf({ ...before, ...fields }));
-    if (change.changed.length || paymentChange) {
+    if (change.changed.length || paymentChange || bill.changed) {
       await invoice.update({ ...fields, lastUpdatedBy: actor?.id || null }, { transaction });
     }
+    // Before the schedule follows the total.
+    if (bill.changed) await writeBill({ invoice, cents: bill.cents, before: bill.before, reason: bill.reason, actor, source, transaction });
     if (moved) {
       await adapter.afterEdit(
         {
@@ -591,6 +682,8 @@ const createInvoiceService = ({ sequelize, models, adapter, vendorService }) => 
         shippingAmount: h.shippingAmount,
       });
       if (validationError) throw httpError(400, validationError);
+      // Release 5.2 (TT-8): Purchasing's form may change the bill's total, with a reason; the Invoice Tracker never does.
+      const bill = source === "purchasing" ? await billChangeOf(invoice, input, transaction) : { cents: await billOf(invoice.id, transaction), changed: false };
 
       const duplicate = await rules.findDuplicateInvoice({
         vendorId: vendor.vendorId,
@@ -603,10 +696,9 @@ const createInvoiceService = ({ sequelize, models, adapter, vendorService }) => 
 
       if (moved) {
         // Refuses a vendor change once the invoice has payments, and changed payment fields unless it keeps no balance.
-        await adapter.beforeEdit(
-          { invoiceId: invoice.id, vendorId: vendor.vendorId, paymentChange, newTotalCents: Math.round(updatedInvoiceGrandTotal * 100) },
-          transaction
-        );
+        // With a typed bill total, that is the invoice's total whatever its items add up to.
+        const newTotalCents = bill.cents === null ? Math.round(updatedInvoiceGrandTotal * 100) : bill.cents;
+        await adapter.beforeEdit({ invoiceId: invoice.id, vendorId: vendor.vendorId, paymentChange, newTotalCents }, transaction);
       }
       const previousReceivedDate = invoice.receivedDate || null;
       const before = opened ? snapshotOf(invoice, await linesOf(invoice.id, transaction)) : null;
@@ -647,6 +739,9 @@ const createInvoiceService = ({ sequelize, models, adapter, vendorService }) => 
 
       await rules.syncInvoiceInboundRows(invoice, transaction);
       await rules.recomputeInvoiceInboundStatus(invoice.id, transaction, actor?.id || null);
+
+      // Before the schedule follows the total.
+      if (bill.changed) await writeBill({ invoice, cents: bill.cents, before: bill.before, reason: bill.reason, actor, source, transaction });
 
       if (moved) {
         // The schedule follows the total and the received date (the vendor it follows in the database); then a
@@ -793,6 +888,61 @@ const createInvoiceService = ({ sequelize, models, adapter, vendorService }) => 
     });
   };
 
+  // ---------------------------------------------------------------- Release 5.2: "Checked, with a reason"
+
+  /**
+   * TT-5, TT-6: the reviewer leaves a difference between the bill and the items as it is. Only while the alert is open
+   * (received and checked, they differ, not checked yet), and only for the amounts the reviewer saw (`billCents`,
+   * `itemsCents`, when sent): a change made meanwhile is refused (409 totals_changed) so nobody checks what they
+   * didn't see. The check is kept with who, when and why; nothing else changes.
+   */
+  const checkTotals = async (invoiceId, body, actor) => {
+    const id = Number(invoiceId);
+    if (!Number.isInteger(id) || id <= 0) throw httpError(400, "Invalid invoice id");
+    const reason = R.sanitizeString(body?.reason);
+    if (reason.length < REASON_MIN || reason.length > REASON_MAX) {
+      throw Object.assign(httpError(400, `Say why the difference stays (${REASON_MIN} to ${REASON_MAX} characters).`, "reason_required"), { field: "reason" });
+    }
+    return inTransaction(async (transaction) => {
+      await openFor("purchasing", transaction);
+      const invoice = await InvoiceTrackerInvoice.findOne({ where: { id }, transaction, lock: transaction.LOCK.UPDATE });
+      if (!invoice) throw httpError(404, "Invoice not found");
+      const v = await bt.billTotalView(sequelize, id, { transaction });
+      if (!v || v.billCents === null) throw httpError(409, "This invoice has no bill total to compare its items with.", "no_bill_total");
+      const sentBill = body?.billCents === undefined ? v.billCents : Number(body.billCents);
+      const sentItems = body?.itemsCents === undefined ? v.itemsCents : Number(body.itemsCents);
+      if (sentBill !== v.billCents || sentItems !== v.itemsCents) {
+        const e = httpError(409, "The totals changed since you opened this invoice. Look at them again before checking.", "totals_changed");
+        e.details = { billCents: v.billCents, itemsCents: v.itemsCents };
+        throw e;
+      }
+      if (v.state !== "to_check") {
+        const why = {
+          matches: "The items add up to the bill's total now: there is nothing to check.",
+          checked: "This difference is already checked.",
+          items_to_add: "The shipment isn't received and checked yet: the items may still be added.",
+          items_over: "The shipment isn't received and checked yet: the items may still change.",
+        }[v.state];
+        throw httpError(409, why || "There is nothing to check.", "nothing_to_check");
+      }
+      const dollars = (c) => (c / 100).toFixed(2);
+      await q(
+        "INSERT INTO invoiceTotalChecks (invoiceId, billTotal, itemsTotal, reason, checkedBy) VALUES (:id, :bill, :items, :reason, :by)",
+        { id, bill: dollars(v.billCents), items: dollars(v.itemsCents), reason, by: actor?.id || null },
+        transaction
+      );
+      await event(transaction, actor, {
+        action: "invoice.totals_checked",
+        invoiceId: id,
+        vendorId: invoice.vendorId,
+        before: null,
+        after: { billTotal: dollars(v.billCents), itemsTotal: dollars(v.itemsCents), difference: dollars(v.itemsCents - v.billCents) },
+        reason,
+      });
+      return { invoiceId: id };
+    });
+  };
+
   // ---------------------------------------------------------------- the Invoice Tracker's "Add vendor"
 
   /**
@@ -862,7 +1012,10 @@ const createInvoiceService = ({ sequelize, models, adapter, vendorService }) => 
       shippingCents,
       miscellaneousCents,
       itemsCents,
+      // What the items add up to, with shipping and miscellaneous. Release 5.2: billTotalCents, the bill's total typed
+      // for the invoice (null when none was typed), is what the invoice is for when there is one.
       totalCents: itemsCents + shippingCents + miscellaneousCents,
+      billTotalCents: await billOf(invoice.id, null),
       typedDueDate: invoice.paymentDueBy || null,
       isArchived: Boolean(invoice.isArchived),
       archivedAt: invoice.archivedAt || null,
@@ -915,7 +1068,8 @@ const createInvoiceService = ({ sequelize, models, adapter, vendorService }) => 
 
   // The shared rules: the pure helpers and the ones on the legacy models (items, vendor, duplicates, receiving rows).
   const { createInvoiceRules, ...pure } = R;
-  return { isOpen, create, edit, archive, restore, trackerVendor, moneyOn, view, listArchived, rules: { ...pure, ...rules } };
+  const billTotalView = (invoiceId) => bt.billTotalView(sequelize, invoiceId);
+  return { isOpen, create, edit, archive, restore, trackerVendor, moneyOn, view, listArchived, checkTotals, billTotalView, rules: { ...pure, ...rules } };
 };
 
 module.exports = { createInvoiceService, paymentFieldsChanged, OPEN_WRITE_TYPE };

@@ -14,6 +14,7 @@
 
 const { toDecimal } = require("../shared/money");
 const od = require("../shared/oldData");
+const bt = require("../shared/billTotal");
 const { httpError } = require("../shared/db");
 const { todayNY, addDays, daysBetween, isDate } = require("./dates");
 const termsLib = require("./terms");
@@ -423,6 +424,12 @@ const createLedgerQueries = ({ sequelize, today = () => todayNY() }) => {
       paidSince: since,
       paidDays: days,
       openInvoices: new Set(rows.map((r) => r.invoiceId)).size,
+      // Release 5.2 (TT-7): invoices whose bill and items differ once received and checked, not checked yet.
+      totalsToCheck: await bt.countToCheck(sequelize, {
+        transaction,
+        extraWhere: od.andIf(scope, od.newInvoice("i")),
+        replacements: od.params(scope),
+      }),
       vendors: vs,
     };
   };
@@ -849,6 +856,11 @@ const createLedgerQueries = ({ sequelize, today = () => todayNY() }) => {
     }
     if (archived === "exclude") where.push("i.isArchived = 0");
     if (archived === "only") where.push("i.isArchived = 1");
+    // Release 5.2 (TT-7): only the invoices whose bill and items differ and that nobody has checked yet.
+    if (filters.totals !== undefined && filters.totals !== "") {
+      if (filters.totals !== "to_check") throw httpError(400, "totals must be to_check.", "bad_filter");
+      where.push(bt.toCheckSql("i"));
+    }
     // Old data hidden (OD-9): a search still says how many old invoices it matched.
     let hiddenOld = 0;
     if (scope.hideOld && filters.q) {
@@ -870,6 +882,7 @@ const createLedgerQueries = ({ sequelize, today = () => todayNY() }) => {
     const state = await loadState({ invoiceIds: ids.length ? ids : [], transaction });
     const sums = new Map(summaries(state, d).map((s) => [s.invoiceId, s]));
     const totals = await invoiceTotals(sequelize, ids, transaction);
+    const toCheck = await totalsToCheckOf(ids, transaction);
     let items = base.map((b) => {
       const s = sums.get(b.id);
       return {
@@ -897,6 +910,8 @@ const createLedgerQueries = ({ sequelize, today = () => todayNY() }) => {
         status: s ? s.status : "not_scheduled",
         projectedPaymentStatus: s ? s.legacyProjection.paymentStatus : null,
         balanceUnconfirmed: s ? s.balanceUnconfirmed : false,
+        // Release 5.2: the bill and the items differ and nobody has checked it yet (the list's "Totals to check" tag).
+        totalsToCheck: toCheck.has(b.id),
         ...(scope.beforeSql ? { old: Boolean(Number(b.isOld)) } : {}),
       };
     });
@@ -927,6 +942,18 @@ const createLedgerQueries = ({ sequelize, today = () => todayNY() }) => {
       items: items.slice((page - 1) * pageSize, page * pageSize),
       ...(scope.hideOld ? { hiddenOld } : {}),
     };
+  };
+
+  /** Release 5.2: which of these invoices have an open totals alert (a Set of ids). Empty before migration 120. */
+  const totalsToCheckOf = async (ids, transaction) => {
+    if (!ids.length) return new Set();
+    try {
+      const rows = await q(`SELECT i.id FROM invoiceTrackerInvoices i WHERE i.id IN (:ids) AND ${bt.toCheckSql("i")}`, { ids }, transaction);
+      return new Set(rows.map((r) => Number(r.id)));
+    } catch (error) {
+      if ((error?.parent?.code || error?.original?.code) === "ER_NO_SUCH_TABLE") return new Set();
+      throw error;
+    }
   };
 
   /** Where a moved application went (movedTo) or came from (movedFrom), FB-013; nothing for any other application. */
@@ -980,9 +1007,12 @@ const createLedgerQueries = ({ sequelize, today = () => todayNY() }) => {
         transaction
       );
     }
+    // Release 5.2: the bill's total against the items, its checks and changes (null before migration 120).
+    const billTotal = await bt.billTotalView(sequelize, id, { transaction });
     return {
       ...summary,
       ...(old === undefined ? {} : { old }),
+      billTotal,
       scheduleHistory: all.map((o) => shapeObligation(o, 0)).map(({ appliedCents, openCents, ...o }) => o),
       applications: apps.map((a) => ({
         id: a.id,
