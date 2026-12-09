@@ -99,7 +99,8 @@ export const categoryLabel = (c: string | null): string => (c ? CREDIT_CATEGORIE
 export const TERMS_SOURCE: Record<string, string> = {
   vendor_default: "the vendor's terms",
   invoice_override: "terms set for this invoice",
-  legacy_due_date: "the Invoice Tracker due date",
+  // A due date typed on the invoice: in Purchasing, or earlier in the Invoice Tracker.
+  legacy_due_date: "the due date on the invoice",
   none: "no terms on file",
 };
 
