@@ -1,7 +1,10 @@
 "use strict";
 
 // The Purchasing section's functional areas. One exposure flag each (purchasingFeatureFlags).
-const AREAS = Object.freeze(["overview", "invoices", "receiving", "payments", "vendors", "reports", "settings"]);
+const AREAS = Object.freeze(["overview", "invoices", "receiving", "payments", "vendors", "reports", "settings", "corrections"]);
+
+// Areas only admins may ever see (Release 5.3, decision SC-2): any other audience is refused when the flag is set.
+const ADMIN_ONLY_AREAS = Object.freeze(["corrections"]);
 
 // Capabilities: switches for one sensitive function inside an area, off until the owner enables them.
 // vendor_banking: bank details on vendor profiles (migration 040).
@@ -37,4 +40,4 @@ const WRITE_TYPES = Object.freeze({
 
 const STAGES = Object.freeze(["S0", "S1", "S2", "S3", "S4", "S5", "S6"]);
 
-module.exports = { AREAS, CAPABILITIES, MODES, MODE_RANK, AUDIENCES, OWNERS, WRITE_TYPES, STAGES };
+module.exports = { AREAS, ADMIN_ONLY_AREAS, CAPABILITIES, MODES, MODE_RANK, AUDIENCES, OWNERS, WRITE_TYPES, STAGES };

@@ -7,6 +7,8 @@ export interface SettingRow {
   label: string;
   about: string;
   capability?: boolean;
+  /** Only ever for admins: the server refuses any other audience (Corrections, decision SC-2). */
+  adminsOnly?: boolean;
 }
 
 /** One row per area and capability the server knows (backend/modules/purchasing/constants.js). */
@@ -18,6 +20,12 @@ export const SETTING_ROWS: SettingRow[] = [
   { key: "vendors", label: "Vendors", about: "Vendor profiles, contacts, terms and documents." },
   { key: "reports", label: "Reports", about: "Aging, integrity checks, statements and exports." },
   { key: "settings", label: "Settings area", about: "Reserved for later settings pages. This page is always open to admins." },
+  {
+    key: "corrections",
+    label: "Corrections",
+    about: "Fix a line entered under the wrong SKU after its invoice's lines are locked: the records, stock and costs move to the right product. Always admins only.",
+    adminsOnly: true,
+  },
   { key: "vendor_banking", label: "Bank details", about: "Bank accounts on vendor profiles, inside Vendors.", capability: true },
 ];
 

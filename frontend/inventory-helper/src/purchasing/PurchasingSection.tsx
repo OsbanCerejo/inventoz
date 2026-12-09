@@ -21,6 +21,7 @@ const ReceivingArea = lazy(() => import("./receiving/ReceivingArea"));
 const ReportsPage = lazy(() => import("./ledger/ReportsPage"));
 const VendorsArea = lazy(() => import("./vendors/VendorsArea"));
 const SettingsPage = lazy(() => import("./settings/SettingsPage"));
+const CorrectionsArea = lazy(() => import("./corrections/CorrectionsArea"));
 
 const LABELS: Record<Area, { label: string; path: string; about: string; release: string }> = {
   overview: { label: "Overview", path: "", about: "What we owe, what is due, and what needs attention today.", release: "R2.4" },
@@ -30,6 +31,7 @@ const LABELS: Record<Area, { label: string; path: string; about: string; release
   vendors: { label: "Vendors", path: "vendors", about: "Vendor terms, credit facilities, balances and statements.", release: "R2.1" },
   reports: { label: "Reports", path: "reports", about: "Aging, exports for the bookkeeper, and the reconciliation checks.", release: "R2.4" },
   settings: { label: "Settings", path: "settings", about: "Who sees which area, and other Purchasing settings.", release: "R2.1" },
+  corrections: { label: "Corrections", path: "corrections", about: "Fix a line entered under the wrong SKU. Admins only.", release: "R5.3" },
 };
 
 function AreaPlaceholder({ area, canWrite }: { area: Area; canWrite: boolean }) {
@@ -163,6 +165,8 @@ export default function PurchasingSection() {
         return <ReportsPage />;
       case "settings":
         return <SettingsPage onChanged={reloadFeatures} />;
+      case "corrections":
+        return <CorrectionsArea />;
       default:
         return <AreaPlaceholder area={a} canWrite={access.write(a)} />;
     }

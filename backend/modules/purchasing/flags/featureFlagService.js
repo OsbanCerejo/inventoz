@@ -8,7 +8,7 @@
 //   PURCHASING_ENABLED=false  the whole section is off
 //   PURCHASING_WRITES=false   every Purchasing write is refused, from every screen
 
-const { AREAS, CAPABILITIES, MODES, MODE_RANK, AUDIENCES } = require("../constants");
+const { AREAS, ADMIN_ONLY_AREAS, CAPABILITIES, MODES, MODE_RANK, AUDIENCES } = require("../constants");
 
 const isKnown = (area) => AREAS.includes(area) || CAPABILITIES.includes(area);
 
@@ -83,6 +83,8 @@ const createFeatureFlagService = ({ sequelize, now = () => Date.now() }) => {
       return { allowed: false, reason: flag.mode === "off" ? "area_off" : "area_read_only" };
     }
     if (!inAudience(user, flag)) return { allowed: false, reason: "not_in_audience" };
+    // Release 5.3 (SC-2): an admin-only area stays admin-only whatever its stored audience says.
+    if (ADMIN_ONLY_AREAS.includes(area) && user?.role !== "admin") return { allowed: false, reason: "not_in_audience" };
     return { allowed: true, reason: "ok" };
   };
 
@@ -161,6 +163,9 @@ const createFeatureFlagService = ({ sequelize, now = () => Date.now() }) => {
         audience: audience !== undefined ? audience : before.audience,
         namedUserIds: ids !== undefined ? ids : before.namedUserIds,
       };
+      if (ADMIN_ONLY_AREAS.includes(area) && after.audience !== "admins") {
+        throw httpError(400, "This area is for admins only; its audience can't change.", "admins_only_area");
+      }
       if (after.audience === "named" && after.mode !== "off" && after.namedUserIds.length === 0) {
         throw httpError(400, "A named audience needs at least one user id.", "bad_ids");
       }

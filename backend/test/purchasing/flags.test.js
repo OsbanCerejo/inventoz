@@ -14,6 +14,8 @@ const { createFeatureFlagService } = require("../../modules/purchasing/flags/fea
 const { createAuthorityRegistry } = require("../../modules/purchasing/flags/authorityRegistry");
 const constants = require("../../modules/purchasing/constants");
 const migration = require("../../migrations/20261204_purchasing_001_flags_and_authority");
+// Areas added after the first flags migration, each by its own migration.
+const LATER_AREAS = [require("../../migrations/20261209_purchasing_130_corrections").AREA];
 
 let db;
 let app;
@@ -49,7 +51,7 @@ after(async () => {
 const features = (who) => app.request("GET", "/api/purchasing/features", { token: who.token });
 
 test("the migration seeds exactly the areas and write types the module knows (no drift)", async () => {
-  assert.deepEqual([...migration.AREAS].sort(), [...constants.AREAS].sort());
+  assert.deepEqual([...migration.AREAS, ...LATER_AREAS].sort(), [...constants.AREAS].sort());
   assert.deepEqual(migration.WRITE_TYPES.map(([w]) => w).sort(), Object.keys(constants.WRITE_TYPES).sort());
   const [rows] = await db.sequelize.query("SELECT area, mode FROM purchasingFeatureFlags ORDER BY area");
   assert.deepEqual(rows.map((r) => r.area).sort(), [...constants.AREAS, ...constants.CAPABILITIES].sort());

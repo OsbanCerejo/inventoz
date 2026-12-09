@@ -44,7 +44,7 @@ export function FlagDrawer({
   const [error, setError] = useState<ApiError | null>(null);
   useOpenReset(open, () => {
     setMode(startOff ? "off" : flag?.mode ?? "off");
-    setAudience(flag?.audience ?? "admins");
+    setAudience(row?.adminsOnly ? "admins" : flag?.audience ?? "admins");
     setNamed(flag?.namedUserIds ?? []);
     setReason("");
     setStep(1);
@@ -136,8 +136,9 @@ export function FlagDrawer({
                 label="Who sees it"
                 value={audience}
                 onChange={(v) => setAudience(v as Audience)}
-                options={(Object.keys(AUDIENCE_LABELS) as Audience[]).map((a) => ({ value: a, label: AUDIENCE_LABELS[a] }))}
-                helperText={AUDIENCE_HELP[audience]}
+                options={(row?.adminsOnly ? (["admins"] as Audience[]) : (Object.keys(AUDIENCE_LABELS) as Audience[])).map((a) => ({ value: a, label: AUDIENCE_LABELS[a] }))}
+                disabled={row?.adminsOnly}
+                helperText={row?.adminsOnly ? "This area is always for admins only." : AUDIENCE_HELP[audience]}
               />
             </Box>
           )}

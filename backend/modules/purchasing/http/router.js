@@ -11,6 +11,7 @@ const { createLedgerRouter } = require("../ledger/router");
 const { createReceivingRouter } = require("../receiving/router");
 const { createDocumentsRouter } = require("../documents/router");
 const { createInvoiceEntryRouter } = require("../invoices/router");
+const { createCorrectionsRouter } = require("../corrections/router");
 const fieldCipher = require("../../../core/crypto/fieldCipher");
 const { createOldDataSetting, describeScope } = require("../flags/oldDataSetting");
 
@@ -92,6 +93,8 @@ const createRouter = ({ featureFlags, authority, sequelize, invoices = null, old
   router.use("/vendors", createVendorsRouter(deps));
   router.use("/documents", createDocumentsRouter(deps));
   router.use("/receiving", createReceivingRouter(deps));
+  // Release 5.3: fixing a line entered under the wrong SKU, admins only.
+  router.use("/corrections", createCorrectionsRouter(deps));
   // Release 4: adding, editing, archiving and restoring invoices (before the ledger's /invoices/:id reads).
   if (invoices) router.use("/", createInvoiceEntryRouter({ ...deps, invoices }));
   router.use("/", createLedgerRouter(deps)); // /invoices, /payments, /credits, /holds, /dashboard, /reports

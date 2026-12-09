@@ -26,6 +26,7 @@ const ROW_LABELS = {
   vendors: "Vendors",
   reports: "Reports",
   settings: "Settings area",
+  corrections: "Corrections",
   vendor_banking: "Bank details",
 };
 
@@ -42,7 +43,7 @@ const signInAs = async (who) => {
 const tabs = () => page.evaluate("[...document.querySelectorAll('[role=tab]')].map((t) => t.innerText.trim())");
 const openSettings = async () => {
   await page.goto(`${stack.appUrl}/purchasing/settings`);
-  await page.waitFor(`!!document.querySelector(${JSON.stringify(AREAS_TABLE)}) && document.querySelectorAll('${AREAS_TABLE} tbody tr').length === 8`, {
+  await page.waitFor(`!!document.querySelector(${JSON.stringify(AREAS_TABLE)}) && document.querySelectorAll('${AREAS_TABLE} tbody tr').length === ${Object.keys(ROW_LABELS).length}`, {
     label: "settings table",
   });
 };

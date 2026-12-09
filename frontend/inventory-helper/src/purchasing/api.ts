@@ -2,7 +2,7 @@
 import axios from "axios";
 import { getApiUrl } from "../config/api";
 
-export const AREAS = ["overview", "invoices", "receiving", "payments", "vendors", "reports", "settings"] as const;
+export const AREAS = ["overview", "invoices", "receiving", "payments", "vendors", "reports", "settings", "corrections"] as const;
 export type Area = (typeof AREAS)[number];
 
 /** Switches for one sensitive function inside an area (vendor_banking: bank details on vendor profiles). */
