@@ -1,7 +1,8 @@
 # Release 5.2 deployment: the bill's total on every new invoice (Dec 9 2026)
 
-**Not deployed yet.** Nothing here runs without the owner's explicit authorization. The owner runs every production
-step; Claude never connects to production. What Release 5.2 does, the decisions (TT-1 to TT-8) and the rules chosen
+**Live Dec 9.** The owner pushed `585cb3e` (`Release 5.2: type the bill's total on new invoices`) to `production`,
+applied migration 120, restarted the backend, deployed the frontend, and confirmed it works as expected. The owner runs
+every production step; Claude never connects to production. What Release 5.2 does, the decisions (TT-1 to TT-8) and the rules chosen
 while building are in `RELEASE-5.2.md`.
 
 One part: deploy. New code and one small database change (two new, empty tables). It is on as soon as it is deployed:

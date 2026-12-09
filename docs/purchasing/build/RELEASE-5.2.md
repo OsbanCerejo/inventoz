@@ -1,6 +1,6 @@
 # Release 5.2: the bill's total on every new invoice ("typed total")
 
-Status: **built Dec 9; full suite green; rehearsed on the Dec 8 backup; ready for the owner's deploy.** Branch
+Status: **live Dec 9** (`production` = `585cb3e`; the owner deployed it and confirmed it works as expected). Branch
 `purchasing/typed-total`, from `production` `436f1db` (Release 5.1 and the Price List work). Nothing in production
 changes until the owner approves the deployment (`DEPLOYMENT-RELEASE-5.2.md`).
 
@@ -63,3 +63,4 @@ Defaults the owner accepted with "start building":
 | Dec 9 | Older tests that add invoices in Purchasing now type the bill's total (Release 4's backend and browser tests); the demo-clip recorder types it too (clips not re-recorded) | Full suite: backend 467 of 467, browser 111 of 111, screen kit 19 of 19, Price List screen tests 13 of 13; type check and lint unchanged; nothing skipped |
 | Dec 9 | Rehearsal kit (`release5.2-rehearsal`) tried on a made-up copy | All 5 steps pass |
 | Dec 9 | Rehearsal on the Dec 8 nightly backup (the owner chose it over downloading Dec 9's) | All 5 steps pass: every read the same (owed $669,639.06, 13 of 13 checks), the rollback reads the same, the exercise adds up, migration 120's undo refuses; details in `DEPLOYMENT-RELEASE-5.2.md` |
+| Dec 9 | Deployed by the owner: `585cb3e` pushed to `production`, migration 120 applied, backend restarted, frontend deployed | The owner: "it works as expected". Still to do: a bill-total section in the staff guide, and re-recording the two New invoice demo clips |
