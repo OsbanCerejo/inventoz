@@ -52,11 +52,7 @@ module.exports = (sequelize, DataTypes) => {
         allowNull: false,
         defaultValue: true,
       },
-      catalogVersion: {
-        type: DataTypes.INTEGER,
-        allowNull: false,
-        defaultValue: 0,
-      },
+      // The table still has catalogVersion (default 0). It drove the old whole-cart lock and is no longer used.
     },
     {
       sequelize,

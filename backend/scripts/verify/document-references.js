@@ -10,13 +10,13 @@
 const fs = require("fs");
 const { parseCsv } = require("./document-manifest");
 
-// Every column that stores an uploaded file's path, as of commit 92fc2b5.
+// Every column that stores an uploaded file's path, as of commit 92fc2b5. price_list_files (the first price list
+// version, never used by the current screen) was removed on Dec 9, 2026.
 const SOURCES = [
   { table: "invoiceTrackerInvoices", column: "paymentProofImagePath", label: "Invoice Tracker payment proof (single, older)" },
   { table: "invoiceTrackerInvoices", column: "invoiceAttachmentPath", label: "Invoice Tracker invoice attachment" },
   { table: "invoiceTrackerPaymentProofs", column: "filePath", label: "Invoice Tracker payment proof" },
   { table: "SalesOrders", column: "invoiceAttachmentPath", label: "Sales Tracker invoice" },
-  { table: "price_list_files", column: "filePath", label: "Price list file" },
   { table: "PriceListUploads", column: "filePath", label: "Price list upload" },
 ];
 

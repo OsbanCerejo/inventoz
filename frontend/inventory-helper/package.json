@@ -9,6 +9,7 @@
     "lint": "eslint . --ext ts,tsx --report-unused-disable-directives --max-warnings 0",
     "preview": "vite preview",
     "test:purchasing": "node --test \"test/purchasing/*.test.ts\"",
+    "test:pricelist": "node --test \"test/priceList/*.test.ts\"",
     "start": "serve -s dist -l $PORT"
   },
   "dependencies": {

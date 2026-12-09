@@ -56,7 +56,6 @@ test("covers every column that stores an uploaded file", () => {
       "invoiceTrackerInvoices.invoiceAttachmentPath",
       "invoiceTrackerPaymentProofs.filePath",
       "SalesOrders.invoiceAttachmentPath",
-      "price_list_files.filePath",
       "PriceListUploads.filePath",
     ]
   );
