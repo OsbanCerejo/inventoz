@@ -20,6 +20,7 @@ import {
   TextField,
   Tooltip,
   Typography,
+  alpha,
 } from "@mui/material";
 import { getApiUrl } from "../../config/api";
 import { apiError } from "./apiError";
@@ -29,9 +30,10 @@ import {
   lastPaidText,
   money,
   plural,
-  productLabel,
-  stockLine,
+  productTitle,
+  stockFacts,
   type OfferGroup,
+  type OurProduct,
   type SearchOffer,
 } from "./priceListLogic";
 
@@ -51,50 +53,82 @@ type Props = {
   onLink: (offer: SearchOffer) => void;
 };
 
-/** The card's heading: our product(s) with stock and sales, or the vendor's item when it isn't matched to ours. */
+/** Four boxes under our product's name: on hand, sales per month, minimum, how long it lasts. */
+const StockBoxes = ({ product }: { product: OurProduct }) => (
+  <Box
+    sx={{
+      display: "grid",
+      gridTemplateColumns: { xs: "repeat(2, minmax(0, 1fr))", md: "repeat(4, minmax(0, 1fr))" },
+      gap: 1,
+      mt: 1,
+    }}
+  >
+    {stockFacts(product).map((fact) => (
+      <Box
+        key={fact.label}
+        aria-label={`${fact.label}: ${fact.value}`}
+        sx={{ bgcolor: "background.paper", border: 1, borderColor: "divider", borderRadius: 1, px: 1.25, py: 0.5 }}
+      >
+        <Typography variant="caption" color="text.secondary" component="div">
+          {fact.label}
+        </Typography>
+        <Typography variant="h6" fontWeight={700} sx={{ lineHeight: 1.25 }} color={fact.alert ? "error.main" : "text.primary"}>
+          {fact.value}
+        </Typography>
+      </Box>
+    ))}
+  </Box>
+);
+
+/**
+ * The card's coloured band: our product(s) with stock and sales in big numbers (grey), or, when no product of ours
+ * matches, the first vendor's item with "Not matched to our products" (amber).
+ */
 const CardHeading = ({ group }: { group: OfferGroup }) => {
   const first = group.offers[0];
-  const vendors = group.offers.length > 1 ? `${plural(group.offers.length, "vendor", "vendors")}, cheapest first` : null;
+  const vendors = `${plural(group.offers.length, "vendor", "vendors")}${group.offers.length > 1 ? ", cheapest first" : ""}`;
   if (group.ours.length === 0) {
     return (
-      <Stack direction={{ xs: "column", md: "row" }} justifyContent="space-between" spacing={1}>
-        <Box>
-          {first.brand && (
-            <Typography variant="caption" color="text.secondary" component="div">
-              {first.brand}
+      <Box sx={{ px: 2, py: 1.5, bgcolor: (theme) => alpha(theme.palette.warning.main, 0.14) }}>
+        <Stack direction={{ xs: "column", md: "row" }} justifyContent="space-between" spacing={1}>
+          <Box>
+            <Typography variant="subtitle1" fontWeight={700} sx={{ lineHeight: 1.3 }}>
+              {[first.brand, first.productName].filter(Boolean).join(" · ")}
             </Typography>
-          )}
-          <Typography variant="subtitle1" fontWeight={700} sx={{ lineHeight: 1.3 }}>
-            {first.productName}
+            <Typography variant="caption" color="text.secondary">
+              {[group.upc ? `UPC ${group.upc}` : "No UPC", vendors].join(" · ")}
+            </Typography>
+          </Box>
+          <Typography variant="body2" color="warning.dark" fontWeight={700} sx={{ whiteSpace: "nowrap" }}>
+            Not matched to our products
           </Typography>
-          <Typography variant="caption" color="text.secondary">
-            {[group.upc ? `UPC ${group.upc}` : "No UPC", vendors].filter(Boolean).join(" · ")}
-          </Typography>
-        </Box>
-        <Typography variant="body2" color="warning.dark" fontWeight={600}>
-          Not matched to our products
-        </Typography>
-      </Stack>
+        </Stack>
+      </Box>
     );
   }
   return (
-    <Stack spacing={0.5}>
-      {group.ours.map((product) => (
-        <Stack key={product.sku} direction={{ xs: "column", md: "row" }} justifyContent="space-between" spacing={1}>
-          <Typography variant="subtitle1" fontWeight={700} sx={{ lineHeight: 1.3 }}>
-            {productLabel(product)}
+    <Box sx={{ px: 2, py: 1.5, bgcolor: "grey.200" }}>
+      <Stack spacing={1.5}>
+        {group.ours.map((product) => (
+          <Box key={product.sku}>
+            <Typography variant="subtitle1" fontWeight={700} sx={{ lineHeight: 1.3 }}>
+              {productTitle(product)}
+            </Typography>
+            <Typography variant="caption" color="text.secondary">
+              {[`SKU ${product.sku}`, product.upc ? `UPC ${product.upc}` : null, group.ours.length === 1 ? vendors : null]
+                .filter(Boolean)
+                .join(" · ")}
+            </Typography>
+            <StockBoxes product={product} />
+          </Box>
+        ))}
+        {group.ours.length > 1 && (
+          <Typography variant="caption" color="text.secondary">
+            {vendors}
           </Typography>
-          <Typography variant="body2" color={product.onHand <= 0 ? "error.main" : "text.secondary"} sx={{ whiteSpace: "nowrap" }}>
-            {stockLine(product)}
-          </Typography>
-        </Stack>
-      ))}
-      {vendors && (
-        <Typography variant="caption" color="text.secondary">
-          {vendors}
-        </Typography>
-      )}
-    </Stack>
+        )}
+      </Stack>
+    </Box>
   );
 };
 
@@ -221,11 +255,24 @@ const SearchPanel = ({ token, canEdit, activeVendorNames, brands, searchNonce, o
         )}
       </Box>
 
-      <Stack spacing={1.5} sx={{ mt: 1.5 }}>
+      <Stack
+        spacing={2}
+        sx={{ mt: 1.5, ...(groups.length > 0 ? { bgcolor: "grey.100", borderRadius: 2, p: { xs: 1, md: 2 } } : {}) }}
+      >
         {groups.map((group) => (
-          <Paper key={group.key} variant="outlined" sx={{ p: 1.5 }}>
+          <Paper
+            key={group.key}
+            data-price-card=""
+            elevation={1}
+            sx={{
+              overflow: "hidden",
+              borderRadius: 2,
+              border: 1,
+              borderColor: group.ours.length > 0 ? "grey.400" : "warning.light",
+            }}
+          >
             <CardHeading group={group} />
-            <Table size="small" sx={{ mt: 1, "& td": { borderBottom: 0, borderTop: 1, borderColor: "divider" } }}>
+            <Table size="small" sx={{ "& td": { borderBottom: 0, borderTop: 1, borderColor: "divider" } }}>
               <TableBody>
                 {group.offers.map((offer) => {
                   const best = isBestPrice(group, offer);
@@ -233,7 +280,7 @@ const SearchPanel = ({ token, canEdit, activeVendorNames, brands, searchNonce, o
                   const matched = (offer.ours || []).length > 0;
                   return (
                     <TableRow key={offer.id}>
-                      <TableCell sx={{ width: "36%", pl: 0 }}>
+                      <TableCell sx={{ width: "36%", pl: 2 }}>
                         <Stack direction="row" spacing={0.5} alignItems="center" useFlexGap flexWrap="wrap">
                           <Typography variant="body2" fontWeight={600}>
                             {offer.vendorName}
@@ -251,16 +298,9 @@ const SearchPanel = ({ token, canEdit, activeVendorNames, brands, searchNonce, o
                             </Tooltip>
                           )}
                         </Stack>
-                        {matched && (
-                          <Typography variant="caption" color="text.secondary" component="div">
-                            “{offer.productName}”{offer.upc ? ` · UPC ${offer.upc}` : " · no UPC"}
-                          </Typography>
-                        )}
-                        {!matched && group.offers.length > 1 && offer.productName !== group.offers[0].productName && (
-                          <Typography variant="caption" color="text.secondary" component="div">
-                            “{offer.productName}”
-                          </Typography>
-                        )}
+                        <Typography variant="caption" color="text.secondary" component="div">
+                          “{offer.productName}”{offer.upc ? ` · UPC ${offer.upc}` : " · no UPC"}
+                        </Typography>
                         {canEdit && !matched && (
                           <Button size="small" startIcon={<LinkIcon fontSize="small" />} onClick={() => onLink(offer)} sx={{ px: 0.5, minWidth: 0 }}>
                             Link to our product
@@ -303,7 +343,7 @@ const SearchPanel = ({ token, canEdit, activeVendorNames, brands, searchNonce, o
                           }}
                         />
                       </TableCell>
-                      <TableCell align="right" sx={{ pr: 0 }}>
+                      <TableCell align="right" sx={{ pr: 2 }}>
                         <Button variant="contained" size="small" startIcon={<AddIcon />} disabled={!canEdit} onClick={() => add(offer)}>
                           Add
                         </Button>

@@ -9,8 +9,10 @@ import {
   lastPaidText,
   productLabel,
   reorderReason,
+  lastsText,
+  productTitle,
   salesMonthsLabel,
-  stockLine,
+  stockFacts,
   type OurProduct,
   type ReorderRow,
 } from "../../src/pages/priceList/priceListLogic.ts";
@@ -38,11 +40,28 @@ const row = (fields: Partial<ReorderRow>): ReorderRow => ({
   ...fields,
 });
 
-test("our product reads as SKU, name and size, then stock, minimum and sales", () => {
+test("our product reads as SKU, name and size; a search card shows on hand, sales, minimum and how long it lasts", () => {
   assert.equal(productLabel(rose), "RO-100 · Test House Rose Oud · 100 ml");
-  assert.equal(stockLine(rose), "4 on hand · min 10 · sells ~13/mo");
-  assert.equal(stockLine({ ...rose, minimum: null, soldPerMonth: 0.3333 }), "4 on hand · sells ~0.3/mo");
-  assert.equal(stockLine({ ...rose, minimum: null, soldPerMonth: 0 }), "4 on hand · no recent sales");
+  assert.equal(productTitle(rose), "Test House Rose Oud 100 ml");
+  assert.equal(productTitle({ sku: "X-1", onHand: 0, minimum: null, soldPerMonth: 0 }), "X-1");
+
+  const facts = (fields: Partial<OurProduct>) => stockFacts({ ...rose, ...fields }).map((f) => `${f.label}: ${f.value}${f.alert ? " (red)" : ""}`);
+  // 4 on hand, below the minimum of 10; 13 a month is ~3.25 a week, so 4 lasts about 1 week.
+  assert.deepEqual(facts({}), ["On hand: 4 (red)", "Sells per month: ~13", "Minimum: 10", "Lasts about: 1 week (red)"]);
+  assert.deepEqual(facts({ onHand: 40, minimum: null, soldPerMonth: 0.3333 }), [
+    "On hand: 40",
+    "Sells per month: ~0.3",
+    "Minimum: Not set",
+    "Lasts about: Over a year",
+  ]);
+  assert.deepEqual(facts({ onHand: 0, minimum: 5, soldPerMonth: 0 }), ["On hand: 0 (red)", "Sells per month: None", "Minimum: 5", "Lasts about: Sold out (red)"]);
+
+  const lasts = (onHand: number, soldPerMonth: number) => lastsText({ ...rose, onHand, soldPerMonth });
+  assert.equal(lasts(3, 0), "No sales");
+  assert.equal(lasts(1, 8), "Under 1 week"); // 2 a week
+  assert.equal(lasts(6, 8), "3 weeks");
+  assert.equal(lasts(20, 8), "3 months"); // 10 weeks is over 8, so it reads in months (10 / 4 = 2.5, rounds to 3)
+  assert.equal(lasts(100, 8), "Over a year"); // 50 weeks = 12.5 months
 });
 
 test("the offer price against what we last paid; nothing without a last price", () => {

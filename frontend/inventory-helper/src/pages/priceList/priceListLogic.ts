@@ -245,12 +245,40 @@ const oneDecimal = (value: number): string => String(Math.round(value * 10) / 10
 export const productLabel = (product: OurProduct): string =>
   [product.sku, [product.brand, product.itemName].filter(Boolean).join(" "), product.size].filter(Boolean).join(" · ");
 
-/** "4 on hand · min 10 · sells ~13/mo", or "... · no recent sales". */
-export const stockLine = (product: OurProduct): string => {
-  const parts = [`${product.onHand} on hand`];
-  if (product.minimum) parts.push(`min ${product.minimum}`);
-  parts.push(product.soldPerMonth > 0 ? `sells ~${oneDecimal(product.soldPerMonth)}/mo` : "no recent sales");
-  return parts.join(" · ");
+/** "Test House Rose Oud 100 ml": the name a search card shows in big type (the SKU goes on the line under it). */
+export const productTitle = (product: OurProduct): string =>
+  [product.brand, product.itemName, product.size].filter(Boolean).join(" ") || product.sku;
+
+/** Same as the Reorder tab and the server: a month counts as 4 weeks. */
+const WEEKS_PER_MONTH = 4;
+
+/** How long the stock lasts at the current sales: "Sold out", "Under 1 week", "3 weeks", "5 months", "Over a year", "No sales". */
+export const lastsText = (product: OurProduct): string => {
+  if (product.onHand <= 0) return "Sold out";
+  if (!(product.soldPerMonth > 0)) return "No sales";
+  const weeks = product.onHand / (product.soldPerMonth / WEEKS_PER_MONTH);
+  if (weeks < 1) return "Under 1 week";
+  if (weeks < 8) return plural(Math.round(weeks), "week", "weeks");
+  const months = Math.round(weeks / WEEKS_PER_MONTH);
+  return months >= 12 ? "Over a year" : plural(months, "month", "months");
+};
+
+export type StockFact = { label: string; value: string; alert: boolean };
+
+/**
+ * The four numbers at the top of a search card: on hand (red when sold out or below the minimum), sales per month,
+ * the minimum, and how long the stock lasts (red when under 2 weeks).
+ */
+export const stockFacts = (product: OurProduct): StockFact[] => {
+  const belowMinimum = Boolean(product.minimum && product.minimum > 0 && product.onHand < product.minimum);
+  const rate = product.soldPerMonth > 0 ? product.soldPerMonth : 0;
+  const weeksLeft = rate > 0 ? Math.max(product.onHand, 0) / (rate / WEEKS_PER_MONTH) : null;
+  return [
+    { label: "On hand", value: String(product.onHand), alert: product.onHand <= 0 || belowMinimum },
+    { label: "Sells per month", value: rate > 0 ? `~${oneDecimal(rate)}` : "None", alert: false },
+    { label: "Minimum", value: product.minimum && product.minimum > 0 ? String(product.minimum) : "Not set", alert: false },
+    { label: "Lasts about", value: lastsText(product), alert: product.onHand <= 0 || (weeksLeft !== null && weeksLeft < 2) },
+  ];
 };
 
 /**

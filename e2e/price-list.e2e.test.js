@@ -94,7 +94,7 @@ const clickInRow = async (texts, button) => {
 const clickOffer = async (vendor, item, button = "Add") => {
   const ok = await page.evaluate(`(() => {
     const panel = document.querySelector('[role=tabpanel]:not([hidden])');
-    const cards = [...panel.querySelectorAll('.MuiPaper-root')].filter((c) => c.innerText.includes(${JSON.stringify(item)}));
+    const cards = [...panel.querySelectorAll('[data-price-card]')].filter((c) => c.innerText.includes(${JSON.stringify(item)}));
     const row = cards.flatMap((c) => [...c.querySelectorAll('tr')]).find((tr) => tr.innerText.includes(${JSON.stringify(vendor)}));
     const b = row && [...row.querySelectorAll('button')].find((el) => el.textContent.trim() === ${JSON.stringify(button)});
     if (!b || b.disabled) return false;
@@ -102,6 +102,19 @@ const clickOffer = async (vendor, item, button = "Add") => {
     return true; })()`);
   if (!ok) throw new Error(`No enabled "${button}" for ${vendor} in the card for ${item}`);
 };
+
+/** Waits until the search card for our SKU shows these stock boxes, e.g. ["On hand: 4", "Minimum: 10"]. */
+const waitForStockBoxes = async (sku, boxes) =>
+  page.waitFor(
+    `(() => {
+      const panel = document.querySelector('[role=tabpanel]:not([hidden])');
+      const card = [...panel.querySelectorAll('[data-price-card]')].find((c) => c.innerText.includes(${JSON.stringify("SKU " + sku)}));
+      if (!card) return false;
+      const shown = [...card.querySelectorAll('[aria-label]')].map((el) => el.getAttribute('aria-label'));
+      return ${JSON.stringify(boxes)}.every((box) => shown.includes(box));
+    })()`,
+    { label: `stock boxes for ${sku}: ${boxes.join(", ")}` }
+  );
 
 /** Opens a tab by its name (its label may end with a count). */
 const openTab = async (name) => {
@@ -175,13 +188,16 @@ test("search compares vendors cheapest first and marks the best price", async ()
   await page.waitForText("2 matches in 1 product, cheapest first.");
   // One card: the item once at the top, then each vendor's line, cheapest first.
   const cards = await page.evaluate(
-    "[...document.querySelector('[role=tabpanel]:not([hidden])').querySelectorAll('.MuiPaper-root')].map((c) => ({ text: c.innerText, rows: [...c.querySelectorAll('tr')].map((tr) => tr.innerText.replace(/\\s+/g, ' ').trim()) }))"
+    "[...document.querySelector('[role=tabpanel]:not([hidden])').querySelectorAll('[data-price-card]')].map((c) => ({ text: c.innerText, rows: [...c.querySelectorAll('tr')].map((tr) => tr.innerText.replace(/\\s+/g, ' ').trim()) }))"
   );
   assert.equal(cards.length, 1, JSON.stringify(cards));
   assert.ok(cards[0].text.includes("Rose Oud 100ml") && cards[0].text.includes("Not matched to our products"), cards[0].text);
   const offerRows = cards[0].rows;
   assert.ok(offerRows[0].startsWith("Northwind Fragrance Supply") && offerRows[0].includes("Best price"), offerRows[0]);
   assert.ok(offerRows[1].startsWith("Alder Supply") && !offerRows[1].includes("Best price"), offerRows[1]);
+  // The heading uses the first vendor's item name, and that vendor's line still shows its own name too.
+  assert.ok(offerRows[0].includes("“Rose Oud 100ml” · UPC 012345678905"), offerRows[0]);
+  await page.screenshot(path.join(__dirname, ".build", "price-list-search.png"));
 });
 
 test("a vendor's new list goes straight in, updates only its cart lines, and the cart stays open", async () => {
@@ -269,8 +285,14 @@ test("offers show our stock, an item is linked by hand, and Reorder suggests wha
   await openTab("Find and compare");
   await page.fill("Search by name, UPC, brand or vendor", "rose");
   await page.waitForText("2 vendors, cheapest first");
-  await page.waitForText("RO-100 · Test House Rose Oud · 100 ml");
-  await page.waitForText("4 on hand · min 10 · sells ~13/mo");
+  await page.waitForText("Test House Rose Oud 100 ml");
+  // Big numbers on the card: 4 on hand is below the minimum of 10; 13 a month is ~3 a week, so it lasts about 1 week.
+  await waitForStockBoxes("RO-100", ["On hand: 4", "Sells per month: ~13", "Minimum: 10", "Lasts about: 1 week"]);
+  // Every vendor line shows that vendor's own item name.
+  const roseRows = await page.evaluate(
+    "[...document.querySelector('[role=tabpanel]:not([hidden])').querySelectorAll('[data-price-card] tr')].map((tr) => tr.innerText.replace(/\\s+/g, ' ').trim())"
+  );
+  assert.ok(roseRows.length === 2 && roseRows.every((r) => r.includes("“Rose Oud 100ml” · UPC 012345678905")), JSON.stringify(roseRows));
   await page.waitForText("Last paid $19.70 · $1.80 less"); // Northwind $17.90
   await page.waitForText("Last paid $19.70 · $0.70 less"); // Alder $19.00
   await page.screenshot(path.join(__dirname, ".build", "price-list-ours.png"));
@@ -285,8 +307,7 @@ test("offers show our stock, an item is linked by hand, and Reorder suggests wha
   await clickInRow(["CB-1 · Test House Cedar Balm 2oz"], "Link");
   await page.waitForText(`Linked Alder Supply's "Cedar Balm Jar" to CB-1.`);
   await page.waitForText("Linked by hand");
-  await page.waitForText("0 on hand · min 5 · no recent sales");
-  await page.waitFor("document.body.innerText.includes('CB-1 · Test House Cedar Balm 2oz')", { label: "the card is now our CB-1" });
+  await waitForStockBoxes("CB-1", ["On hand: 0", "Sells per month: None", "Minimum: 5", "Lasts about: Sold out"]);
 
   // Reorder: most urgent first; the cart's 3 Rose Oud already count.
   await openTab("Reorder");
