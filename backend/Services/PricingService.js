@@ -2,19 +2,21 @@ const { Products, ProductVendorPrice } = require("../models");
 
 class PricingService {
   static getExpectedPriceConfig() {
-    const marginPercent = Number(process.env.PRICE_SCANNER_MARGIN_PERCENT || 30);
+    // PRICE_SCANNER_MARGIN_PERCENT is the markup on what we paid (owner, Dec 9 2026): 30 means cost × 1.30.
+    // It keeps its old name so the value already set on the server still applies.
+    const markupPercent = Number(process.env.PRICE_SCANNER_MARGIN_PERCENT || 30);
     const fixedFee = Number(process.env.PRICE_SCANNER_FIXED_FEE || 0);
 
     return {
-      marginPercent: Number.isFinite(marginPercent) ? marginPercent : 30,
+      markupPercent: Number.isFinite(markupPercent) ? markupPercent : 30,
       fixedFee: Number.isFinite(fixedFee) ? fixedFee : 0,
     };
   }
 
   /**
    * Calculate an expected selling price from average cost.
-   * Default formula targets a profit margin: price = cost / (1 - margin).
-   * A fixed fee can be added, then the result is rounded up to the nearest dollar.
+   * Markup on cost: price = cost × (1 + markup%) + fixed fee, rounded up to the next whole dollar,
+   * never below cost. With 30%: bought for $100, expected price $130.
    * @param {number|string|null} averageCost
    */
   static calculateExpectedSellingPrice(averageCost) {
@@ -28,9 +30,11 @@ class PricingService {
     }
 
     const formula = this.getExpectedPriceConfig();
-    const marginRate = Math.min(Math.max(formula.marginPercent / 100, 0), 0.95);
-    const basePrice = cost / (1 - marginRate) + formula.fixedFee;
-    const expectedPrice = Math.ceil(basePrice);
+    const markupRate = Math.max(formula.markupPercent / 100, 0);
+    const basePrice = cost * (1 + markupRate) + formula.fixedFee;
+    // Drop floating-point noise before rounding up: 100 × 1.3 is 130.00000000000003 in JavaScript, which
+    // would otherwise round up to $131.
+    const expectedPrice = Math.ceil(Math.round(basePrice * 1e6) / 1e6);
 
     return {
       expectedPrice: Number(Math.max(expectedPrice, cost).toFixed(2)),
