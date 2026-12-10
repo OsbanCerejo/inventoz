@@ -12,7 +12,6 @@ import {
   QrCodeScanner as BarcodeScanIcon,
   Insights as WhatnotAnalyticsIcon,
   QueryStats as PackingAnalyticsIcon,
-  WarningAmber as LowStockIcon,
   PointOfSale as SalesIcon,
   ReceiptLong as InvoiceTrackerIcon,
   BrandingWatermark as BrandsIcon,
@@ -136,13 +135,6 @@ function Home() {
       icon: <PackingAnalyticsIcon sx={{ fontSize: 40, color: '#00838f' }} />,
       path: "/packing-analytics",
       color: "#e0f7fa"
-    },
-    lowStock: {
-      title: "Low Stock",
-      description: "Review low stock alerts and risks",
-      icon: <LowStockIcon sx={{ fontSize: 40, color: '#ef6c00' }} />,
-      path: "/low-stock",
-      color: "#fff3e0"
     },
     invoiceTracker: {
       title: "Invoice Tracker",

@@ -1,5 +1,5 @@
 import { BrowserRouter as Router, Route, Routes } from "react-router-dom";
-import { Suspense, lazy, useEffect, useMemo, useRef, useState } from "react";
+import { Suspense, lazy, useEffect, useMemo, useState } from "react";
 import axios from "axios";
 import Home from "./pages/Home";
 import Products from "./pages/Products";
@@ -25,8 +25,6 @@ import TikTokFulfillment from "./pages/TikTokFulfillment";
 import WhatnotFulfillmentAnalytics from "./pages/WhatnotFulfillmentAnalytics";
 import TikTokFulfillmentAnalytics from "./pages/TikTokFulfillmentAnalytics";
 import TikTokSortingAnalytics from "./pages/TikTokSortingAnalytics";
-import LunchModeAdmin from "./pages/LunchModeAdmin";
-import LunchModeOverlay from "./components/LunchModeOverlay";
 import SortingAnalytics from "./pages/SortingAnalytics";
 import OperationsCost from "./pages/OperationsCost";
 import PriceList from "./pages/PriceList";
@@ -38,7 +36,6 @@ import LabelGenerator from "./pages/LabelGenerator";
 import CustomerService from "./pages/CustomerService";
 import InvoiceTracker from "./pages/InvoiceTracker";
 import Login from "./pages/Login";
-import LowStock from "./pages/LowStock";
 import InventoryChecklist from "./pages/InventoryChecklist";
 import DailyChecklist from "./pages/DailyChecklist";
 import Brands from "./pages/Brands";
@@ -49,7 +46,7 @@ import ProtectedRoute from "./components/ProtectedRoute";
 import RoleBasedHome from "./components/RoleBasedHome";
 import { useAuth } from "./context/AuthContext";
 import { CircularProgress, Box, Alert, Button, Collapse, Stack } from "@mui/material";
-import { getServerUrl, getApiUrl } from "./config/api";
+import { getServerUrl } from "./config/api";
 
 // Purchasing (separate from the Invoice Tracker; addendum §24). Loaded only when opened. Hidden from the menu
 // until its areas are enabled; the server enforces access on every request.
@@ -147,66 +144,6 @@ function BuildUpdateBanner() {
   );
 }
 
-// Global lunch mode gate — fires on every page, no exceptions
-function LunchModeGate() {
-  const { isAuthenticated } = useAuth();
-  const [active, setActive] = useState(false);
-  const [releaseAt, setReleaseAt] = useState<string | null>(null);
-  const intervalRef = useRef<ReturnType<typeof setInterval> | null>(null);
-  const keepaliveRef = useRef<ReturnType<typeof setInterval> | null>(null);
-
-  useEffect(() => {
-    if (!isAuthenticated) return;
-
-    const check = async () => {
-      try {
-        const token = localStorage.getItem("token");
-        const { data } = await axios.get(
-          getApiUrl("lunch-mode/status"),
-          { headers: token ? { Authorization: `Bearer ${token}` } : {} }
-        );
-        if (data.shouldShow) {
-          setReleaseAt(data.releaseAt);
-          setActive(true);
-        } else if (!data.enabled) {
-          setActive(false);
-          setReleaseAt(null);
-        }
-      } catch { /* ignore */ }
-    };
-
-    check();
-    intervalRef.current = setInterval(check, 30_000);
-    return () => { if (intervalRef.current) clearInterval(intervalRef.current); };
-  }, [isAuthenticated]);
-
-  // While overlay is active, refresh the auth token every 4 minutes so the
-  // session doesn't expire while the user is locked out
-  useEffect(() => {
-    if (!active) {
-      if (keepaliveRef.current) { clearInterval(keepaliveRef.current); keepaliveRef.current = null; }
-      return;
-    }
-    const refreshToken = async () => {
-      try {
-        const { data } = await axios.post(getApiUrl("auth/refresh"), {}, { withCredentials: true });
-        if (data?.token) localStorage.setItem("token", data.token);
-      } catch { /* ignore */ }
-    };
-    refreshToken();
-    keepaliveRef.current = setInterval(refreshToken, 4 * 60 * 1000);
-    return () => { if (keepaliveRef.current) clearInterval(keepaliveRef.current); };
-  }, [active]);
-
-  if (!active) return null;
-  return (
-    <LunchModeOverlay
-      releaseAt={releaseAt}
-      onUnlocked={() => { setActive(false); setReleaseAt(null); }}
-    />
-  );
-}
-
 function AppContent() {
   const { isAuthenticated, isLoading } = useAuth();
 
@@ -228,7 +165,6 @@ function AppContent() {
     <div className="app-container">
       <Router>
         {isAuthenticated && <NavBar />}
-        {isAuthenticated && <LunchModeGate />}
         <BuildUpdateBanner />
         <div className="main-content">
           <Routes>
@@ -453,14 +389,6 @@ function AppContent() {
               }
             />
             <Route
-              path="/low-stock"
-              element={
-                <ProtectedRoute resource="lowStock" action="view" menuItem="lowStock">
-                  <LowStock />
-                </ProtectedRoute>
-              }
-            />
-            <Route
               path="/inventory-checklist"
               element={
                 <ProtectedRoute resource="products" action="view" menuItem="products">
@@ -541,14 +469,6 @@ function AppContent() {
               element={
                 <ProtectedRoute requireAdmin>
                   <AuditLog />
-                </ProtectedRoute>
-              }
-            />
-            <Route
-              path="/lunch-mode"
-              element={
-                <ProtectedRoute requireAdmin>
-                  <LunchModeAdmin />
                 </ProtectedRoute>
               }
             />

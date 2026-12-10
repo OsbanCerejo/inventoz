@@ -9,10 +9,8 @@
 // Sold per month: the average of the last 3 full months in skuSalesSummary (TikTok, Whatnot, eBay, Walmart, rebuilt
 // nightly at 2 AM). HBA orders are not in it.
 //
-// Reorder: an active product is listed when it is below its minimum (only when "Track quantity" is on, as Low Stock
-// does) or when it would run out within the chosen weeks at its sales rate (a month counts as 4 weeks). It suggests
-// enough for those weeks of sales, never less than refilling to the minimum: 3 on hand, minimum 12, 30 sold a month,
-// 4 weeks -> max(12 - 3, 30 - 3) = 27.
+// Reorder: an active product is listed when it would run out within the chosen weeks at its sales rate (a month
+// counts as 4 weeks). It suggests enough for those weeks of sales: 3 on hand, 30 sold a month, 4 weeks -> 30 - 3 = 27.
 //
 // Cost figures (last price paid, average cost) are added only when the caller passes withCost: the route passes it
 // for users with the pricing permission.
@@ -71,20 +69,15 @@ const toInt = (value) => {
 
 const round1 = (value) => Math.round(value * 10) / 10;
 
-/**
- * Whether a product needs buying, and how many. null when it does not.
- * minimum counts only when tracked (the product's "Track quantity" switch, as for Low Stock).
- */
-const reorderNeed = ({ onHand, minimum, tracked = true, soldPerMonth, weeks }) => {
-  const min = tracked && minimum > 0 ? minimum : 0;
+/** Whether a product needs buying (it would run out within the weeks at its sales rate), and how many. null when not. */
+const reorderNeed = ({ onHand, soldPerMonth, weeks }) => {
   const rate = soldPerMonth > 0 ? soldPerMonth : 0;
-  const belowMinimum = min > 0 && onHand < min;
+  if (rate === 0) return null;
   const coverTarget = Math.ceil((rate * weeks) / WEEKS_PER_MONTH - 1e-9);
-  const runningOut = rate > 0 && onHand < coverTarget;
-  if (!belowMinimum && !runningOut) return null;
-  const suggested = Math.max(min - onHand, coverTarget - onHand, 1);
-  const weeksLeft = rate > 0 ? round1(Math.max(onHand, 0) / (rate / WEEKS_PER_MONTH)) : null;
-  return { belowMinimum, runningOut, suggested, weeksLeft };
+  if (onHand >= coverTarget) return null;
+  const suggested = Math.max(coverTarget - onHand, 1);
+  const weeksLeft = round1(Math.max(onHand, 0) / (rate / WEEKS_PER_MONTH));
+  return { suggested, weeksLeft };
 };
 
 /** The last SALES_MONTHS full months before `now`, as year * 12 + (month - 1). */
@@ -110,7 +103,7 @@ const queryInChunks = async (sequelize, sql, list, replacements = {}) => {
 };
 
 const PRODUCT_COLUMNS =
-  "sku, brand, itemName, sizeOz, sizeMl, upc, quantity, trackQuantity, minimumQuantity, averagePrice";
+  "sku, brand, itemName, sizeOz, sizeMl, upc, quantity, averagePrice";
 
 const productsBySkus = (sequelize, skus) =>
   queryInChunks(sequelize, `SELECT ${PRODUCT_COLUMNS} FROM Products WHERE isActive = 1 AND sku IN (:list)`, skus);
@@ -161,8 +154,6 @@ const sizeText = (product) => {
 
 /** What the Price List shows about one of our products. */
 const shapeProduct = (product, { sales, paid, withCost }) => {
-  const tracked = Boolean(Number(product.trackQuantity));
-  const minimum = tracked && Number(product.minimumQuantity) > 0 ? Number(product.minimumQuantity) : null;
   const shaped = {
     sku: product.sku,
     brand: product.brand || null,
@@ -170,7 +161,6 @@ const shapeProduct = (product, { sales, paid, withCost }) => {
     size: sizeText(product),
     upc: product.upc || null,
     onHand: toInt(product.quantity),
-    minimum,
     soldPerMonth: sales.get(product.sku) || 0,
   };
   if (withCost) {
@@ -249,16 +239,10 @@ const buildReorder = async ({ sequelize, weeks: requestedWeeks, withCost = false
   const weeks = clampWeeks(requestedWeeks ?? DEFAULT_WEEKS);
   const window = salesWindow(now);
 
-  // 1. Candidates: products with a minimum, and products that sold in the window.
+  // 1. Candidates: products that sold in the window.
   const sales = await soldPerMonth(sequelize, null, now);
-  const [tracked, selling] = await Promise.all([
-    sequelize.query(
-      `SELECT ${PRODUCT_COLUMNS} FROM Products WHERE isActive = 1 AND trackQuantity = 1 AND minimumQuantity > 0`,
-      { type: QueryTypes.SELECT }
-    ),
-    productsBySkus(sequelize, [...sales.keys()]),
-  ]);
-  const candidates = new Map([...tracked, ...selling].map((product) => [product.sku, product]));
+  const selling = await productsBySkus(sequelize, [...sales.keys()]);
+  const candidates = new Map(selling.map((product) => [product.sku, product]));
 
   // 2. Which of them need buying.
   const needed = [];
@@ -266,8 +250,6 @@ const buildReorder = async ({ sequelize, weeks: requestedWeeks, withCost = false
     const shapedBase = shapeProduct(product, { sales, paid: new Map(), withCost: false });
     const need = reorderNeed({
       onHand: shapedBase.onHand,
-      minimum: shapedBase.minimum || 0,
-      tracked: true,
       soldPerMonth: shapedBase.soldPerMonth,
       weeks,
     });
@@ -329,7 +311,7 @@ const buildReorder = async ({ sequelize, weeks: requestedWeeks, withCost = false
     skus.forEach((sku) => inCart.set(sku, (inCart.get(sku) || 0) + (Number(line.quantity) || 0)));
   });
 
-  // 5. Rows, most urgent first: fewest weeks of stock left, then below minimum, then by name.
+  // 5. Rows, most urgent first: fewest weeks of stock left, then by name.
   const paid = withCost ? await lastPaid(sequelize, neededSkus) : new Map();
   const rows = needed.map(({ product, need }) => {
     const shaped = shapeProduct(product, { sales, paid, withCost });
@@ -345,11 +327,9 @@ const buildReorder = async ({ sequelize, weeks: requestedWeeks, withCost = false
       offers: productOffers,
     };
   });
-  const urgency = (row) => (row.weeksLeft === null ? (row.onHand <= 0 ? 0 : Number.POSITIVE_INFINITY) : row.weeksLeft);
   rows.sort(
     (a, b) =>
-      urgency(a) - urgency(b) ||
-      Number(b.belowMinimum) - Number(a.belowMinimum) ||
+      a.weeksLeft - b.weeksLeft ||
       String(a.brand || "").localeCompare(String(b.brand || "")) ||
       String(a.itemName || "").localeCompare(String(b.itemName || ""))
   );

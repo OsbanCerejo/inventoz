@@ -27,10 +27,7 @@ const offerOf = (offerId: number, vendorName: string, price: number, availableQt
 const row = (sku: string, fields: Partial<ReorderRow>): ReorderRow => ({
   sku,
   onHand: 0,
-  minimum: null,
   soldPerMonth: 4,
-  belowMinimum: false,
-  runningOut: true,
   suggested: 4,
   weeksLeft: 0,
   inCart: 0,
@@ -80,7 +77,7 @@ test("Add selected uses each row's own vendor and Buy number; an empty Buy box i
   assert.equal(reorderSelection([], none).allTicked, false, "nothing to tick is not all ticked");
 });
 
-const ours = (sku: string): OurProduct => ({ sku, onHand: 4, minimum: null, soldPerMonth: 13 });
+const ours = (sku: string): OurProduct => ({ sku, onHand: 4, soldPerMonth: 13 });
 const offer = (id: number, vendorName: string, upc: string | null, price: number, matched: OurProduct[] = []): SearchOffer => ({
   id,
   vendorName,

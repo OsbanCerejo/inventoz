@@ -870,7 +870,6 @@ router.get("/fulfillment-inventory-exposure", auth, checkPermission("whatnotAnal
         p.brand,
         p.itemName,
         p.quantity AS currentQty,
-        p.minimumQuantity,
         COUNT(*) AS unitsSold,
         COALESCE(SUM(COALESCE(wss.soldPrice, 0)), 0) AS revenue,
         COALESCE(SUM(CASE WHEN vc.avgVendorCost IS NOT NULL THEN vc.avgVendorCost ELSE 0 END), 0) AS estimatedCost,
@@ -887,7 +886,7 @@ router.get("/fulfillment-inventory-exposure", auth, checkPermission("whatnotAnal
         AND sc.closedAt >= :from
         AND sc.closedAt < :to
         AND (:showId IS NULL OR wss.whatnotShowId = :showId)
-      GROUP BY wss.productSku, p.brand, p.itemName, p.quantity, p.minimumQuantity
+      GROUP BY wss.productSku, p.brand, p.itemName, p.quantity
       ORDER BY unitsSold DESC
       LIMIT :limit
       `,
@@ -916,7 +915,6 @@ router.get("/fulfillment-inventory-exposure", auth, checkPermission("whatnotAnal
           brand: row.brand,
           itemName: row.itemName,
           currentQty,
-          minimumQuantity: row.minimumQuantity === null ? null : Number(row.minimumQuantity || 0),
           unitsSold,
           revenue: Number(revenue.toFixed(2)),
           grossMargin:
@@ -1145,7 +1143,6 @@ router.get("/fulfillment-sku-detail", auth, checkPermission("whatnotAnalytics", 
           p.sizeMl,
           p.location,
           p.quantity,
-          p.minimumQuantity,
           p.averagePrice,
           p.\`condition\`,
           pd.tester,
@@ -1177,7 +1174,7 @@ router.get("/fulfillment-sku-detail", auth, checkPermission("whatnotAnalytics", 
           AND ${skuJoinCondition("wss.productSku", ":sku")}
         GROUP BY
           p.sku, p.brand, p.itemName, p.strength, p.sizeOz, p.sizeMl,
-          p.location, p.quantity, p.minimumQuantity, p.averagePrice,
+          p.location, p.quantity, p.averagePrice,
           p.\`condition\`, pd.tester
         `,
         { replacements: { from: range.from, to: range.to, showId, sku } }
@@ -1333,7 +1330,6 @@ router.get("/fulfillment-sku-detail", auth, checkPermission("whatnotAnalytics", 
         sizeMl: summaryRow.sizeMl,
         location: summaryRow.location,
         quantity: summaryRow.quantity === null ? null : Number(summaryRow.quantity || 0),
-        minimumQuantity: summaryRow.minimumQuantity === null ? null : Number(summaryRow.minimumQuantity || 0),
         averagePrice: summaryRow.averagePrice === null ? null : Number(summaryRow.averagePrice || 0),
         condition: summaryRow.condition,
         tester: summaryRow.tester,

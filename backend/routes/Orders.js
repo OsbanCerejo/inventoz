@@ -3,7 +3,6 @@ const router = express.Router();
 const axios = require("axios");
 const authService = require("../Services/AuthService");
 const StockUpdateService = require("../Services/StockUpdateService");
-const LowStockAlertService = require("../Services/LowStockAlertService");
 const { auth } = require('../middleware/auth');
 const { checkPermission } = require('../middleware/permissions');
 const { Logs, Products, Listings, MarketplaceSale, sequelize, Sequelize } = require("../models");
@@ -581,7 +580,6 @@ router.post("/approve-batch", auth, checkPermission('orders', 'approve'), async 
     const nowIso = new Date().toISOString();
     const approvedAt = new Date();
     const listingResults = [];
-    const lowStockAlerts = [];
     const transactionResult = await sequelize.transaction(async (transaction) => {
       const duplicateOrdersInTransaction = await findDuplicateMarketplaceOrders(normalizedItems, {
         transaction,
@@ -603,7 +601,6 @@ router.post("/approve-batch", auth, checkPermission('orders', 'approve'), async 
           productUpdates.map((u) => ({ sku: u.sku, newQuantity: u.newQuantity })),
           {
             transaction,
-            lowStockAlerts,
           }
         );
       }
@@ -692,12 +689,6 @@ router.post("/approve-batch", auth, checkPermission('orders', 'approve'), async 
         marketplaceSalesRows,
       };
     });
-
-    for (const product of lowStockAlerts) {
-      LowStockAlertService.sendEmailAlert(product).catch((err) => {
-        console.error("Failed to send low stock alert email:", err);
-      });
-    }
 
     return res.json({
       success: true,

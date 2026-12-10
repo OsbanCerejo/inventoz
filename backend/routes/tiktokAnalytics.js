@@ -810,7 +810,6 @@ router.get("/fulfillment-inventory-exposure", auth, checkPermission("tiktokAnaly
         MAX(p.brand)                                               AS brand,
         MAX(p.itemName)                                            AS itemName,
         MAX(COALESCE(p.quantity,0))                                AS currentQty,
-        MAX(p.minimumQuantity)                                     AS minimumQuantity,
         COUNT(*)                                                   AS unitsSold,
         ROUND(COUNT(*) / GREATEST(DATEDIFF(:to,:from),1), 2)      AS avgDailySales,
         CASE
@@ -848,7 +847,6 @@ router.get("/fulfillment-inventory-exposure", auth, checkPermission("tiktokAnaly
       daysOfCover:      r.daysOfCover !== null ? Number(r.daysOfCover) : null,
       grossMargin:      r.grossMargin  !== null ? Number(Number(r.grossMargin).toFixed(2)) : null,
       unknownCostUnits: Number(r.unknownCostUnits  || 0),
-      minimumQuantity:  r.minimumQuantity !== null ? Number(r.minimumQuantity) : null,
     }));
     cacheSet(ck, result);
     return res.json(result);
@@ -1200,7 +1198,7 @@ router.get("/fulfillment-sku-detail", auth, checkPermission("tiktokAnalytics", "
       // Product info + current stock + vendor cost
       reportsDb.query(`
         SELECT p.sku, p.brand, p.itemName, p.strength, p.sizeOz, p.sizeMl, pd.tester, p.condition,
-          p.quantity, p.minimumQuantity, p.location, vc.avgVendorCost AS averagePrice
+          p.quantity, p.location, vc.avgVendorCost AS averagePrice
         FROM ${TABLES.products} p
         LEFT JOIN ${TABLES.details}       pd ON ${skuJoinCondition("pd.sku","p.sku")}
         LEFT JOIN ${ACTIVE_VENDOR_COST_SUBQUERY} vc ON ${skuJoinCondition("vc.sku","p.sku")}

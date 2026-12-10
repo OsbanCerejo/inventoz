@@ -123,26 +123,25 @@ test("UPC keys ignore leading zeros and spacing; short codes never match", () =>
   assert.deepEqual(stock.upcVariants("0"), []);
 });
 
-test("suggested quantity covers the weeks of sales, never less than refilling to the minimum", () => {
-  const plan = (weeks) => stock.reorderNeed({ onHand: 3, minimum: 12, soldPerMonth: 30, weeks });
+test("suggested quantity covers the weeks of sales; no sales, nothing to buy", () => {
+  const plan = (weeks) => stock.reorderNeed({ onHand: 3, soldPerMonth: 30, weeks });
   assert.equal(plan(4).suggested, 27);
   assert.equal(plan(2).suggested, 12);
   assert.equal(plan(8).suggested, 57);
-  assert.equal(plan(4).belowMinimum, true);
-  assert.equal(plan(4).runningOut, true);
+  assert.equal(plan(4).weeksLeft, 0.4);
+  assert.deepEqual(Object.keys(plan(4)).sort(), ["suggested", "weeksLeft"]);
 
-  // No minimum, 4 left, about 13 a month: runs out within 4 weeks, buy 9.
-  const khamrah = stock.reorderNeed({ onHand: 4, minimum: 0, soldPerMonth: 13, weeks: 4 });
-  assert.deepEqual([khamrah.belowMinimum, khamrah.runningOut, khamrah.suggested], [false, true, 9]);
+  // 4 left, about 13 a month: runs out within 4 weeks, buy 9.
+  const khamrah = stock.reorderNeed({ onHand: 4, soldPerMonth: 13, weeks: 4 });
+  assert.deepEqual([khamrah.suggested, khamrah.weeksLeft], [9, 1.2]);
   // ...but not within 1 week (needs 4, has 4).
-  assert.equal(stock.reorderNeed({ onHand: 4, minimum: 0, soldPerMonth: 13, weeks: 1 }), null);
+  assert.equal(stock.reorderNeed({ onHand: 4, soldPerMonth: 13, weeks: 1 }), null);
 
-  // Below minimum with no sales: refill to the minimum.
-  assert.equal(stock.reorderNeed({ onHand: 2, minimum: 10, soldPerMonth: 0, weeks: 4 }).suggested, 8);
-  // A minimum counts only when Track quantity is on.
-  assert.equal(stock.reorderNeed({ onHand: 2, minimum: 10, tracked: false, soldPerMonth: 0, weeks: 4 }), null);
+  // No sales: never listed, however little is left.
+  assert.equal(stock.reorderNeed({ onHand: 2, soldPerMonth: 0, weeks: 4 }), null);
+  assert.equal(stock.reorderNeed({ onHand: 0, soldPerMonth: 0, weeks: 4 }), null);
   // Enough stock: nothing to buy.
-  assert.equal(stock.reorderNeed({ onHand: 50, minimum: 10, soldPerMonth: 13, weeks: 4 }), null);
+  assert.equal(stock.reorderNeed({ onHand: 50, soldPerMonth: 13, weeks: 4 }), null);
 
   assert.equal(stock.clampWeeks("0"), 1);
   assert.equal(stock.clampWeeks("99"), 26);
@@ -157,7 +156,7 @@ test("sales window is the last 3 full months", () => {
 });
 
 test("search shows our product beside each offer; cost figures only with the pricing permission", async () => {
-  await product("RO-100", { upc: "12345678905", quantity: 4, trackQuantity: true, minimumQuantity: 10, averagePrice: 19.1 });
+  await product("RO-100", { upc: "12345678905", quantity: 4, averagePrice: 19.1 });
   await product("RO-OLD", { upc: "012345678905", quantity: 9, isActive: false });
   // 3 full months: 30 + 9 + 0 = 39 -> 13 a month. Four months ago and this month are outside the window.
   await sold("RO-100", { 1: 30, 2: 9, 4: 100, 0: 50 });
@@ -172,10 +171,8 @@ test("search shows our product beside each offer; cost figures only with the pri
   assert.equal(rose.linkId, null);
   assert.equal(rose.ours.length, 1, "the inactive product with the same UPC is left out");
   const ours = rose.ours[0];
-  assert.deepEqual(
-    [ours.sku, ours.onHand, ours.minimum, ours.soldPerMonth],
-    ["RO-100", 4, 10, 13]
-  );
+  assert.deepEqual([ours.sku, ours.onHand, ours.soldPerMonth], ["RO-100", 4, 13]);
+  assert.equal("minimum" in ours, false);
   assert.equal(ours.lastPaid.price, 19.7);
   assert.equal(ours.lastPaid.vendorName, "Northwind Fragrance Supply");
   assert.equal(ours.averageCost, 19.1);
@@ -240,20 +237,18 @@ test("a link made by hand matches an item, wins over the UPC, and survives the v
   assert.equal((await as(staff).post("/api/price-list/links", { offerId: balmNewList.id, sku: "NOPE" })).status, 404);
 });
 
-test("reorder lists products below minimum or running out, cheapest offer first, minus what the cart holds", async () => {
-  // Below minimum, no sales: buy 8 to reach 10. No vendor has it.
-  await product("MIN-ONLY", { upc: "111111111116", quantity: 2, trackQuantity: true, minimumQuantity: 10 });
-  // No minimum, 4 left, 13 a month: runs out within 4 weeks, buy 9. Two vendors have it.
+test("reorder lists products running out at their sales rate, cheapest offer first, minus what the cart holds", async () => {
+  // 4 left, 13 a month: runs out within 4 weeks, buy 9. Two vendors have it.
   await product("KHAMRAH", { upc: "012345678905", quantity: 4 });
   await sold("KHAMRAH", { 1: 13, 2: 13, 3: 13 });
   // Sold out and selling: most urgent.
   await product("SOLD-OUT", { upc: "222222222222", quantity: 0 });
   await sold("SOLD-OUT", { 1: 6, 2: 6, 3: 6 }, "ebay");
   // Plenty on hand: not listed.
-  await product("PLENTY", { upc: "333333333333", quantity: 500, trackQuantity: true, minimumQuantity: 10 });
+  await product("PLENTY", { upc: "333333333333", quantity: 500 });
   await sold("PLENTY", { 1: 13 });
-  // A minimum without Track quantity, no sales: not listed.
-  await product("UNTRACKED", { upc: "444444444444", quantity: 1, trackQuantity: false, minimumQuantity: 10 });
+  // Little stock but no sales: not listed.
+  await product("NO-SALES", { upc: "444444444444", quantity: 1 });
   // Inactive, selling: not listed.
   await product("GONE", { upc: "555555555555", quantity: 0, isActive: false });
   await sold("GONE", { 1: 40 });
@@ -266,14 +261,14 @@ test("reorder lists products below minimum or running out, cheapest offer first,
   assert.equal(res.status, 200, JSON.stringify(res.body));
   assert.equal(res.body.weeks, 4);
   assert.equal(res.body.sales.months, 3);
-  assert.deepEqual(res.body.rows.map((r) => r.sku), ["SOLD-OUT", "KHAMRAH", "MIN-ONLY"]);
+  assert.deepEqual(res.body.rows.map((r) => r.sku), ["SOLD-OUT", "KHAMRAH"]);
 
-  const [soldOut, khamrah, minOnly] = res.body.rows;
+  const [soldOut, khamrah] = res.body.rows;
   assert.deepEqual([soldOut.suggested, soldOut.weeksLeft, soldOut.offers.length], [6, 0, 0]);
-  assert.deepEqual([khamrah.belowMinimum, khamrah.runningOut, khamrah.suggested, khamrah.toBuy], [false, true, 9, 9]);
+  assert.deepEqual([khamrah.suggested, khamrah.toBuy, khamrah.weeksLeft], [9, 9, 1.2]);
+  assert.equal("belowMinimum" in khamrah || "minimum" in khamrah, false);
   assert.deepEqual(khamrah.offers.map((o) => [o.vendorName, o.price]), [["Alder Supply", 17.25], ["Northwind Fragrance Supply", 18.5]]);
   assert.equal(khamrah.lastPaid.price, 20);
-  assert.deepEqual([minOnly.belowMinimum, minOnly.runningOut, minOnly.suggested, minOnly.soldPerMonth], [true, false, 8, 0]);
 
   // 3 already in the cart (from Alder): still listed, 6 more to buy.
   await as(admin).post("/api/price-list/cart/items", { offerId: khamrah.offers[0].offerId, quantity: 3 });
@@ -282,14 +277,16 @@ test("reorder lists products below minimum or running out, cheapest offer first,
   assert.deepEqual([khamrahAfter.inCart, khamrahAfter.toBuy], [3, 6]);
   assert.equal("lastPaid" in khamrahAfter, false, "no cost figures without the pricing permission");
 
-  // One week: Khamrah (4 left, needs 4) drops off; the minimum and sold-out ones stay.
+  // One week: Khamrah (4 left, needs 4) drops off; the sold-out one stays.
   const oneWeek = await as(admin).get("/api/price-list/reorder?weeks=1");
-  assert.deepEqual(oneWeek.body.rows.map((r) => r.sku), ["SOLD-OUT", "MIN-ONLY"]);
+  assert.deepEqual(oneWeek.body.rows.map((r) => r.sku), ["SOLD-OUT"]);
 });
 
 test("reorder: an offer linked by hand counts for the linked product only", async () => {
-  await product("MIN-A", { upc: "111111111116", quantity: 0, trackQuantity: true, minimumQuantity: 5 });
-  await product("MIN-B", { upc: "666666666666", quantity: 0, trackQuantity: true, minimumQuantity: 5 });
+  await product("MIN-A", { upc: "111111111116", quantity: 0 });
+  await product("MIN-B", { upc: "666666666666", quantity: 0 });
+  await sold("MIN-A", { 1: 6, 2: 6, 3: 6 });
+  await sold("MIN-B", { 1: 6, 2: 6, 3: 6 });
   await upload("Northwind Fragrance Supply", [["111111111116", "Item A", "Test House", 5, 10]]);
   const [offer] = await search(admin, "item a");
   assert.equal(offer.ours[0].sku, "MIN-A");

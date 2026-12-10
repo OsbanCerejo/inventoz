@@ -72,7 +72,7 @@ const withoutKeys = <T,>(record: Record<string, T>, keys: string[]) => {
 };
 
 /**
- * The Reorder tab: our products below their minimum or running out within the chosen weeks, what to buy, and the
+ * The Reorder tab: our products running out within the chosen weeks at their sales rate, what to buy, and the
  * cheapest vendor offer for each (another vendor can be picked). Rows a vendor has start ticked; "Add selected" puts
  * every ticked row in the cart at once, each with its own vendor and Buy number.
  */
@@ -180,10 +180,10 @@ const ReorderPanel = ({ token, canEdit, cartKey, active, onAddMany, onTotal }: P
 
       {data && (
         <Typography variant="body2" color="text.secondary" sx={{ mt: 1.5 }}>
-          Products below their minimum, or that would run out within {plural(data.weeks, "week", "weeks")} at their
-          recent sales (monthly average of {salesMonthsLabel(data.sales)}; HBA orders not counted). Buy = enough for{" "}
-          {plural(data.weeks, "week", "weeks")} of sales, never less than refilling to the minimum, minus what the cart
-          already has. Most urgent first.
+          Products that would run out within {plural(data.weeks, "week", "weeks")} at their recent sales (monthly
+          average of {salesMonthsLabel(data.sales)}; HBA orders not counted). Buy = enough for{" "}
+          {plural(data.weeks, "week", "weeks")} of sales, minus what we have and what the cart already has. Most urgent
+          first.
         </Typography>
       )}
 
@@ -243,7 +243,6 @@ const ReorderPanel = ({ token, canEdit, cartKey, active, onAddMany, onTotal }: P
                   <TableCell padding="checkbox" />
                   <TableCell>Our product</TableCell>
                   <TableCell align="right">On hand</TableCell>
-                  <TableCell align="right">Min</TableCell>
                   <TableCell align="right">Sells/mo</TableCell>
                   <TableCell>Why</TableCell>
                   <TableCell sx={{ width: 120 }}>Buy</TableCell>
@@ -284,7 +283,6 @@ const ReorderPanel = ({ token, canEdit, cartKey, active, onAddMany, onTotal }: P
                       <TableCell align="right" sx={{ color: row.onHand <= 0 ? "error.main" : undefined }}>
                         {row.onHand}
                       </TableCell>
-                      <TableCell align="right">{row.minimum ?? "-"}</TableCell>
                       <TableCell align="right">{row.soldPerMonth > 0 ? row.soldPerMonth : "-"}</TableCell>
                       <TableCell>
                         <Stack spacing={0.5} alignItems="flex-start">
@@ -293,7 +291,7 @@ const ReorderPanel = ({ token, canEdit, cartKey, active, onAddMany, onTotal }: P
                               key={reason}
                               label={reason}
                               size="small"
-                              color={reason === "Sold out" ? "error" : reason === "Below minimum" ? "warning" : "default"}
+                              color={reason === "Sold out" ? "error" : "default"}
                               variant={reason === "Sold out" ? "filled" : "outlined"}
                             />
                           ))}

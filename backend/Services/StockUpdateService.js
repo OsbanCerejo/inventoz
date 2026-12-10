@@ -1,15 +1,13 @@
 const { Products, StockUpdateHistory } = require("../models");
 const Sequelize = require("sequelize");
 const Op = Sequelize.Op;
-const LowStockAlertService = require("./LowStockAlertService");
 
 class StockUpdateService {
   static async updateProductQuantity(sku, newQuantity, options = {}) {
     try {
       const transaction = options.transaction;
-      const lowStockAlerts = Array.isArray(options.lowStockAlerts) ? options.lowStockAlerts : null;
-      // Get the current product state. Inside a transaction the row is locked (C-5), so the history row and the
-      // low-stock check use the value this transaction overwrites, and concurrent writers wait instead of interleaving.
+      // Get the current product state. Inside a transaction the row is locked (C-5), so the history row uses the
+      // value this transaction overwrites, and concurrent writers wait instead of interleaving.
       const currentProduct = await Products.findOne({
         where: { sku },
         transaction,
@@ -54,21 +52,6 @@ class StockUpdateService {
         }
       }
 
-      // Check for low stock and send alert if needed
-      const lowStockCheck = await LowStockAlertService.checkAndHandleLowStock(sku, newQuantity, {
-        transaction,
-      });
-      if (lowStockCheck.shouldAlert) {
-        if (lowStockAlerts) {
-          lowStockAlerts.push(lowStockCheck.product);
-        } else {
-          // Send email alert asynchronously (don't wait for it)
-          LowStockAlertService.sendEmailAlert(lowStockCheck.product).catch(err => {
-            console.error('Failed to send low stock alert email:', err);
-          });
-        }
-      }
-
       return {
         success: true,
         message: "Product quantity updated successfully",
@@ -77,8 +60,7 @@ class StockUpdateService {
           oldQuantity: currentProduct.quantity,
           newQuantity,
           verified: currentProduct.verified
-        },
-        lowStockAlert: lowStockCheck.shouldAlert
+        }
       };
     } catch (error) {
       console.error("Error updating product quantity:", error);

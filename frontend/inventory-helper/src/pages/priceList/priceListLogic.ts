@@ -17,7 +17,6 @@ export type OurProduct = {
   size?: string | null;
   upc?: string | null;
   onHand: number;
-  minimum: number | null;
   soldPerMonth: number;
   lastPaid?: { price: number; vendorName: string | null; date: string } | null;
   averageCost?: number | null;
@@ -48,10 +47,8 @@ export type ReorderOffer = {
 };
 
 export type ReorderRow = OurProduct & {
-  belowMinimum: boolean;
-  runningOut: boolean;
   suggested: number;
-  weeksLeft: number | null;
+  weeksLeft: number;
   inCart: number;
   toBuy: number;
   offers: ReorderOffer[];
@@ -267,19 +264,16 @@ export const lastsText = (product: OurProduct): string => {
 export type StockFact = { label: string; value: string; alert: boolean; muted: boolean };
 
 /**
- * The four numbers at the top of a search card: on hand (red when sold out or below the minimum), sales per month,
- * the minimum, and how long the stock lasts (red when under 2 weeks).
+ * The three numbers at the top of a search card: on hand (red when sold out), sales per month, and how long the stock
+ * lasts (red when under 2 weeks).
  */
 export const stockFacts = (product: OurProduct): StockFact[] => {
-  const belowMinimum = Boolean(product.minimum && product.minimum > 0 && product.onHand < product.minimum);
   const rate = product.soldPerMonth > 0 ? product.soldPerMonth : 0;
   const weeksLeft = rate > 0 ? Math.max(product.onHand, 0) / (rate / WEEKS_PER_MONTH) : null;
-  const hasMinimum = Boolean(product.minimum && product.minimum > 0);
   const lasts = lastsText(product);
   return [
-    { label: "On hand", value: String(product.onHand), alert: product.onHand <= 0 || belowMinimum, muted: false },
+    { label: "On hand", value: String(product.onHand), alert: product.onHand <= 0, muted: false },
     { label: "Sells per month", value: rate > 0 ? `~${oneDecimal(rate)}` : "None", alert: false, muted: rate <= 0 },
-    { label: "Minimum", value: hasMinimum ? String(product.minimum) : "Not set", alert: false, muted: !hasMinimum },
     {
       label: "Lasts about",
       value: lasts,
@@ -303,15 +297,10 @@ export const lastPaidText = (offerPrice: number, product?: OurProduct | null): {
   return { text: `${base} · same price`, direction: "same" };
 };
 
-/** Why a product is on the Reorder list: "Sold out", "Runs out in ~1.2 weeks", "Below minimum". */
+/** Why a product is on the Reorder list: "Sold out" or "Runs out in ~1.2 weeks". */
 export const reorderReason = (row: ReorderRow): string[] => {
-  const reasons: string[] = [];
-  if (row.onHand <= 0 && row.soldPerMonth > 0) reasons.push("Sold out");
-  else if (row.runningOut && row.weeksLeft !== null) {
-    reasons.push(`Runs out in ~${oneDecimal(row.weeksLeft)} week${row.weeksLeft === 1 ? "" : "s"}`);
-  }
-  if (row.belowMinimum) reasons.push("Below minimum");
-  return reasons;
+  if (row.onHand <= 0) return ["Sold out"];
+  return [`Runs out in ~${oneDecimal(row.weeksLeft)} week${row.weeksLeft === 1 ? "" : "s"}`];
 };
 
 /** The Reorder tab's own filters: words (SKU, brand, name, UPC) and "only items a vendor has". */

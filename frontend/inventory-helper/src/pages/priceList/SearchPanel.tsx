@@ -53,12 +53,12 @@ type Props = {
   onLink: (offer: SearchOffer) => void;
 };
 
-/** Four boxes under our product's name: on hand, sales per month, minimum, how long it lasts. */
+/** Three boxes under our product's name: on hand, sales per month, how long it lasts. */
 const StockBoxes = ({ product }: { product: OurProduct }) => (
   <Box
     sx={{
       display: "grid",
-      gridTemplateColumns: { xs: "repeat(2, minmax(0, 1fr))", md: "repeat(4, minmax(0, 1fr))" },
+      gridTemplateColumns: "repeat(3, minmax(0, 1fr))",
       gap: 1,
       mt: 1,
     }}

@@ -183,7 +183,6 @@ interface FulfillmentInventoryExposureRow {
   brand: string;
   itemName: string;
   currentQty: number;
-  minimumQuantity: number | null;
   unitsSold: number;
   revenue: number;
   grossMargin: number | null;
@@ -215,7 +214,6 @@ interface FulfillmentSkuDetailResponse {
     sizeMl: string | null;
     location: string | null;
     quantity: number | null;
-    minimumQuantity: number | null;
     averagePrice: number | null;
     condition: string | null;
     tester: boolean | null;
@@ -1594,7 +1592,6 @@ function WhatnotFulfillmentAnalytics() {
                       { label: "Tester", value: skuDetail.product.tester ? "Yes" : "No" },
                       { label: "Location", value: skuDetail.product.location || "—" },
                       { label: "On Hand", value: skuDetail.product.quantity ?? "—" },
-                      { label: "Min Qty", value: skuDetail.product.minimumQuantity ?? "—" },
                     ].map(({ label, value }) => (
                       <Grid item xs={6} sm={4} key={label}>
                         <Box sx={{ p: 1.2, borderRadius: 1.5, bgcolor: "#f8fafc", border: "1px solid #e8edf5" }}>

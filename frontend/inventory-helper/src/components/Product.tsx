@@ -34,7 +34,7 @@ import { invalidateProductsCache } from "../utils/productCache";
 const HBA_CONDITION_OPTIONS = ["Unboxed", "Sealed", "Damaged", "Old Batch"];
 
 /**
- * The product-page switches (HBA, Track Quantity, Refill Checklist) save the whole product but never its stock (C-1):
+ * The product-page switches (HBA, Refill Checklist) save the whole product but never its stock (C-1):
  * the page may have loaded the stock minutes ago, and sending it back would undo sales deducted since then.
  */
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -171,11 +171,6 @@ function Product() {
     hasPermission("hbaListing", "view") ||
     hasPermission("hbaListing", "edit");
   const canEditHbaListing = isAdmin || hasPermission("hbaListing", "edit");
-  const canViewTrackQty =
-    isAdmin ||
-    hasPermission("trackQuantity", "view") ||
-    hasPermission("trackQuantity", "edit");
-  const canEditTrackQty = isAdmin || hasPermission("trackQuantity", "edit");
 
   // ── Vendor pricing & inbound
   const [vendorPrices, setVendorPrices] = useState<any[]>([]);
@@ -201,13 +196,6 @@ function Product() {
   const [restockQuantity, setRestockQuantity] = useState<number>(0);
   const [priceDialogOpen, setPriceDialogOpen] = useState(false);
   const [updatePrice, setUpdatePrice] = useState<number>(0);
-
-  // ── Track Quantity
-  const [trackQuantityEnabled, setTrackQuantityEnabled] = useState(false);
-  const [minimumQuantity, setMinimumQuantity] = useState("");
-  const [trackQtyDialogOpen, setTrackQtyDialogOpen] = useState(false);
-  const [savingTrackQty, setSavingTrackQty] = useState(false);
-  const trackQtyOpenedFresh = useRef(false);
 
   // ── Refill Checklist
   const [refillChecklistEnabled, setRefillChecklistEnabled] = useState(false);
@@ -269,7 +257,7 @@ function Product() {
     }
   }, [id, location.state]);
 
-  // ── Hydrate HBA + Track Quantity state from productObject
+  // ── Hydrate HBA + Refill Checklist state from productObject
   useEffect(() => {
     setHbaEnabled(Boolean(productObject.hbaEnabled));
     setHbaQuantity(productObject.hbaQuantity == null ? "" : String(productObject.hbaQuantity));
@@ -279,10 +267,6 @@ function Product() {
     setHbaCondition(productObject.hbaCondition == null ? "" : String(productObject.hbaCondition));
     setHbaNewArrival(Boolean(productObject.hbaNewArrival));
 
-    setTrackQuantityEnabled(Boolean(productObject.trackQuantity));
-    setMinimumQuantity(
-      productObject.minimumQuantity == null ? "" : String(productObject.minimumQuantity)
-    );
     setRefillChecklistEnabled(Boolean(productObject.refillChecklist));
   }, [productObject]);
 
@@ -449,29 +433,6 @@ function Product() {
     }
   }, [hbaCondition, hbaEnabled, hbaMoq, hbaNewArrival, hbaPrice, hbaQuantity, hbaStepCount, productObject]);
 
-  const handleSaveTrackQty = useCallback(async () => {
-    if (!productObject?.sku) return;
-    setSavingTrackQty(true);
-    try {
-      const payload = {
-        ...withoutStock(productObject),
-        trackQuantity: trackQuantityEnabled,
-        minimumQuantity: trackQuantityEnabled ? (minimumQuantity === "" ? null : Number(minimumQuantity)) : null,
-      };
-      const { data: updatedProduct } = await axios.put(getApiUrl("products"), payload);
-      setProductObject(updatedProduct);
-      invalidateProductsCache();
-      toast.success("Track Quantity settings saved.", { position: "top-right" });
-      setTrackQtyDialogOpen(false);
-      trackQtyOpenedFresh.current = false;
-    } catch (error) {
-      console.error("Error saving track quantity:", error);
-      toast.error("Failed to save Track Quantity settings.", { position: "top-right" });
-    } finally {
-      setSavingTrackQty(false);
-    }
-  }, [productObject, trackQuantityEnabled, minimumQuantity]);
-
   const handleRefillChecklistToggle = useCallback(async (val: boolean) => {
     if (!productObject?.sku) return;
     setRefillChecklistEnabled(val);
@@ -491,22 +452,6 @@ function Product() {
   }, [productObject]);
 
   // ── Toggle handlers (open modal on enable, handle cancel revert)
-  const handleTrackQtyToggle = (val: boolean) => {
-    setTrackQuantityEnabled(val);
-    if (val) {
-      trackQtyOpenedFresh.current = true;
-      setTrackQtyDialogOpen(true);
-    }
-  };
-
-  const handleTrackQtyDialogClose = (cancelled: boolean) => {
-    setTrackQtyDialogOpen(false);
-    if (cancelled && trackQtyOpenedFresh.current) {
-      setTrackQuantityEnabled(false);
-    }
-    trackQtyOpenedFresh.current = false;
-  };
-
   const handleHbaToggle = async (val: boolean) => {
     setHbaEnabled(val);
     if (val) {
@@ -730,17 +675,6 @@ function Product() {
                 </Typography>
               }
             />
-
-            {/* Track Quantity toggle */}
-            {canViewTrackQty && (
-              <ToggleRow
-                label="Track Qty"
-                checked={trackQuantityEnabled}
-                onChange={canEditTrackQty ? handleTrackQtyToggle : () => {}}
-                onEdit={() => { hbaOpenedFresh.current = false; setTrackQtyDialogOpen(true); }}
-                disabled={!canEditTrackQty}
-              />
-            )}
 
             {/* HBA Listing toggle */}
             {canViewHbaListing && (
@@ -1120,35 +1054,6 @@ function Product() {
       <div style={{ display: "none" }}>
         <PrintableLabel ref={labelRef} product={productObject} productDetails={productDetails} />
       </div>
-
-      {/* ── TRACK QUANTITY DIALOG ── */}
-      <Dialog open={trackQtyDialogOpen} onClose={() => handleTrackQtyDialogClose(true)} maxWidth="xs" fullWidth>
-        <DialogTitle sx={{ fontWeight: 700, fontSize: 15 }}>Track Quantity Settings</DialogTitle>
-        <DialogContent>
-          <TextField
-            label="Minimum Quantity"
-            type="number"
-            fullWidth
-            size="small"
-            margin="dense"
-            value={minimumQuantity}
-            onChange={(e) => setMinimumQuantity(e.target.value)}
-            inputProps={{ min: 0 }}
-            helperText="Alert when stock falls below this number"
-          />
-        </DialogContent>
-        <DialogActions sx={{ px: 3, pb: 2 }}>
-          <Button onClick={() => handleTrackQtyDialogClose(true)} sx={{ textTransform: "none" }}>Cancel</Button>
-          <Button
-            variant="contained"
-            onClick={handleSaveTrackQty}
-            disabled={savingTrackQty}
-            sx={{ textTransform: "none", background: "#2563eb", "&:hover": { background: "#1d4ed8" } }}
-          >
-            {savingTrackQty ? "Saving..." : "Save"}
-          </Button>
-        </DialogActions>
-      </Dialog>
 
       {/* ── HBA LISTING DIALOG ── */}
       <Dialog open={hbaDialogOpen} onClose={() => handleHbaDialogClose(true)} maxWidth="xs" fullWidth>

@@ -24,14 +24,11 @@ const rose: OurProduct = {
   size: "100 ml",
   upc: "012345678905",
   onHand: 4,
-  minimum: 10,
   soldPerMonth: 13,
 };
 
 const row = (fields: Partial<ReorderRow>): ReorderRow => ({
   ...rose,
-  belowMinimum: false,
-  runningOut: true,
   suggested: 9,
   weeksLeft: 1.2,
   inCart: 0,
@@ -40,23 +37,18 @@ const row = (fields: Partial<ReorderRow>): ReorderRow => ({
   ...fields,
 });
 
-test("our product reads as SKU, name and size; a search card shows on hand, sales, minimum and how long it lasts", () => {
+test("our product reads as SKU, name and size; a search card shows on hand, sales and how long it lasts", () => {
   assert.equal(productLabel(rose), "RO-100 · Test House Rose Oud · 100 ml");
   assert.equal(productTitle(rose), "Test House Rose Oud 100 ml");
-  assert.equal(productTitle({ sku: "X-1", onHand: 0, minimum: null, soldPerMonth: 0 }), "X-1");
+  assert.equal(productTitle({ sku: "X-1", onHand: 0, soldPerMonth: 0 }), "X-1");
 
   const facts = (fields: Partial<OurProduct>) => stockFacts({ ...rose, ...fields }).map((f) => `${f.label}: ${f.value}${f.alert ? " (red)" : ""}${f.muted ? " (grey)" : ""}`);
-  // 4 on hand, below the minimum of 10; 13 a month is ~3.25 a week, so 4 lasts about 1 week.
-  assert.deepEqual(facts({}), ["On hand: 4 (red)", "Sells per month: ~13", "Minimum: 10", "Lasts about: 1 week (red)"]);
-  assert.deepEqual(facts({ onHand: 40, minimum: null, soldPerMonth: 0.3333 }), [
-    "On hand: 40",
-    "Sells per month: ~0.3",
-    "Minimum: Not set (grey)",
-    "Lasts about: Over a year",
-  ]);
-  assert.deepEqual(facts({ onHand: 0, minimum: 5, soldPerMonth: 0 }), ["On hand: 0 (red)", "Sells per month: None (grey)", "Minimum: 5", "Lasts about: Sold out (red)"]);
+  // 4 on hand; 13 a month is ~3.25 a week, so 4 lasts about 1 week (red: under 2 weeks).
+  assert.deepEqual(facts({}), ["On hand: 4", "Sells per month: ~13", "Lasts about: 1 week (red)"]);
+  assert.deepEqual(facts({ onHand: 40, soldPerMonth: 0.3333 }), ["On hand: 40", "Sells per month: ~0.3", "Lasts about: Over a year"]);
+  assert.deepEqual(facts({ onHand: 0, soldPerMonth: 0 }), ["On hand: 0 (red)", "Sells per month: None (grey)", "Lasts about: Sold out (red)"]);
 
-  assert.deepEqual(facts({ onHand: 3, soldPerMonth: 0 }).slice(1), ["Sells per month: None (grey)", "Minimum: 10", "Lasts about: No sales (grey)"]);
+  assert.deepEqual(facts({ onHand: 3, soldPerMonth: 0 }).slice(1), ["Sells per month: None (grey)", "Lasts about: No sales (grey)"]);
 
   const lasts = (onHand: number, soldPerMonth: number) => lastsText({ ...rose, onHand, soldPerMonth });
   assert.equal(lasts(3, 0), "No sales");
@@ -79,8 +71,7 @@ test("why a product is on the Reorder list", () => {
   assert.deepEqual(reorderReason(row({})), ["Runs out in ~1.2 weeks"]);
   assert.deepEqual(reorderReason(row({ onHand: 0, weeksLeft: 0 })), ["Sold out"]);
   assert.deepEqual(reorderReason(row({ weeksLeft: 1 })), ["Runs out in ~1 week"]);
-  assert.deepEqual(reorderReason(row({ runningOut: false, belowMinimum: true, soldPerMonth: 0, weeksLeft: null })), ["Below minimum"]);
-  assert.deepEqual(reorderReason(row({ belowMinimum: true, weeksLeft: 0.5 })), ["Runs out in ~0.5 weeks", "Below minimum"]);
+  assert.deepEqual(reorderReason(row({ weeksLeft: 0.5 })), ["Runs out in ~0.5 weeks"]);
 });
 
 test("Reorder filters: words across SKU, brand, name and UPC, and only items a vendor has", () => {

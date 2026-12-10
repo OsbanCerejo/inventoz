@@ -4,7 +4,7 @@
 // A near-miss vendor name offers the listed vendor; a vendor's first list asks for the columns once (every tab is
 // read); search compares vendors cheapest first; a vendor's new list goes straight in, updates only its own cart
 // lines ("was $", "Not on latest list") and never locks the cart.
-// Step 2: each offer shows our product (stock, minimum, sales, last price paid); an unmatched item is linked to our
+// Step 2: each offer shows our product (stock, sales, last price paid); an unmatched item is linked to our
 // product by hand; the Reorder tab lists what to buy with the cheapest offer, minus what the cart holds.
 // Layout A: four tabs (Reorder first; Vendor lists first while there are no lists), the cart in the header, one search
 // card per product, ticked Reorder rows added in one go, and lists over 30 days old marked.
@@ -103,7 +103,7 @@ const clickOffer = async (vendor, item, button = "Add") => {
   if (!ok) throw new Error(`No enabled "${button}" for ${vendor} in the card for ${item}`);
 };
 
-/** Waits until the search card for our SKU shows these stock boxes, e.g. ["On hand: 4", "Minimum: 10"]. */
+/** Waits until the search card for our SKU shows these stock boxes, e.g. ["On hand: 4", "Lasts about: 1 week"]. */
 const waitForStockBoxes = async (sku, boxes) =>
   page.waitFor(
     `(() => {
@@ -255,15 +255,18 @@ test("offers show our stock, an item is linked by hand, and Reorder suggests wha
   const product = (sku, fields) =>
     db.Products.create({ sku, brand: "Test House", sizeOz: "3.4", sizeMl: "100", category: "Fragrance", isActive: true, ...fields });
   // Our Rose Oud is stored without the UPC's leading zero; it still matches.
-  await product("RO-100", { itemName: "Rose Oud", upc: "12345678905", quantity: 4, trackQuantity: true, minimumQuantity: 10, averagePrice: 19.1 });
-  await product("CB-1", { itemName: "Cedar Balm 2oz", upc: "777777777777", quantity: 0, trackQuantity: true, minimumQuantity: 5 });
-  await product("LONELY-1", { itemName: "Vetiver Soap", upc: "888888888888", quantity: 1, trackQuantity: true, minimumQuantity: 3 });
+  await product("RO-100", { itemName: "Rose Oud", upc: "12345678905", quantity: 4, averagePrice: 19.1 });
+  await product("CB-1", { itemName: "Cedar Balm 2oz", upc: "777777777777", quantity: 0 });
+  await product("LONELY-1", { itemName: "Vetiver Soap", upc: "888888888888", quantity: 1 });
   const now = new Date();
   const monthsAgo = (n) => {
     const d = new Date(now.getFullYear(), now.getMonth() - n, 1);
     return { year: d.getFullYear(), month: d.getMonth() + 1 };
   };
-  await db.SkuSalesSummary.bulkCreate([1, 2, 3].map((n) => ({ sku: "RO-100", platform: "tiktok", ...monthsAgo(n), qty: 13, updatedAt: now })));
+  // Monthly sales: Rose Oud 13, Cedar Balm 5, Vetiver Soap 3.
+  for (const [sku, qty] of [["RO-100", 13], ["CB-1", 5], ["LONELY-1", 3]]) {
+    await db.SkuSalesSummary.bulkCreate([1, 2, 3].map((n) => ({ sku, platform: "tiktok", ...monthsAgo(n), qty, updatedAt: now })));
+  }
   await db.sequelize.query(
     "INSERT INTO ProductVendorPrices (sku, vendorInvoiceNumber, vendorName, price, quantity, isActive, createdAt, updatedAt) VALUES ('RO-100', 'E2E-INV-1', 'Alder Supply', 19.7, 1, 1, NOW(), NOW())"
   );
@@ -286,8 +289,8 @@ test("offers show our stock, an item is linked by hand, and Reorder suggests wha
   await page.fill("Search by name, UPC, brand or vendor", "rose");
   await page.waitForText("2 vendors, cheapest first");
   await page.waitForText("Test House Rose Oud 100 ml");
-  // Big numbers on the card: 4 on hand is below the minimum of 10; 13 a month is ~3 a week, so it lasts about 1 week.
-  await waitForStockBoxes("RO-100", ["On hand: 4", "Sells per month: ~13", "Minimum: 10", "Lasts about: 1 week"]);
+  // Big numbers on the card: 4 on hand; 13 a month is ~3 a week, so it lasts about 1 week.
+  await waitForStockBoxes("RO-100", ["On hand: 4", "Sells per month: ~13", "Lasts about: 1 week"]);
   // Every vendor line shows that vendor's own item name.
   const roseRows = await page.evaluate(
     "[...document.querySelector('[role=tabpanel]:not([hidden])').querySelectorAll('[data-price-card] tr')].map((tr) => tr.innerText.replace(/\\s+/g, ' ').trim())"
@@ -307,7 +310,7 @@ test("offers show our stock, an item is linked by hand, and Reorder suggests wha
   await clickInRow(["CB-1 · Test House Cedar Balm 2oz"], "Link");
   await page.waitForText(`Linked Alder Supply's "Cedar Balm Jar" to CB-1.`);
   await page.waitForText("Linked by hand");
-  await waitForStockBoxes("CB-1", ["On hand: 0", "Sells per month: None", "Minimum: 5", "Lasts about: Sold out"]);
+  await waitForStockBoxes("CB-1", ["On hand: 0", "Sells per month: ~5", "Lasts about: Sold out"]);
 
   // Reorder: most urgent first; the cart's 3 Rose Oud already count.
   await openTab("Reorder");
@@ -319,13 +322,14 @@ test("offers show our stock, an item is linked by hand, and Reorder suggests wha
   await page.waitFor("document.body.innerText.includes('Runs out in ~1.2 weeks')", { label: "Rose Oud runs out" });
   let rows = await reorderRows();
   assert.deepEqual(rows.map((r) => r.text.split(" · ")[0]), ["CB-1", "RO-100", "LONELY-1"], JSON.stringify(rows));
-  // Sold out first, then the selling item that runs out soonest, then one only below its minimum.
+  // Sold out first, then by how soon each runs out (Rose Oud ~1.2 weeks, Vetiver Soap ~1.3 weeks).
   const [cedar, rose, lonely] = rows;
-  assert.ok(cedar.text.includes("Below minimum") && cedar.text.includes("Alder Supply $8.75 · 3 avail."), cedar.text);
+  assert.ok(rows.every((r) => !r.text.includes("Below minimum")), JSON.stringify(rows));
+  assert.ok(cedar.text.includes("Sold out") && cedar.text.includes("Alder Supply $8.75 · 3 avail."), cedar.text);
   assert.equal(cedar.qty, "5");
   assert.ok(cedar.text.includes("only 3 available"), cedar.text);
-  assert.ok(lonely.text.includes("Not on any price list"), lonely.text);
-  assert.ok(rose.text.includes("In cart: 3") && rose.text.includes("Below minimum"), rose.text);
+  assert.ok(lonely.text.includes("Not on any price list") && lonely.text.includes("Runs out in ~1.3 weeks"), lonely.text);
+  assert.ok(rose.text.includes("In cart: 3"), rose.text);
   assert.equal(rose.qty, "6", "9 suggested, 3 already in the cart");
   assert.ok(rose.text.includes("Northwind Fragrance Supply") && rose.text.includes("$17.90 · 40 avail. · cheapest"), rose.text);
   assert.ok(rose.text.includes("2 vendors have it"), rose.text);

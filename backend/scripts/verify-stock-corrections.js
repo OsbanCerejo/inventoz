@@ -113,7 +113,7 @@ async function main() {
   const userCols = Object.keys(userRow);
   await q(`INSERT INTO users (${userCols.map((c) => `\`${c}\``).join(", ")}) VALUES (${userCols.map(() => "?").join(", ")})`, userCols.map((c) => userRow[c]));
   const addProduct = async (sku, quantity, extra = {}) => {
-    const row = { ...filler, sku, brand: "Test", itemName: `Item ${sku}`, quantity, isActive: 1, verified: 0, trackQuantity: 0, refillChecklist: 0, ...extra };
+    const row = { ...filler, sku, brand: "Test", itemName: `Item ${sku}`, quantity, isActive: 1, verified: 0, refillChecklist: 0, ...extra };
     const cols = Object.keys(row);
     await q(`INSERT INTO Products (${cols.map((c) => `\`${c}\``).join(", ")}) VALUES (${cols.map(() => "?").join(", ")})`, cols.map((c) => row[c]));
     return product(sku);

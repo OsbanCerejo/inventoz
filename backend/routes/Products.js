@@ -986,12 +986,8 @@ router.get("/search", auth, checkPermission('products', 'view'), async (req, res
 router.post("/", auth, checkPermission('products', 'create'), async (req, res) => {
   const product = req.body;
   try {
-    // Ensure trackQuantity and minimumQuantity are set properly
     const productData = {
       ...product,
-      trackQuantity: product.trackQuantity || false,
-      minimumQuantity: product.minimumQuantity || null,
-      lowStockAlertSent: false,
       hbaEnabled: Boolean(product.hbaEnabled),
       hbaQuantity: normalizeNullableInteger(product.hbaQuantity),
       hbaPrice: normalizeNullableDecimal(product.hbaPrice),
@@ -1070,15 +1066,7 @@ router.put("/", auth, checkPermission('products', 'edit'), async (req, res) => {
   const product = req.body;
   // console.log("Edited Product Value in Server : ", product);
 
-  const normalizeMinimumQuantity = (value) => {
-    if (value === "" || value === null || value === undefined) {
-      return null;
-    }
-    const parsed = Number(value);
-    return Number.isNaN(parsed) ? null : parsed;
-  };
   const sent = (key) => Object.prototype.hasOwnProperty.call(product, key) && product[key] !== undefined;
-  const lowStockAlerts = [];
 
   let outcome;
   try {
@@ -1201,12 +1189,7 @@ router.put("/", auth, checkPermission('products', 'edit'), async (req, res) => {
           image: product.image,
           alternativeSku: product.alternativeSku,
           retailPrice: product.retailPrice !== undefined && product.retailPrice !== '' ? Number(product.retailPrice) : null,
-          trackQuantity: product.trackQuantity !== undefined ? product.trackQuantity : currentProduct.trackQuantity,
           refillChecklist: product.refillChecklist !== undefined ? product.refillChecklist : currentProduct.refillChecklist,
-          minimumQuantity:
-            product.minimumQuantity !== undefined
-              ? normalizeMinimumQuantity(product.minimumQuantity)
-              : currentProduct.minimumQuantity,
           hbaEnabled: requestedHbaEnabled,
           hbaQuantity: requestedHbaQuantity,
           hbaPrice: requestedHbaPrice,
@@ -1219,10 +1202,10 @@ router.put("/", auth, checkPermission('products', 'edit'), async (req, res) => {
       );
 
       if (writeQuantity !== null) {
-        await StockUpdateService.updateProductQuantity(product.sku, writeQuantity, { transaction, lowStockAlerts });
+        await StockUpdateService.updateProductQuantity(product.sku, writeQuantity, { transaction });
       } else if (product.verified !== undefined && Boolean(product.verified) !== Boolean(currentProduct.verified)) {
         // The verification switch keeps its stock-history behaviour, with the CURRENT locked stock (never the page's).
-        await StockUpdateService.updateProductQuantity(product.sku, currentProduct.quantity, { transaction, lowStockAlerts });
+        await StockUpdateService.updateProductQuantity(product.sku, currentProduct.quantity, { transaction });
       }
 
       return { currentProduct, previousState, writeQuantity, legacyClientWrite };
@@ -1257,65 +1240,9 @@ router.put("/", auth, checkPermission('products', 'edit'), async (req, res) => {
 
   try {
     const { currentProduct, previousState, writeQuantity, legacyClientWrite } = outcome;
-    const LowStockAlertService = require("../Services/LowStockAlertService");
-
-    // Low-stock alerts found while writing stock are sent only after the save committed.
-    for (const alertProduct of lowStockAlerts) {
-      LowStockAlertService.sendEmailAlert(alertProduct).catch(err => {
-        console.error('Failed to send low stock alert email:', err);
-      });
-    }
 
     // Get the updated product data (its quantity is the stock after this save, whoever wrote it last)
     const updatedProduct = await Products.findOne({ where: { sku: product.sku } });
-    const updatedQuantity = updatedProduct ? updatedProduct.quantity : currentProduct.quantity;
-
-    // If trackQuantity or minimumQuantity changed, handle tracking status
-    // This handles: tracking turned on/off, minimum quantity changed
-    if (currentProduct.trackQuantity !== product.trackQuantity ||
-        currentProduct.minimumQuantity !== product.minimumQuantity) {
-      // If tracking was just turned ON (from OFF), reset the alert flag first
-      // This ensures we can send an alert if stock is currently low
-      if (!currentProduct.trackQuantity && product.trackQuantity) {
-        await Products.update(
-          { lowStockAlertSent: false },
-          { where: { sku: product.sku } }
-        );
-
-        // Check if stock is currently low and send alert if needed
-        const lowStockCheck = await LowStockAlertService.checkAndHandleLowStock(product.sku, updatedQuantity);
-
-        // Send email if needed
-        if (lowStockCheck.shouldAlert) {
-          const EmailService = require("../Services/EmailService");
-          const recipientEmail = process.env.LOW_STOCK_ALERT_EMAIL || process.env.ALERT_EMAIL;
-          if (recipientEmail) {
-            EmailService.sendLowStockAlert(lowStockCheck.product, recipientEmail).catch(err => {
-              console.error('Failed to send low stock alert email:', err);
-            });
-          }
-        }
-      }
-      // If tracking was turned OFF, the checkAndHandleLowStock will reset the flag
-      // But we should also check if tracking is still ON and quantity/minimum changed
-      else if (product.trackQuantity) {
-        // Tracking is still ON, check low stock status with current quantity
-        const lowStockCheck = await LowStockAlertService.checkAndHandleLowStock(product.sku, updatedQuantity);
-
-        // Send email if needed
-        if (lowStockCheck.shouldAlert) {
-          const EmailService = require("../Services/EmailService");
-          const recipientEmail = process.env.LOW_STOCK_ALERT_EMAIL || process.env.ALERT_EMAIL;
-          if (recipientEmail) {
-            EmailService.sendLowStockAlert(lowStockCheck.product, recipientEmail).catch(err => {
-              console.error('Failed to send low stock alert email:', err);
-            });
-          }
-        }
-      }
-      // If tracking was turned OFF, checkAndHandleLowStock will handle resetting the flag
-      // No need to do anything else here
-    }
 
     // Calculate changes (expectedQuantity is part of the request contract, not a product field)
     const changes = [];
@@ -1441,7 +1368,7 @@ router.post("/updateQuantities", auth, checkPermission('products', 'edit'), (req
   });
 });
 
-// Get low stock products (admin only)
+// Products on the Daily Checklist (the Refill Checklist switch)
 router.get("/checklist", auth, checkPermission('products', 'view'), async (req, res) => {
   try {
     const { sequelize } = require("../models");
@@ -1468,39 +1395,6 @@ router.get("/checklist", auth, checkPermission('products', 'view'), async (req, 
     res.json(items);
   } catch (error) {
     console.error("Error getting checklist products:", error);
-    res.status(500).json({ error: "Internal server error" });
-  }
-});
-
-router.get("/low-stock", auth, checkPermission('lowStock', 'view'), async (req, res) => {
-  try {
-    const LowStockAlertService = require("../Services/LowStockAlertService");
-    const lowStockProducts = await LowStockAlertService.getLowStockProducts();
-    res.json(lowStockProducts);
-  } catch (error) {
-    console.error("Error getting low stock products:", error);
-    res.status(500).json({ error: "Internal server error" });
-  }
-});
-
-// Test email configuration (admin only)
-router.post("/test-email", auth, checkPermission('lowStock', 'view'), async (req, res) => {
-  try {
-    const { email } = req.body;
-    if (!email) {
-      return res.status(400).json({ error: 'Email address is required' });
-    }
-
-    const EmailService = require("../Services/EmailService");
-    const success = await EmailService.sendTestEmail(email);
-    
-    if (success) {
-      res.json({ success: true, message: 'Test email sent successfully' });
-    } else {
-      res.status(500).json({ error: 'Failed to send test email. Check server logs for details.' });
-    }
-  } catch (error) {
-    console.error("Error sending test email:", error);
     res.status(500).json({ error: "Internal server error" });
   }
 });

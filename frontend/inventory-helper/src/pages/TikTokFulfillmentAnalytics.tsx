@@ -212,7 +212,6 @@ interface FulfillmentInventoryExposureRow {
   brand: string;
   itemName: string;
   currentQty: number;
-  minimumQuantity: number | null;
   unitsSold: number;
   avgDailySales: number;
   daysOfCover: number | null;
@@ -309,7 +308,6 @@ interface FulfillmentSkuDetailResponse {
     sizeMl: string | null;
     location: string | null;
     quantity: number | null;
-    minimumQuantity: number | null;
     averagePrice: number | null;
     condition: string | null;
     tester: boolean | null;
@@ -1586,7 +1584,6 @@ function TikTokFulfillmentAnalytics() {
                     <Grid container spacing={1}>
                       {[
                         { label: "Current Stock", value: formatNumber(product.quantity) },
-                        { label: "Min Stock",     value: formatNumber(product.minimumQuantity) },
                         { label: "Avg Cost",      value: formatCurrency(product.averagePrice) },
                         { label: "Units Sold",    value: formatNumber(summary.unitsSold) },
                         { label: "Revenue",       value: formatCurrency(summary.revenue) },
