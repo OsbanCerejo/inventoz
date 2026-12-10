@@ -1,27 +1,70 @@
-import { useEffect, useRef, useState, type CSSProperties } from "react";
+import { useEffect, useState, type CSSProperties } from "react";
 import { useNavigate, Link, useLocation } from "react-router-dom";
 import { useAuth } from "../context/AuthContext";
 import { People as PeopleIcon } from '@mui/icons-material';
 import { usePurchasingMenu } from "../purchasing/menu";
 
+type DropdownId = "orders" | "fulfilment" | "analytics" | "utilities" | "tools" | "user";
+
+/** A link in one of the menu's dropdowns. Shown when the user has its menu key (menuKey, else key); adminOnly: admins only. */
+type NavItem = { key: string; label: string; path: string; menuKey?: string; adminOnly?: boolean };
+
+// The main menu: Products, Orders, Fulfilment, Purchasing, Analytics, Utilities, Tools. Moving an item between
+// sections changes nothing about who sees it: that is the item's own menu key (Users page), and admins see everything.
+const ORDERS_ITEMS: NavItem[] = [
+  { key: "orders", label: "Marketplace Orders", path: "/orders/showAll" },
+  { key: "hbaOrders", label: "HBA Orders", path: "/hba-orders" },
+];
+
+const FULFILMENT_ITEMS: NavItem[] = [
+  { key: "whatnot-fulfillment", menuKey: "whatnotFulfillment", label: "Whatnot Fulfillment", path: "/whatnot-fulfillment" },
+  { key: "tiktok-fulfillment", menuKey: "tiktokFulfillment", label: "TikTok Fulfillment", path: "/tiktok-fulfillment" },
+];
+
+const ANALYTICS_ITEMS: NavItem[] = [
+  { key: "whatnotAnalytics", label: "Whatnot Fulfillment Analytics", path: "/whatnot-fulfillment-analytics" },
+  { key: "tiktokAnalytics", label: "TikTok Fulfillment Analytics", path: "/tiktok-fulfillment-analytics" },
+  { key: "tiktokSortingAnalytics", label: "TikTok Sorting Analytics", path: "/tiktok-sorting-analytics" },
+  { key: "hbaAnalytics", label: "HBA Analytics", path: "/hba-analytics" },
+  { key: "sortingAnalytics", label: "Sorting Analytics", path: "/sorting-analytics" },
+  { key: "packingAnalytics", label: "Packing Analytics", path: "/packing-analytics" },
+  { key: "operationsCost", label: "Operations Cost", path: "/operations-cost" },
+];
+
+const UTILITIES_ITEMS: NavItem[] = [
+  { key: "customer-service", menuKey: "customerService", label: "Customer Service", path: "/customer-service" },
+  { key: "brands", menuKey: "brands", label: "Brands", path: "/brands" },
+  { key: "label-generator", menuKey: "labelGenerator", label: "Label Generator", path: "/label-generator" },
+  { key: "sku-merge", menuKey: "skuMerge", label: "SKU Merge", path: "/sku-merge" },
+  { key: "audit-log", label: "Audit Log", path: "/audit-log", adminOnly: true },
+];
+
+const TOOLS_ITEMS: NavItem[] = [
+  { key: "invoice-tracker", menuKey: "invoiceTracker", label: "Invoice Tracker", path: "/invoice-tracker" },
+  { key: "sales", menuKey: "sales", label: "Sales Tracker", path: "/sales" },
+  { key: "price-scanner", menuKey: "priceScanner", label: "Price Scanner", path: "/price-scanner" },
+  { key: "packing", menuKey: "packing", label: "Packing", path: "/orders/packingMode" },
+  { key: "pricelist", menuKey: "pricelist", label: "PriceList", path: "/price-list" },
+  { key: "inventory-checklist", label: "Inventory Checklist", path: "/inventory-checklist", adminOnly: true },
+  { key: "daily-checklist", menuKey: "dailyChecklist", label: "Daily Checklist", path: "/daily-checklist" },
+  { key: "barcode-scan", menuKey: "barcodeScan", label: "Barcode Scan", path: "/barcode-scan" },
+];
+
 function NavBar() {
   const [isOpen, setIsOpen] = useState(false);
-  const [activeDropdown, setActiveDropdown] = useState<"analytics" | "tools" | "user" | null>(null);
+  const [activeDropdown, setActiveDropdown] = useState<DropdownId | null>(null);
   const navigate = useNavigate();
   const location = useLocation();
   const { user, logout, hasMenuAccess, isLoading, isAuthenticated, permissions } = useAuth();
-  // Purchasing and Vendors show only when the server says an area is open for this user (checked after sign-in
-  // and when the window regains focus; any failure hides them).
+  // Purchasing shows only when the server says an area is open for this user (checked after sign-in and when the
+  // window regains focus; any failure hides it). Vendors is a tab inside Purchasing.
   const purchasingMenu = usePurchasingMenu(isAuthenticated, permissions);
-  const analyticsRef = useRef<HTMLLIElement | null>(null);
-  const toolsRef = useRef<HTMLLIElement | null>(null);
-  const userRef = useRef<HTMLDivElement | null>(null);
 
   const toggleNavbar = () => {
     setIsOpen(!isOpen);
   };
 
-  const toggleDropdown = (dropdown: "analytics" | "tools" | "user") => {
+  const toggleDropdown = (dropdown: DropdownId) => {
     setActiveDropdown((prev) => (prev === dropdown ? null : dropdown));
   };
 
@@ -31,12 +74,9 @@ function NavBar() {
 
   useEffect(() => {
     const onDocumentClick = (event: MouseEvent) => {
-      const target = event.target as Node;
-      if (
-        analyticsRef.current?.contains(target) ||
-        toolsRef.current?.contains(target) ||
-        userRef.current?.contains(target)
-      ) {
+      // A click inside any dropdown (its button or its list) is handled there.
+      const target = event.target;
+      if (target instanceof Element && target.closest("[data-nav-dropdown]")) {
         return;
       }
       setActiveDropdown(null);
@@ -67,51 +107,8 @@ function NavBar() {
     setActiveDropdown(null);
   };
 
-  // Menu items configuration
-  const menuItems = [
-    { key: 'products', label: 'Products', path: '/products', onClick: handleHomeClick, isButton: true },
-    { key: 'orders', label: 'Orders', path: '/orders/showAll' },
-    { key: 'hbaOrders', label: 'HBA Orders', path: '/hba-orders' },
-    { key: 'packing', label: 'Packing', path: '/orders/packingMode' },
-    { key: 'pricelist', label: 'PriceList', path: '/price-list' },
-    { key: 'barcodeScan', label: 'Barcode Scan', path: '/barcode-scan' }
-  ];
-
-  const collapsedKeys = ['packing', 'pricelist', 'barcodeScan'];
-
-  const analyticsItems = [
-    { key: 'whatnotAnalytics', label: 'Whatnot Fulfillment Analytics', path: '/whatnot-fulfillment-analytics' },
-    { key: 'tiktokAnalytics', label: 'TikTok Fulfillment Analytics', path: '/tiktok-fulfillment-analytics' },
-    { key: 'tiktokSortingAnalytics', label: 'TikTok Sorting Analytics', path: '/tiktok-sorting-analytics' },
-    { key: 'hbaAnalytics', label: 'HBA Analytics', path: '/hba-analytics' },
-    { key: 'sortingAnalytics', label: 'Sorting Analytics', path: '/sorting-analytics' },
-    { key: 'packingAnalytics', label: 'Packing Analytics', path: '/packing-analytics' },
-    { key: 'operationsCost', label: 'Operations Cost', path: '/operations-cost' },
-  ];
-
-  const toolsItems = [
-    { key: 'customer-service-tool', permissionKey: 'customerService', label: 'Customer Service', path: '/customer-service' },
-    { key: 'invoice-tracker-tool', permissionKey: 'invoiceTracker', label: 'Invoice Tracker', path: '/invoice-tracker' },
-    { key: 'sales-tool', permissionKey: 'sales', label: 'Sales Tracker', path: '/sales' },
-    { key: 'price-scanner-tool', permissionKey: 'priceScanner', label: 'Price Scanner', path: '/price-scanner' },
-    { key: 'whatnot-fulfillment-tool', permissionKey: 'whatnotFulfillment', label: 'Whatnot Fulfillment', path: '/whatnot-fulfillment' },
-    { key: 'tiktok-fulfillment-tool', permissionKey: 'tiktokFulfillment', label: 'TikTok Fulfillment', path: '/tiktok-fulfillment' },
-    { key: 'label-generator-tool', permissionKey: 'labelGenerator', label: 'Label Generator', path: '/label-generator' },
-    { key: 'brands-tool', permissionKey: 'brands', label: 'Brands', path: '/brands' },
-    { key: 'sku-merge-tool', permissionKey: 'skuMerge', label: 'SKU Merge', path: '/sku-merge' },
-    { key: 'audit-log-tool', permissionKey: 'auditLog', label: 'Audit Log', path: '/audit-log', adminOnly: true },
-    { key: 'packing-tool', permissionKey: 'packing', label: 'Packing', path: '/orders/packingMode' },
-    { key: 'pricelist-tool', permissionKey: 'pricelist', label: 'PriceList', path: '/price-list' },
-    { key: 'inventory-checklist-tool', permissionKey: 'products', label: 'Inventory Checklist', path: '/inventory-checklist', adminOnly: true },
-    { key: 'daily-checklist-tool', permissionKey: 'dailyChecklist', label: 'Daily Checklist', path: '/daily-checklist' },
-    { key: 'barcode-tool', permissionKey: 'barcodeScan', label: 'Barcode Scan', path: '/barcode-scan' },
-  ];
-
-  const visibleAnalyticsItems = analyticsItems.filter((item) => hasMenuAccess(item.key));
-  const visibleToolsItems = toolsItems.filter((item) => {
-    if ((item as any).adminOnly) return user?.role === 'admin';
-    return hasMenuAccess((item as { permissionKey?: string }).permissionKey || item.key);
-  });
+  const canSee = (item: NavItem) =>
+    item.adminOnly ? user?.role === "admin" : hasMenuAccess(item.menuKey || item.key);
   const isPathActive = (path: string) =>
     location.pathname === path ||
     (path !== "/" && location.pathname.startsWith(path));
@@ -142,6 +139,52 @@ function NavBar() {
     backgroundColor: "#fff",
     opacity: 1,
     pointerEvents: "auto",
+  };
+
+  /** One dropdown section; nothing when the user sees none of its items. Underlined while open or on one of its pages. */
+  const renderDropdown = (id: DropdownId, label: string, items: NavItem[], align: "left" | "right" = "left") => {
+    const visible = items.filter(canSee);
+    if (visible.length === 0) return null;
+    const open = activeDropdown === id;
+    const highlighted = open || visible.some((item) => isPathActive(item.path));
+    return (
+      <li className="nav-item dropdown" style={{ position: "relative" }} data-nav-dropdown>
+        <button
+          className="btn btn-link nav-link dropdown-toggle"
+          onClick={() => toggleDropdown(id)}
+          aria-expanded={open}
+          style={{
+            ...navLinkBase,
+            color: highlighted ? "#0f172a" : "#334155",
+            borderBottomColor: highlighted ? "#0f172a" : "transparent",
+          }}
+        >
+          {label}
+        </button>
+        {open && (
+          <div className="dropdown-menu show" style={{ ...(align === "right" ? { right: "0" } : { left: "0" }), ...dropdownCardStyle }}>
+            {visible.map((item) => (
+              <Link
+                key={item.key}
+                className="dropdown-item"
+                to={item.path}
+                onClick={() => setActiveDropdown(null)}
+                style={{
+                  padding: "9px 14px",
+                  textDecoration: "none",
+                  color: "#334155",
+                  display: "block",
+                  fontSize: "14px",
+                  fontWeight: 500,
+                }}
+              >
+                {item.label}
+              </Link>
+            ))}
+          </div>
+        )}
+      </li>
+    );
   };
 
   // If still loading permissions, show minimal navbar
@@ -213,46 +256,23 @@ function NavBar() {
               rowGap: "0.1rem",
             }}
           >
-            {menuItems.map((item) => {
-              // Check if user has access to this menu item
-              if (!hasMenuAccess(item.key)) {
-                return null;
-              }
-              // Move selected sections into Tools dropdown
-              if (collapsedKeys.includes(item.key)) {
-                return null;
-              }
-
-              return (
-                <li key={item.key} className="nav-item">
-                  {item.isButton ? (
-                    <button
-                      className="nav-link btnk"
-                      onClick={item.onClick}
-                      style={{
-                        ...navLinkBase,
-                        color: isPathActive(item.path) ? "#0f172a" : "#334155",
-                        borderBottomColor: isPathActive(item.path) ? "#0f172a" : "transparent",
-                      }}
-                    >
-                      {item.label}
-                    </button>
-                  ) : (
-                    <Link
-                      className="nav-link"
-                      to={item.path}
-                      style={{
-                        ...navLinkBase,
-                        color: isPathActive(item.path) ? "#0f172a" : "#334155",
-                        borderBottomColor: isPathActive(item.path) ? "#0f172a" : "transparent",
-                      }}
-                    >
-                      {item.label}
-                    </Link>
-                  )}
-                </li>
-              );
-            })}
+            {hasMenuAccess("products") && (
+              <li className="nav-item">
+                <button
+                  className="nav-link btnk"
+                  onClick={handleHomeClick}
+                  style={{
+                    ...navLinkBase,
+                    color: isPathActive("/products") ? "#0f172a" : "#334155",
+                    borderBottomColor: isPathActive("/products") ? "#0f172a" : "transparent",
+                  }}
+                >
+                  Products
+                </button>
+              </li>
+            )}
+            {renderDropdown("orders", "Orders", ORDERS_ITEMS)}
+            {renderDropdown("fulfilment", "Fulfilment", FULFILMENT_ITEMS)}
             {purchasingMenu.purchasing && (
               <li className="nav-item">
                 <Link
@@ -260,117 +280,17 @@ function NavBar() {
                   to="/purchasing"
                   style={{
                     ...navLinkBase,
-                    color: isPathActive("/purchasing") && !isPathActive("/purchasing/vendors") ? "#0f172a" : "#334155",
-                    borderBottomColor: isPathActive("/purchasing") && !isPathActive("/purchasing/vendors") ? "#0f172a" : "transparent",
+                    color: isPathActive("/purchasing") ? "#0f172a" : "#334155",
+                    borderBottomColor: isPathActive("/purchasing") ? "#0f172a" : "transparent",
                   }}
                 >
                   Purchasing
                 </Link>
               </li>
             )}
-            {purchasingMenu.vendors && (
-              <li className="nav-item">
-                <Link
-                  className="nav-link"
-                  to="/purchasing/vendors"
-                  style={{
-                    ...navLinkBase,
-                    color: isPathActive("/purchasing/vendors") ? "#0f172a" : "#334155",
-                    borderBottomColor: isPathActive("/purchasing/vendors") ? "#0f172a" : "transparent",
-                  }}
-                >
-                  Vendors
-                </Link>
-              </li>
-            )}
-            {visibleAnalyticsItems.length > 0 && (
-              <li className="nav-item dropdown" style={{ position: "relative" }} ref={analyticsRef}>
-                <button
-                  className="btn btn-link nav-link dropdown-toggle"
-                  onClick={() => toggleDropdown("analytics")}
-                  style={{
-                    ...navLinkBase,
-                    color: activeDropdown === "analytics" ? "#0f172a" : "#334155",
-                    borderBottomColor: activeDropdown === "analytics" ? "#0f172a" : "transparent",
-                  }}
-                >
-                  Analytics
-                </button>
-                {activeDropdown === "analytics" && (
-                  <div
-                    className="dropdown-menu show"
-                    style={{
-                      left: "0",
-                      ...dropdownCardStyle,
-                    }}
-                  >
-                    {visibleAnalyticsItems.map((item) => (
-                      <Link
-                        key={item.key}
-                        className="dropdown-item"
-                        to={item.path}
-                        onClick={() => setActiveDropdown(null)}
-                        style={{
-                          padding: "9px 14px",
-                          textDecoration: "none",
-                          color: "#334155",
-                          display: "block",
-                          fontSize: "14px",
-                          fontWeight: 500,
-                        }}
-                      >
-                        {item.label}
-                      </Link>
-                    ))}
-                  </div>
-                )}
-              </li>
-            )}
-            {visibleToolsItems.length > 0 && (
-              <li className="nav-item dropdown" style={{ position: "relative" }} ref={toolsRef}>
-                <button
-                  className="btn btn-link nav-link dropdown-toggle"
-                  onClick={() => toggleDropdown("tools")}
-                  style={{
-                    ...navLinkBase,
-                    color: activeDropdown === "tools" ? "#0f172a" : "#334155",
-                    borderBottomColor: activeDropdown === "tools" ? "#0f172a" : "transparent",
-                  }}
-                >
-                  Tools
-                </button>
-                {activeDropdown === "tools" && (
-                  <div
-                    className="dropdown-menu show"
-                    style={{
-                      right: "0",
-                      ...dropdownCardStyle,
-                    }}
-                  >
-                    {visibleToolsItems.map((item) => {
-                      return (
-                        <Link
-                          key={item.key}
-                          className="dropdown-item"
-                          to={item.path}
-                          onClick={() => setActiveDropdown(null)}
-                          style={{
-                            padding: "9px 14px",
-                            textDecoration: "none",
-                            color: "#334155",
-                            display: "block",
-                            fontSize: "14px",
-                            fontWeight: 500,
-                          }}
-                        >
-                          {item.label}
-                        </Link>
-                      );
-                    })}
-                  </div>
-                )}
-              </li>
-            )}
+            {renderDropdown("analytics", "Analytics", ANALYTICS_ITEMS)}
+            {renderDropdown("utilities", "Utilities", UTILITIES_ITEMS)}
+            {renderDropdown("tools", "Tools", TOOLS_ITEMS, "right")}
           </ul>
         </div>
         {user && (
@@ -384,7 +304,7 @@ function NavBar() {
               gap: "0.3rem",
               marginLeft: "auto",
             }}
-            ref={userRef}
+            data-nav-dropdown
           >
             <div
               style={{

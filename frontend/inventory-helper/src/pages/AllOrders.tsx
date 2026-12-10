@@ -424,7 +424,7 @@ function AllOrders() {
     <div>
       <Box sx={{ mt: 4, mb: 5, px: 2, display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
         <Typography variant="h4" component="h1" sx={{ mb: 0 }}>
-          Orders
+          Marketplace Orders
         </Typography>
       </Box>
       {/* Approve button and Shop selection dropdown in the same row */}

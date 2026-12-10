@@ -53,8 +53,8 @@ function Home() {
       color: "#fff4e5"
     },
     orders: {
-      title: "Orders",
-      description: "View and manage all orders",
+      title: "Marketplace Orders",
+      description: "View and manage marketplace orders",
       icon: <OrdersIcon sx={{ fontSize: 40, color: '#ef6c00' }} />,
       path: "/orders/showAll",
       color: "#fff3e0"

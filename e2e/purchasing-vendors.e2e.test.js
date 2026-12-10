@@ -79,7 +79,7 @@ after(async () => {
   if (stack) await stack.stop();
 });
 
-test("menu: Purchasing and Vendors show only for people the server lets in", async () => {
+test("menu: Purchasing shows only for people the server lets in; Vendors is its tab, not a menu link", async () => {
   const seen = page.responses.length;
   await signInAs(NOBODY);
   await P.waitResponse(page, "/api/purchasing/features", seen);
@@ -91,10 +91,12 @@ test("menu: Purchasing and Vendors show only for people the server lets in", asy
   await page.waitForText("isn't enabled for your account");
 
   await signInAs(VIEWER);
-  await page.waitFor("[...document.querySelectorAll('nav a')].some((a) => a.innerText.trim() === 'Vendors')", { label: "Vendors menu entry" });
+  await page.waitFor("[...document.querySelectorAll('nav a')].some((a) => a.innerText.trim() === 'Purchasing')", { label: "Purchasing menu entry" });
   const viewerLinks = await P.navLinks(page);
-  assert.ok(viewerLinks.includes("Purchasing") && viewerLinks.includes("Vendors"));
-  await page.clickText("Vendors", { exact: true });
+  assert.ok(viewerLinks.includes("Purchasing") && !viewerLinks.includes("Vendors"), JSON.stringify(viewerLinks));
+  await page.evaluate("[...document.querySelectorAll('nav a')].find((a) => a.innerText.trim() === 'Purchasing').click()");
+  await page.waitFor("[...document.querySelectorAll('[role=tab]')].some((t) => t.innerText.trim() === 'Vendors')", { label: "Vendors tab" });
+  await page.evaluate("[...document.querySelectorAll('[role=tab]')].find((t) => t.innerText.trim() === 'Vendors').click()");
   await page.waitFor("location.pathname === '/purchasing/vendors'", { label: "vendors page" });
   await page.waitForText("Northwind Fragrance Supply");
 });

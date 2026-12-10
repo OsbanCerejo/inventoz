@@ -216,16 +216,17 @@ test("an admin turns Vendors on for admins: reviewed on a second step in the pag
   await page.waitForText("Vendors saved.");
   await waitRow("vendors", "Read and write", "Admins only", "By you");
 
-  // The area appears for the admin at once: the tab here and the main menu.
+  // The area appears for the admin at once: the tab here, and Purchasing in the main menu (Vendors has no menu link).
   const features = await admin.get("/features");
   assert.equal(features.areas.vendors.read, true);
   assert.equal(features.areas.vendors.write, true);
   await page.waitFor("[...document.querySelectorAll('[role=tab]')].some((t) => t.innerText.trim() === 'Vendors')", { label: "Vendors tab" });
   assert.deepEqual(await tabs(), ["Vendors", "Settings"]);
-  await page.waitFor("[...document.querySelectorAll('nav a')].some((a) => a.innerText.trim() === 'Vendors')", { label: "Vendors in the main menu" });
+  await page.waitFor("[...document.querySelectorAll('nav a')].some((a) => a.innerText.trim() === 'Purchasing')", { label: "Purchasing in the main menu" });
+  assert.ok(!(await P.navLinks(page)).includes("Vendors"), "Vendors is a tab, not a main-menu link");
   assert.equal(await page.evaluate("window.__e2eDialogs"), 0, "no browser dialogs");
 
-  await page.clickText("Vendors", { exact: true });
+  await page.evaluate("[...document.querySelectorAll('[role=tab]')].find((t) => t.innerText.trim() === 'Vendors').click()");
   await page.waitFor("location.pathname.startsWith('/purchasing/vendors')", { label: "vendors page" });
   assert.equal((await admin.get("/vendors?status=all&pageSize=1")).total, 0, "the API has no vendors yet");
   await page.waitForText("No vendors yet");
@@ -290,7 +291,7 @@ test("the admin turns Vendors off again in one step, with a reason", async () =>
   await waitRow("vendors", "Off", "Nobody", "When on: admins only", "By you");
   await page.waitFor("![...document.querySelectorAll('[role=tab]')].some((t) => t.innerText.trim() === 'Vendors')", { label: "Vendors tab gone" });
   assert.deepEqual(await tabs(), ["Settings"]);
-  await page.waitFor("![...document.querySelectorAll('nav a')].some((a) => a.innerText.trim() === 'Vendors')", { label: "Vendors gone from the main menu" });
+  await page.waitFor("![...document.querySelectorAll('nav a')].some((a) => a.innerText.trim() === 'Purchasing')", { label: "Purchasing gone from the main menu" });
   assert.equal((await admin.get("/features")).areas.vendors.read, false);
   assert.equal(await page.evaluate("window.__e2eDialogs"), 0, "no browser dialogs");
   const row = await rowFor("vendors");

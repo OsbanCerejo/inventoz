@@ -40,7 +40,7 @@ const PermissionError: React.FC<PermissionErrorProps> = ({
   const getResourceDisplayName = (resource: string) => {
     switch (resource) {
       case 'products': return 'Products';
-      case 'orders': return 'Orders';
+      case 'orders': return 'Marketplace Orders';
       case 'users': return 'Users';
       case 'inbound': return 'Inbound';
       case 'sales': return 'Sales';
@@ -63,7 +63,7 @@ const PermissionError: React.FC<PermissionErrorProps> = ({
   const getMenuDisplayName = (menuItem: string) => {
     switch (menuItem) {
       case 'products': return 'Products';
-      case 'orders': return 'Orders';
+      case 'orders': return 'Marketplace Orders';
       case 'users': return 'Users';
       case 'inbound': return 'Inbound';
       case 'sales': return 'Sales';

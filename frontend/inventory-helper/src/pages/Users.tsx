@@ -84,9 +84,9 @@ const MODULE_CONFIG: Record<string, ModuleConfig> = {
     },
   },
   orders: {
-    label: 'Orders',
+    label: 'Marketplace Orders',
     resources: ['orders'],
-    menuLabel: 'Show Orders in menu',
+    menuLabel: 'Show Marketplace Orders in menu',
     actions: {
       view:    { label: 'View',    description: 'View all orders' },
       create:  { label: 'Create',  description: 'Create new orders' },
@@ -144,7 +144,7 @@ const MODULE_CONFIG: Record<string, ModuleConfig> = {
   whatnot: {
     label: 'Whatnot',
     resources: ['whatnot', 'whatnotFulfillment'],
-    menuLabel: 'Show Whatnot in menu',
+    menuLabel: 'Show Whatnot Fulfillment in menu',
     actions: {
       view:   { label: 'View',   description: 'View Whatnot shows and fulfillment orders' },
       create: { label: 'Create', description: 'Create Whatnot shows and fulfillment records' },
