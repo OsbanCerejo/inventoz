@@ -45,11 +45,10 @@ export type SearchOffer = {
   ours?: OurProduct[];
 };
 
+/** A vendor's offer on a Reorder row: only what the tab shows (the vendor's item name and UPC are left out). */
 export type ReorderOffer = {
   offerId: number;
   vendorName: string;
-  productName: string;
-  upc?: string | null;
   price: number;
   availableQty: number | null;
 };
@@ -247,6 +246,23 @@ export const cartNotices = (items: CartItem[]) => ({
 export const money = (value: number | string | null | undefined): string => `$${Number(value || 0).toFixed(2)}`;
 
 export const plural = (n: number, one: string, many: string) => `${n} ${n === 1 ? one : many}`;
+
+/**
+ * How many search cards are drawn at first, and how many more each time (Dec 10, 2026): drawing all of a broad
+ * search's cards at once (268 cards, 500 rows) froze the page for about 2 seconds.
+ */
+export const CARDS_STEP = 30;
+
+/** The line under the drawn cards and its button ("Showing 30 of 268 products." / "Show 30 more"); null when all are drawn. */
+export const moreCards = (
+  shown: number,
+  total: number,
+  step = CARDS_STEP
+): { text: string; button: string; next: number } | null => {
+  if (shown >= total) return null;
+  const more = Math.min(step, total - shown);
+  return { text: `Showing ${shown} of ${total} products.`, button: `Show ${more} more`, next: shown + more };
+};
 
 /** One sentence for the cart notice, or null when there is nothing to say. */
 export const cartNoticeText = (items: CartItem[]): string | null => {

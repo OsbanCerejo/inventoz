@@ -488,6 +488,12 @@ test("on a fresh visit Find and compare opens first, old prices are marked, and 
   );
   // Reorder's count shows without opening it (worked out quietly after the page opens).
   await page.waitFor("[...document.querySelectorAll('[role=tab]')].some((t) => /^Reorder\\d+$/.test(t.textContent.trim()))", { label: "Reorder count" });
+  // Only the count is fetched for it; the list itself waits until the tab is opened.
+  const reorderRequests = () =>
+    page.evaluate(
+      "performance.getEntriesByType('resource').map((e) => new URL(e.name).pathname).filter((p) => p.startsWith('/api/price-list/reorder'))"
+    );
+  assert.deepEqual(await reorderRequests(), ["/api/price-list/reorder/count"]);
   // The cursor is already in the search box.
   assert.equal(
     await page.evaluate("(() => { const el = document.activeElement; const label = el && el.id && document.querySelector('label[for=\"' + el.id + '\"]'); return label ? label.textContent.replace(/\\W+$/, '') : null; })()"),
@@ -514,6 +520,7 @@ test("on a fresh visit Find and compare opens first, old prices are marked, and 
 
   await openTab("Reorder");
   await page.waitForText("Most urgent first.");
+  assert.deepEqual(await reorderRequests(), ["/api/price-list/reorder/count", "/api/price-list/reorder"], "opening Reorder loads the list");
   await page.waitForText("2 vendor lists · newest uploaded today");
   await page.waitFor("[...document.querySelectorAll('[role=tab]')].some((t) => t.textContent.trim() === 'Vendor lists1 old')", { label: "Vendor lists tab: 1 old" });
   await openTab("Vendor lists");
@@ -522,4 +529,67 @@ test("on a fresh visit Find and compare opens first, old prices are marked, and 
   assert.ok(alderRow.includes("today") && !alderRow.includes("fresh list"), alderRow);
   assert.deepEqual(page.errors.filter((e) => !/Download the React DevTools/.test(e)), []);
   await page.screenshot(path.join(__dirname, ".build", "price-list-lists.png"));
+});
+
+test("a broad search draws the first 30 products, then more on request or on scrolling, and Add still works", async () => {
+  // 70 items on one more vendor's list, put in directly: Bulk Sample 00 is the cheapest, Bulk Sample 69 the dearest.
+  const [uploadId] = await stack.db.sequelize.query(
+    "INSERT INTO priceListUploads (vendorName, fileName, originalName, filePath, status, productCount, isActive, createdAt, updatedAt) VALUES ('Bulk Test Wholesale', 'bulk.xlsx', 'bulk.xlsx', '', 'completed', 70, 1, NOW(), NOW())"
+  );
+  const rows = [...Array(70)].map((_, i) => {
+    const n = String(i).padStart(2, "0");
+    const upc = `9900000000${n}`;
+    return [uploadId, "Bulk Test Wholesale", upc, "Bulk House", `Bulk Sample ${n}`, (10 + i / 2).toFixed(2), 50, `bulk test wholesale::upc::${upc}`, `${upc} bulk house bulk sample ${n} bulk test wholesale`];
+  });
+  await stack.db.sequelize.query(
+    `INSERT INTO priceListOffers (priceListUploadId, vendorName, upc, brand, productName, price, availableQty, identityKey, searchText, createdAt, updatedAt) VALUES ${rows.map(() => "(?, ?, ?, ?, ?, ?, ?, ?, ?, NOW(), NOW())").join(", ")}`,
+    { replacements: rows.flat() }
+  );
+
+  const CARDS = "document.querySelectorAll('[role=tabpanel]:not([hidden]) [data-price-card]').length";
+  await page.goto(`${stack.appUrl}/price-list`);
+  await page.waitForText("Type a name, UPC or brand");
+  await page.fill("Search by name, UPC, brand or vendor", "bulk sample");
+  await page.waitForText("Showing 30 of 70 products.");
+  await page.waitForText("70 matches in 70 products, cheapest first.");
+  assert.equal(await page.evaluate(CARDS), 30, "the first 30 cards only");
+  assert.ok(
+    (await page.evaluate("document.querySelector('[data-price-card]').innerText")).includes("Bulk Sample 00"),
+    "the cheapest product comes first"
+  );
+
+  // The button draws 30 more without moving the page (clicked where it is).
+  const clicked = await page.evaluate(
+    "(() => { const b = [...document.querySelectorAll('[data-more-cards] button')].find((el) => el.textContent.trim() === 'Show 30 more'); if (!b) return false; b.click(); return true; })()"
+  );
+  assert.ok(clicked, "a Show 30 more button");
+  await page.waitForText("Showing 60 of 70 products.");
+  assert.equal(await page.evaluate(CARDS), 60);
+  assert.ok(await page.evaluate("[...document.querySelectorAll('[data-more-cards] button')].some((el) => el.textContent.trim() === 'Show 10 more')"));
+
+  // Scrolling to the bottom draws the rest; then there is nothing more to show.
+  await page.evaluate("window.scrollTo(0, document.documentElement.scrollHeight); 1");
+  await page.waitFor(`${CARDS} === 70`, { label: "all 70 cards after scrolling" });
+  await page.waitFor("!document.querySelector('[data-more-cards]')", { label: "no more line" });
+
+  // A quantity typed in one row goes into the cart with Add, and the box empties.
+  const cartLines = async () => Number((await page.evaluate("[...document.querySelectorAll('button')].find((b) => b.textContent.startsWith('Cart ·')).textContent")).match(/Cart · (\d+) line/)[1]);
+  const before = await cartLines();
+  await page.fill("Quantity of Bulk Sample 05 from Bulk Test Wholesale", "3");
+  await clickOffer("Bulk Test Wholesale", "Bulk Sample 05");
+  await page.waitFor(`[...document.querySelectorAll('button')].some((b) => b.textContent.startsWith('Cart · ${before + 1} line'))`, { label: "one more cart line" });
+  await page.waitFor("document.querySelector('[aria-label=\"Quantity of Bulk Sample 05 from Bulk Test Wholesale\"]').value === ''", { label: "quantity box emptied" });
+  const line = await stack.db.sequelize.query("SELECT quantity FROM priceListCartItems WHERE productName = 'Bulk Sample 05'", { type: stack.db.Sequelize.QueryTypes.SELECT });
+  assert.deepEqual(line.map((l) => Number(l.quantity)), [3]);
+
+  // A new search starts again at 30 cards.
+  await page.fill("Search by name, UPC, brand or vendor", "bulk sample 6");
+  // Items 06, 16, 26, 36, 46, 56 and 60 to 69.
+  await page.waitFor(`${CARDS} === 16`, { label: "16 cards for bulk sample 6" });
+  assert.equal(await page.evaluate("!!document.querySelector('[data-more-cards]')"), false);
+  await page.fill("Search by name, UPC, brand or vendor", "bulk");
+  await page.waitForText("Showing 30 of 70 products.");
+  assert.equal(await page.evaluate(CARDS), 30);
+  assert.deepEqual(page.errors.filter((e) => !/Download the React DevTools/.test(e)), []);
+  await page.screenshot(path.join(__dirname, ".build", "price-list-more-cards.png"));
 });

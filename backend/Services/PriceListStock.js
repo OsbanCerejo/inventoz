@@ -80,11 +80,18 @@ const reorderNeed = ({ onHand, soldPerMonth, weeks }) => {
   return { suggested, weeksLeft };
 };
 
-/** The last SALES_MONTHS full months before `now`, as year * 12 + (month - 1). */
+/**
+ * The last SALES_MONTHS full months before `now`, as year * 12 + (month - 1), and each of them as { year, month }
+ * (month 1-12), so the sales query can name the months and use the (year, month) index.
+ */
 const salesWindow = (now = new Date()) => {
   const current = now.getFullYear() * 12 + now.getMonth();
   const label = (period) => `${Math.floor(period / 12)}-${String((period % 12) + 1).padStart(2, "0")}`;
-  return { from: current - SALES_MONTHS, to: current - 1, fromLabel: label(current - SALES_MONTHS), toLabel: label(current - 1) };
+  const months = [];
+  for (let period = current - SALES_MONTHS; period <= current - 1; period += 1) {
+    months.push({ year: Math.floor(period / 12), month: (period % 12) + 1 });
+  }
+  return { from: current - SALES_MONTHS, to: current - 1, fromLabel: label(current - SALES_MONTHS), toLabel: label(current - 1), months };
 };
 
 const chunks = (list, size = CHUNK) => {
@@ -115,15 +122,27 @@ const productsByUpcs = (sequelize, upcs) =>
     upcs.flatMap(upcVariants)
   );
 
-/** Map sku -> units sold per month (average of the sales window). Every selling SKU when skus is null. */
+/**
+ * Map sku -> units sold per month (average of the sales window). Every selling SKU when skus is null.
+ * The months are named one by one ((year, month) IN (...)) rather than worked out from each row, so the database reads
+ * only those months (index idx_sku_sales_summary_month, Dec 10, 2026) instead of every month ever summed.
+ */
 const soldPerMonth = async (sequelize, skus, now) => {
-  const { from, to } = salesWindow(now);
+  const { months } = salesWindow(now);
+  const monthReplacements = {};
+  const monthList = months
+    .map(({ year, month }, index) => {
+      monthReplacements[`y${index}`] = year;
+      monthReplacements[`m${index}`] = month;
+      return `(:y${index}, :m${index})`;
+    })
+    .join(", ");
   const sql = `SELECT sku, SUM(qty) AS qty FROM skuSalesSummary
-    WHERE (year * 12 + month - 1) BETWEEN :from AND :to ${skus ? "AND sku IN (:list)" : ""}
+    WHERE (year, month) IN (${monthList}) ${skus ? "AND sku IN (:list)" : ""}
     GROUP BY sku`;
   const rows = skus
-    ? await queryInChunks(sequelize, sql, skus, { from, to })
-    : await sequelize.query(sql, { type: QueryTypes.SELECT, replacements: { from, to } });
+    ? await queryInChunks(sequelize, sql, skus, monthReplacements)
+    : await sequelize.query(sql, { type: QueryTypes.SELECT, replacements: monthReplacements });
   const map = new Map();
   rows.forEach((row) => {
     const qty = Number(row.qty) || 0;
@@ -229,15 +248,15 @@ const matchOffers = async ({ sequelize, offers, withCost = false, withImage = fa
   return result;
 };
 
-const ACTIVE_OFFERS = `SELECT o.id, o.vendorName, o.upc, o.brand, o.productName, o.price, o.availableQty, o.identityKey
+const ACTIVE_OFFERS = `SELECT o.id, o.vendorName, o.upc, o.price, o.availableQty, o.identityKey
   FROM priceListOffers o
   JOIN priceListUploads u ON u.id = o.priceListUploadId AND u.isActive = 1 AND u.status = 'completed'`;
 
 /**
- * The Reorder list: { weeks, sales: { from, to }, total, limit, rows }.
- * Each row is one of our products with what to buy and the vendor offers for it, cheapest first.
+ * Steps 1 and 2 of the Reorder list: the products that sold in the sales window and would run out within the weeks.
+ * { weeks, window, sales, needed: [{ product, need }] }.
  */
-const buildReorder = async ({ sequelize, weeks: requestedWeeks, withCost = false, now = new Date() }) => {
+const neededProducts = async ({ sequelize, weeks: requestedWeeks, now = new Date() }) => {
   const weeks = clampWeeks(requestedWeeks ?? DEFAULT_WEEKS);
   const window = salesWindow(now);
 
@@ -257,14 +276,41 @@ const buildReorder = async ({ sequelize, weeks: requestedWeeks, withCost = false
     });
     if (need) needed.push({ product, need });
   });
+  return { weeks, window, sales, needed };
+};
+
+/**
+ * Only how many products the Reorder list holds, { weeks, total }: the Reorder tab's count, shown when the page opens
+ * without fetching the whole list (Dec 10, 2026; the list is fetched when the tab is opened).
+ */
+const reorderCount = async ({ sequelize, weeks, now = new Date() }) => {
+  const result = await neededProducts({ sequelize, weeks, now });
+  return { weeks: result.weeks, total: result.needed.length };
+};
+
+/** Every hand link, by vendor item and by our SKU (the links are made one by one, so the table stays small). */
+const allLinks = async (sequelize) => {
+  const rows = await sequelize.query("SELECT id, identityKey, sku FROM priceListProductLinks", { type: QueryTypes.SELECT });
+  const bySku = new Map();
+  rows.forEach((row) => {
+    if (!bySku.has(row.sku)) bySku.set(row.sku, []);
+    bySku.get(row.sku).push(row);
+  });
+  return { byKey: new Map(rows.map((row) => [row.identityKey, row])), bySku };
+};
+
+/**
+ * The Reorder list: { weeks, sales: { from, to }, total, limit, rows }.
+ * Each row is one of our products with what to buy and the vendor offers for it, cheapest first. An offer carries only
+ * what the tab shows (offerId, vendorName, price, availableQty).
+ */
+const buildReorder = async ({ sequelize, weeks: requestedWeeks, withCost = false, now = new Date() }) => {
+  const { weeks, window, sales, needed } = await neededProducts({ sequelize, weeks: requestedWeeks, now });
 
   // 3. Vendor offers for them: by hand link, else by UPC. An offer linked to another product is not theirs.
   const neededSkus = needed.map(({ product }) => product.sku);
-  const linkRows = await queryInChunks(
-    sequelize,
-    "SELECT identityKey, sku FROM priceListProductLinks WHERE sku IN (:list)",
-    neededSkus
-  );
+  const links = await allLinks(sequelize);
+  const linkRows = neededSkus.flatMap((sku) => links.bySku.get(sku) || []);
   const [upcOffers, linkedOffers] = await Promise.all([
     queryInChunks(
       sequelize,
@@ -274,7 +320,7 @@ const buildReorder = async ({ sequelize, weeks: requestedWeeks, withCost = false
     queryInChunks(sequelize, `${ACTIVE_OFFERS} WHERE o.identityKey IN (:list)`, linkRows.map((row) => row.identityKey)),
   ]);
   const offers = new Map([...upcOffers, ...linkedOffers].map((offer) => [offer.id, offer]));
-  const offerLinks = await linksByKeys(sequelize, [...offers.values()].map((offer) => offer.identityKey));
+  const offerLinks = links.byKey;
 
   const neededByUpc = indexByUpc(needed.map(({ product }) => product));
   const neededBySku = new Map(needed.map(({ product }) => [product.sku, product]));
@@ -291,8 +337,6 @@ const buildReorder = async ({ sequelize, weeks: requestedWeeks, withCost = false
       offersBySku.get(sku).push({
         offerId: offer.id,
         vendorName: offer.vendorName,
-        productName: offer.productName,
-        upc: offer.upc,
         price: Number(offer.price),
         availableQty: offer.availableQty === null || offer.availableQty === undefined ? null : Number(offer.availableQty),
       });
@@ -303,7 +347,7 @@ const buildReorder = async ({ sequelize, weeks: requestedWeeks, withCost = false
   const cartLines = await sequelize.query("SELECT identityKey, upc, quantity FROM priceListCartItems", {
     type: QueryTypes.SELECT,
   });
-  const cartLinks = await linksByKeys(sequelize, cartLines.map((line) => line.identityKey));
+  const cartLinks = links.byKey;
   const inCart = new Map();
   cartLines.forEach((line) => {
     const link = cartLinks.get(line.identityKey);
@@ -379,6 +423,7 @@ module.exports = {
   salesWindow,
   matchOffers,
   buildReorder,
+  reorderCount,
   findProducts,
   shapeProduct,
 };

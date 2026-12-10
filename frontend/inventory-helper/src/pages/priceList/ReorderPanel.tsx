@@ -52,8 +52,8 @@ type Props = {
   /** Changes whenever the cart changes, so "In cart" and "Buy" stay current. */
   cartKey: string;
   /**
-   * The tab is showing. The list is fetched once quietly when the page opens (so the tab's count shows), then again
-   * each time the tab is opened or, while it is open, the cart or weeks change.
+   * The tab is showing. When the page opens only the count is fetched, quietly (so the tab's count shows); the list
+   * itself is fetched each time the tab is opened and, while it is open, when the cart or weeks change.
    */
   active: boolean;
   /** Adds the lines to the shared cart in one go; true when they were added. */
@@ -93,11 +93,29 @@ const ReorderPanel = ({ token, canEdit, cartKey, active, onAddMany, onTotal }: P
 
   const weeks = Math.min(26, Math.max(1, Math.round(Number(weeksInput)) || 4));
 
-  // Not open and already loaded once: nothing to do until the tab is opened.
-  const idle = !active && data !== null;
+  // Not opened yet: only the tab's count, once, after the page's own requests (the list is about 1.6 MB for 2,000
+  // products; the count is a few bytes).
+  const [counted, setCounted] = useState(false);
+  useEffect(() => {
+    if (!token || active || data !== null || counted) return;
+    const timer = window.setTimeout(async () => {
+      try {
+        const response = await axios.get<{ weeks: number; total: number }>(getApiUrl("api/price-list/reorder/count"), {
+          params: { weeks },
+          headers: { Authorization: `Bearer ${token}` },
+        });
+        setCounted(true);
+        onTotal?.(response.data.total);
+      } catch {
+        // Quiet: opening Reorder loads the list and says what went wrong.
+      }
+    }, 1500);
+    return () => window.clearTimeout(timer);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [token, active, data, counted]);
 
   useEffect(() => {
-    if (!token || idle) return;
+    if (!token || !active) return;
     const timer = window.setTimeout(async () => {
       requestRef.current += 1;
       const requestId = requestRef.current;
@@ -112,15 +130,14 @@ const ReorderPanel = ({ token, canEdit, cartKey, active, onAddMany, onTotal }: P
           onTotal?.(response.data.total);
         }
       } catch (error) {
-        // The quiet first load says nothing while another tab is open; opening Reorder tries again and says why.
-        if (requestId === requestRef.current && active) toast.error(apiError(error, "Failed to load the reorder list."));
+        if (requestId === requestRef.current) toast.error(apiError(error, "Failed to load the reorder list."));
       } finally {
         if (requestId === requestRef.current) setLoading(false);
       }
-    }, active ? 350 : 1500);
+    }, data === null ? 0 : 350); // the pause is for typing the weeks; the first open fetches at once
     return () => window.clearTimeout(timer);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [token, weeks, cartKey, active, idle]);
+  }, [token, weeks, cartKey, active]);
 
   const rows = useMemo(() => filterReorder(data?.rows || [], { text, onlyWithOffers }), [data, text, onlyWithOffers]);
   const pageRows = rows.slice(page * ROWS_PER_PAGE, (page + 1) * ROWS_PER_PAGE);

@@ -153,6 +153,13 @@ test("sales window is the last 3 full months", () => {
   assert.deepEqual(stock.salesWindow(new Date(2026, 11, 9)).toLabel, "2026-11");
   assert.deepEqual(stock.salesWindow(new Date(2027, 0, 15)).fromLabel, "2026-10");
   assert.deepEqual(stock.salesWindow(new Date(2027, 0, 15)).toLabel, "2026-12");
+  // The months named one by one for the sales query (it reads only these months through the month index).
+  assert.deepEqual(stock.salesWindow(new Date(2027, 0, 15)).months, [
+    { year: 2026, month: 10 },
+    { year: 2026, month: 11 },
+    { year: 2026, month: 12 },
+  ]);
+  assert.deepEqual(stock.salesWindow(new Date(2027, 1, 1)).months.map((m) => `${m.year}-${m.month}`), ["2026-11", "2026-12", "2027-1"]);
 });
 
 test("search shows our product beside each offer; cost figures only with the pricing permission", async () => {
@@ -341,4 +348,29 @@ test("reorder: an offer linked by hand counts for the linked product only", asyn
   const bySku = Object.fromEntries(res.body.rows.map((r) => [r.sku, r.offers.map((o) => o.offerId)]));
   assert.deepEqual(bySku["MIN-A"], []);
   assert.deepEqual(bySku["MIN-B"], [offer.id]);
+});
+
+test("reorder count (the tab's number) matches the list; only the last 3 full months count; offers carry only what the tab shows", async () => {
+  await product("CNT-A", { upc: "121212121212", quantity: 0 });
+  await sold("CNT-A", { 1: 3, 2: 3, 3: 3 });
+  await product("CNT-C", { upc: "131313131313", quantity: 1 });
+  await sold("CNT-C", { 3: 30 }, "whatnot");
+  // Sales only this month and 4 months ago: outside the window, so not listed.
+  await product("CNT-B", { upc: "141414141414", quantity: 2 });
+  await sold("CNT-B", { 0: 300, 4: 300 });
+  await upload("Northwind Fragrance Supply", [["121212121212", "Count Item A", "Test House", 7.5, 12]]);
+
+  const list = await as(staff).get("/api/price-list/reorder?weeks=4");
+  assert.equal(list.status, 200, JSON.stringify(list.body));
+  assert.deepEqual(list.body.rows.map((r) => r.sku).sort(), ["CNT-A", "CNT-C"]);
+  const count = await as(staff).get("/api/price-list/reorder/count?weeks=4");
+  assert.equal(count.status, 200, JSON.stringify(count.body));
+  assert.deepEqual(count.body, { weeks: 4, total: list.body.total });
+  assert.equal(count.body.total, 2);
+  assert.deepEqual((await as(staff).get("/api/price-list/reorder/count?weeks=99")).body.weeks, 26);
+
+  // The vendor's item name and UPC are not sent: the tab shows the vendor, price and how many they have.
+  const [offer] = list.body.rows.find((r) => r.sku === "CNT-A").offers;
+  assert.deepEqual(Object.keys(offer).sort(), ["availableQty", "offerId", "price", "vendorName"]);
+  assert.deepEqual([offer.vendorName, offer.price, offer.availableQty], ["Northwind Fragrance Supply", 7.5, 12]);
 });

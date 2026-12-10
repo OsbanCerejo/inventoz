@@ -447,6 +447,16 @@ router.get("/reorder", auth, checkPermission("pricelist", "view"), async (req, r
   }
 });
 
+/** How many products the Reorder list holds, for the tab's count: { weeks, total }. Query: weeks. */
+router.get("/reorder/count", auth, checkPermission("pricelist", "view"), async (req, res) => {
+  try {
+    res.json(await stock.reorderCount({ sequelize, weeks: req.query.weeks }));
+  } catch (error) {
+    console.error("Error counting the reorder list:", error);
+    res.status(500).json({ error: "Failed to count the reorder list" });
+  }
+});
+
 /** Our products for the "Link to our product" picker. Query: query (SKU, UPC, brand or name). */
 router.get("/products", auth, checkPermission("pricelist", "view"), async (req, res) => {
   try {

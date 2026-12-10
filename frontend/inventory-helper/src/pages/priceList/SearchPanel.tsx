@@ -1,4 +1,4 @@
-import { Fragment, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { Fragment, memo, startTransition, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import axios from "axios";
 import { toast } from "react-toastify";
 import {
@@ -34,12 +34,14 @@ import { getApiUrl } from "../../config/api";
 import { apiError } from "./apiError";
 import UpcLink from "./UpcLink";
 import {
+  CARDS_STEP,
   groupOffers,
   isBestPrice,
   isStaleList,
   lastPaidText,
   listAgeDays,
   money,
+  moreCards,
   plural,
   priceChangeTag,
   productTitle,
@@ -269,6 +271,176 @@ const CardHeading = ({
 };
 
 /**
+ * One vendor's line on a card. Its quantity box keeps its own value, so typing in it redraws only this line, not every
+ * card on the page.
+ */
+const OfferRow = ({
+  group,
+  offer,
+  canEdit,
+  onAdd,
+  onLink,
+}: {
+  group: OfferGroup;
+  offer: SearchOffer;
+  canEdit: boolean;
+  onAdd: Props["onAdd"];
+  onLink: Props["onLink"];
+}) => {
+  const [quantity, setQuantity] = useState("");
+  const best = isBestPrice(group, offer);
+  const paid = lastPaidText(offer.price, offer.ours?.[0]);
+  const change = priceChangeTag(offer);
+  const matched = (offer.ours || []).length > 0;
+
+  const add = async () => {
+    const raw = Number(quantity || 1);
+    const amount = Number.isFinite(raw) && raw > 0 ? Math.floor(raw) : 1;
+    if (await onAdd(offer.id, amount)) setQuantity("");
+  };
+
+  return (
+    <TableRow>
+      <TableCell sx={{ width: "36%", pl: 2 }}>
+        <Stack direction="row" spacing={0.5} alignItems="center" useFlexGap flexWrap="wrap">
+          <Typography variant="body2" fontWeight={600}>
+            {offer.vendorName}
+          </Typography>
+          {offer.linkId ? <Chip label="Linked by hand" size="small" variant="outlined" color="primary" /> : null}
+          {offer.listDate && isStaleList(offer.listDate) ? (
+            <Tooltip
+              title={`${offer.vendorName}'s list was uploaded on ${new Date(offer.listDate).toLocaleDateString()}. Prices may have changed since.`}
+            >
+              <Chip
+                label={`list ${listAgeDays(offer.listDate)} days old`}
+                size="small"
+                sx={{ bgcolor: "grey.200", color: "text.secondary", fontWeight: 600 }}
+              />
+            </Tooltip>
+          ) : null}
+          {canEdit && matched && (
+            <Tooltip title={offer.linkId ? "Change or remove the link" : "Link to a different product of ours"}>
+              <IconButton
+                size="small"
+                aria-label={`Change our product for ${offer.productName} from ${offer.vendorName}`}
+                onClick={() => onLink([offer])}
+              >
+                <EditIcon fontSize="inherit" />
+              </IconButton>
+            </Tooltip>
+          )}
+        </Stack>
+        <Typography variant="caption" color="text.secondary" component="div">
+          <Dotted parts={[`“${offer.productName}”`, offer.upc ? <UpcLink upc={offer.upc} /> : "no UPC"]} />
+        </Typography>
+      </TableCell>
+      <TableCell sx={{ width: "26%" }}>
+        <Stack direction="row" spacing={1} alignItems="center">
+          <Typography variant="body2" fontWeight={600}>
+            {money(offer.price)}
+          </Typography>
+          {best && <Chip label="Best price" size="small" color="success" />}
+        </Stack>
+        {change && (
+          <Tooltip title={change.detail}>
+            <Typography
+              variant="caption"
+              component="div"
+              fontWeight={600}
+              data-price-change=""
+              color={change.down ? "success.dark" : "error.main"}
+              sx={{ width: "fit-content" }}
+            >
+              {change.text}
+            </Typography>
+          </Tooltip>
+        )}
+        {paid && (
+          <Typography variant="caption" component="div" color="text.secondary">
+            {paid.text}
+          </Typography>
+        )}
+      </TableCell>
+      <TableCell sx={{ width: "12%" }}>
+        <Typography variant="body2" color="text.secondary">
+          {offer.availableQty === null || offer.availableQty === undefined ? "-" : `${offer.availableQty} avail.`}
+        </Typography>
+      </TableCell>
+      <TableCell sx={{ width: 110 }}>
+        <TextField
+          size="small"
+          type="number"
+          placeholder="1"
+          disabled={!canEdit}
+          inputProps={{ min: 1, step: 1, "aria-label": `Quantity of ${offer.productName} from ${offer.vendorName}` }}
+          value={quantity}
+          onChange={(event) => setQuantity(event.target.value)}
+          onKeyDown={(event) => {
+            if (event.key === "Enter" && canEdit) add();
+          }}
+        />
+      </TableCell>
+      <TableCell align="right" sx={{ pr: 2 }}>
+        <Button variant="contained" size="small" startIcon={<AddIcon />} disabled={!canEdit} onClick={add}>
+          Add
+        </Button>
+      </TableCell>
+    </TableRow>
+  );
+};
+
+/**
+ * One product's card. Drawn again only when its own results change: typing in the search box, adding to the cart or
+ * switching tabs leaves the cards already on the page alone.
+ */
+const ResultCard = memo(function ResultCard({
+  group,
+  canEdit,
+  onAdd,
+  onLink,
+  onHistory,
+}: {
+  group: OfferGroup;
+  canEdit: boolean;
+  onAdd: Props["onAdd"];
+  onLink: Props["onLink"];
+  onHistory: Props["onHistory"];
+}) {
+  return (
+    <Paper
+      data-price-card=""
+      elevation={1}
+      sx={{
+        overflow: "hidden",
+        borderRadius: 2,
+        border: 1,
+        borderColor: "grey.300",
+        borderTop: 4,
+        borderTopColor: group.ours.length > 0 ? "primary.main" : "warning.main",
+      }}
+    >
+      <CardHeading group={group} canEdit={canEdit} onLink={onLink} onHistory={onHistory} />
+      <Table size="small" sx={{ "& td": { borderBottom: 0, borderTop: 1, borderColor: "divider" } }}>
+        <TableBody>
+          {group.offers.map((offer) => (
+            <OfferRow key={offer.id} group={group} offer={offer} canEdit={canEdit} onAdd={onAdd} onLink={onLink} />
+          ))}
+        </TableBody>
+      </Table>
+    </Paper>
+  );
+});
+
+/** The latest `fn` behind a function that never changes, so the cards are not drawn again when the page passes a new one. */
+const useSteadyCallback = <A extends unknown[], R>(fn: (...args: A) => R) => {
+  const latest = useRef(fn);
+  useEffect(() => {
+    latest.current = fn;
+  }, [fn]);
+  return useCallback((...args: A) => latest.current(...args), []);
+};
+
+/**
  * The "Find and compare" tab: search every active vendor list, one card per product with its vendors cheapest
  * first, our stock once at the top, and a "list N days old" tag on prices from a list over 30 days old.
  */
@@ -280,8 +452,12 @@ const SearchPanel = ({ token, canEdit, activeVendorNames, brands, searchNonce, o
   const [total, setTotal] = useState(0);
   const [limit, setLimit] = useState(500);
   const [searching, setSearching] = useState(false);
-  const [rowQuantities, setRowQuantities] = useState<Record<number, string>>({});
+  const [shown, setShown] = useState(CARDS_STEP);
   const requestRef = useRef(0);
+  const moreRef = useRef<HTMLDivElement | null>(null);
+  const addOffer = useSteadyCallback(onAdd);
+  const linkOffers = useSteadyCallback(onLink);
+  const showHistory = useSteadyCallback(onHistory);
 
   // A removed list's vendor leaves the filter.
   useEffect(() => {
@@ -300,6 +476,7 @@ const SearchPanel = ({ token, canEdit, activeVendorNames, brands, searchNonce, o
       requestRef.current += 1;
       setResults([]);
       setTotal(0);
+      setShown(CARDS_STEP);
       setSearching(false);
       return;
     }
@@ -313,13 +490,20 @@ const SearchPanel = ({ token, canEdit, activeVendorNames, brands, searchNonce, o
           headers: { Authorization: `Bearer ${token}` },
         });
         if (requestId !== requestRef.current) return;
-        setResults(response.data.offers || []);
-        setTotal(response.data.total || 0);
-        setLimit(response.data.limit || 500);
+        const { data } = response;
+        // Drawn as a transition, so the search box keeps up with typing while the new cards are drawn.
+        startTransition(() => {
+          setResults(data.offers || []);
+          setTotal(data.total || 0);
+          setLimit(data.limit || 500);
+          setShown(CARDS_STEP);
+          setSearching(false);
+        });
       } catch (error) {
-        if (requestId === requestRef.current) toast.error(apiError(error, "Failed to search price lists."));
-      } finally {
-        if (requestId === requestRef.current) setSearching(false);
+        if (requestId === requestRef.current) {
+          toast.error(apiError(error, "Failed to search price lists."));
+          setSearching(false);
+        }
       }
     }, 300);
     return () => window.clearTimeout(timer);
@@ -327,18 +511,22 @@ const SearchPanel = ({ token, canEdit, activeVendorNames, brands, searchNonce, o
 
   const groups = useMemo(() => groupOffers(results), [results]);
   const searched = Boolean(searchQuery.trim() || vendorFilter.length > 0 || brandFilter.trim());
+  const more = moreCards(Math.min(shown, groups.length), groups.length);
+  const next = more ? more.next : null;
 
-  const add = async (offer: SearchOffer) => {
-    const raw = Number(rowQuantities[offer.id] || 1);
-    const quantity = Number.isFinite(raw) && raw > 0 ? Math.floor(raw) : 1;
-    if (await onAdd(offer.id, quantity)) {
-      setRowQuantities((prev) => {
-        const next = { ...prev };
-        delete next[offer.id];
-        return next;
-      });
-    }
-  };
+  // Scrolling near the last drawn card draws the next ones, so a long search still reads top to bottom.
+  useEffect(() => {
+    const element = moreRef.current;
+    if (!element || next === null || typeof IntersectionObserver === "undefined") return undefined;
+    const observer = new IntersectionObserver(
+      (entries) => {
+        if (entries.some((entry) => entry.isIntersecting)) startTransition(() => setShown(next));
+      },
+      { rootMargin: "800px 0px" }
+    );
+    observer.observe(element);
+    return () => observer.disconnect();
+  }, [next]);
 
   return (
     <Box>
@@ -394,122 +582,20 @@ const SearchPanel = ({ token, canEdit, activeVendorNames, brands, searchNonce, o
       </Box>
 
       <Stack spacing={2} sx={{ mt: 1.5 }}>
-        {groups.map((group) => (
-          <Paper
-            key={group.key}
-            data-price-card=""
-            elevation={1}
-            sx={{
-              overflow: "hidden",
-              borderRadius: 2,
-              border: 1,
-              borderColor: "grey.300",
-              borderTop: 4,
-              borderTopColor: group.ours.length > 0 ? "primary.main" : "warning.main",
-            }}
-          >
-            <CardHeading group={group} canEdit={canEdit} onLink={onLink} onHistory={onHistory} />
-            <Table size="small" sx={{ "& td": { borderBottom: 0, borderTop: 1, borderColor: "divider" } }}>
-              <TableBody>
-                {group.offers.map((offer) => {
-                  const best = isBestPrice(group, offer);
-                  const paid = lastPaidText(offer.price, offer.ours?.[0]);
-                  const change = priceChangeTag(offer);
-                  const matched = (offer.ours || []).length > 0;
-                  return (
-                    <TableRow key={offer.id}>
-                      <TableCell sx={{ width: "36%", pl: 2 }}>
-                        <Stack direction="row" spacing={0.5} alignItems="center" useFlexGap flexWrap="wrap">
-                          <Typography variant="body2" fontWeight={600}>
-                            {offer.vendorName}
-                          </Typography>
-                          {offer.linkId ? <Chip label="Linked by hand" size="small" variant="outlined" color="primary" /> : null}
-                          {offer.listDate && isStaleList(offer.listDate) ? (
-                            <Tooltip
-                              title={`${offer.vendorName}'s list was uploaded on ${new Date(offer.listDate).toLocaleDateString()}. Prices may have changed since.`}
-                            >
-                              <Chip
-                                label={`list ${listAgeDays(offer.listDate)} days old`}
-                                size="small"
-                                sx={{ bgcolor: "grey.200", color: "text.secondary", fontWeight: 600 }}
-                              />
-                            </Tooltip>
-                          ) : null}
-                          {canEdit && matched && (
-                            <Tooltip title={offer.linkId ? "Change or remove the link" : "Link to a different product of ours"}>
-                              <IconButton
-                                size="small"
-                                aria-label={`Change our product for ${offer.productName} from ${offer.vendorName}`}
-                                onClick={() => onLink([offer])}
-                              >
-                                <EditIcon fontSize="inherit" />
-                              </IconButton>
-                            </Tooltip>
-                          )}
-                        </Stack>
-                        <Typography variant="caption" color="text.secondary" component="div">
-                          <Dotted parts={[`“${offer.productName}”`, offer.upc ? <UpcLink upc={offer.upc} /> : "no UPC"]} />
-                        </Typography>
-                      </TableCell>
-                      <TableCell sx={{ width: "26%" }}>
-                        <Stack direction="row" spacing={1} alignItems="center">
-                          <Typography variant="body2" fontWeight={600}>
-                            {money(offer.price)}
-                          </Typography>
-                          {best && <Chip label="Best price" size="small" color="success" />}
-                        </Stack>
-                        {change && (
-                          <Tooltip title={change.detail}>
-                            <Typography
-                              variant="caption"
-                              component="div"
-                              fontWeight={600}
-                              data-price-change=""
-                              color={change.down ? "success.dark" : "error.main"}
-                              sx={{ width: "fit-content" }}
-                            >
-                              {change.text}
-                            </Typography>
-                          </Tooltip>
-                        )}
-                        {paid && (
-                          <Typography variant="caption" component="div" color="text.secondary">
-                            {paid.text}
-                          </Typography>
-                        )}
-                      </TableCell>
-                      <TableCell sx={{ width: "12%" }}>
-                        <Typography variant="body2" color="text.secondary">
-                          {offer.availableQty === null || offer.availableQty === undefined ? "-" : `${offer.availableQty} avail.`}
-                        </Typography>
-                      </TableCell>
-                      <TableCell sx={{ width: 110 }}>
-                        <TextField
-                          size="small"
-                          type="number"
-                          placeholder="1"
-                          disabled={!canEdit}
-                          inputProps={{ min: 1, step: 1, "aria-label": `Quantity of ${offer.productName} from ${offer.vendorName}` }}
-                          value={rowQuantities[offer.id] ?? ""}
-                          onChange={(event) => setRowQuantities((prev) => ({ ...prev, [offer.id]: event.target.value }))}
-                          onKeyDown={(event) => {
-                            if (event.key === "Enter" && canEdit) add(offer);
-                          }}
-                        />
-                      </TableCell>
-                      <TableCell align="right" sx={{ pr: 2 }}>
-                        <Button variant="contained" size="small" startIcon={<AddIcon />} disabled={!canEdit} onClick={() => add(offer)}>
-                          Add
-                        </Button>
-                      </TableCell>
-                    </TableRow>
-                  );
-                })}
-              </TableBody>
-            </Table>
-          </Paper>
+        {groups.slice(0, shown).map((group) => (
+          <ResultCard key={group.key} group={group} canEdit={canEdit} onAdd={addOffer} onLink={linkOffers} onHistory={showHistory} />
         ))}
       </Stack>
+      {more && (
+        <Stack ref={moreRef} data-more-cards="" direction="row" spacing={2} alignItems="center" justifyContent="center" sx={{ mt: 2 }}>
+          <Typography variant="body2" color="text.secondary">
+            {more.text}
+          </Typography>
+          <Button variant="outlined" onClick={() => setShown(more.next)}>
+            {more.button}
+          </Button>
+        </Stack>
+      )}
     </Box>
   );
 };

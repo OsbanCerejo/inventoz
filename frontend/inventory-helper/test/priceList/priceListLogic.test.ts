@@ -1,11 +1,13 @@
 // node --test "test/priceList/*.test.ts"
 // Price List screen rules (src/pages/priceList/priceListLogic.ts): similar vendor names, grouping search results by
-// product with the best price marked, the cart's notices, and (Dec 10) the Google Images link for a UPC.
+// product with the best price marked, the cart's notices, (Dec 10) the Google Images link for a UPC, and how many
+// search cards are drawn at a time.
 // Every vendor and item here is invented.
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import {
+  CARDS_STEP,
   cartNoticeText,
   exactVendor,
   googleImagesUrl,
@@ -13,6 +15,7 @@ import {
   imageSearchCode,
   isBestPrice,
   isSimilarVendorName,
+  moreCards,
   priceChange,
   similarVendors,
   type CartItem,
@@ -113,4 +116,14 @@ test("image search: a UPC-A missing its leading zero is searched as 12 digits; o
   assert.equal(googleImagesUrl("12345678905"), "https://www.google.com/search?tbm=isch&q=012345678905");
   assert.equal(googleImagesUrl("A&B 1"), "https://www.google.com/search?tbm=isch&q=A%26B1", "the code is encoded");
   assert.equal(googleImagesUrl(undefined), null);
+});
+
+test("a broad search draws 30 cards, then 30 more at a time, and says so until all are drawn", () => {
+  assert.equal(CARDS_STEP, 30);
+  assert.deepEqual(moreCards(30, 268), { text: "Showing 30 of 268 products.", button: "Show 30 more", next: 60 });
+  assert.deepEqual(moreCards(240, 268), { text: "Showing 240 of 268 products.", button: "Show 28 more", next: 268 });
+  assert.deepEqual(moreCards(30, 31), { text: "Showing 30 of 31 products.", button: "Show 1 more", next: 31 });
+  assert.equal(moreCards(30, 30), null, "exactly 30: nothing more to show");
+  assert.equal(moreCards(12, 12), null);
+  assert.equal(moreCards(0, 0), null, "no results");
 });

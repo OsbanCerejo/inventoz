@@ -76,7 +76,7 @@ test("why a product is on the Reorder list", () => {
 
 test("Reorder filters: words across SKU, brand, name and UPC, and only items a vendor has", () => {
   const rows = [
-    row({ sku: "RO-100", offers: [{ offerId: 1, vendorName: "Alder Supply", productName: "Rose", price: 17.25, availableQty: 6 }] }),
+    row({ sku: "RO-100", offers: [{ offerId: 1, vendorName: "Alder Supply", price: 17.25, availableQty: 6 }] }),
     row({ sku: "AMB-50", itemName: "Amber Night", upc: "012345678912" }),
   ];
   assert.deepEqual(filterReorder(rows, { text: "amber" }).map((r) => r.sku), ["AMB-50"]);
