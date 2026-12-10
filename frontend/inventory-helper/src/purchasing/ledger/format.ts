@@ -65,6 +65,7 @@ export const transactionStatus: Record<TransactionStatus, Status> = {
 export const METHODS: Array<{ value: string; label: string }> = [
   { value: "ach", label: "ACH" },
   { value: "wire", label: "Wire" },
+  { value: "bank_transfer", label: "Bank transfer" },
   { value: "check", label: "Check" },
   { value: "card", label: "Card" },
   { value: "zelle", label: "Zelle" },

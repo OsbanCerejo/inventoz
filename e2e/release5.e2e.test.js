@@ -104,18 +104,28 @@ test("the Receiving tab lists the invoice as ready; its page starts receiving wi
 
   await page.clickText("HLF-5001", { exact: true });
   await page.waitForText("Invoice HLF-5001");
-  await page.waitForText("Receiving creates these lines when it starts.");
+  // Dec 10: someone who can start receiving reads how to start, and that Verify all comes after (was "Receiving
+  // creates these lines when it starts.", still shown to people who can't start it).
+  await page.waitForText("Press Start receiving above first.");
   const preview = await P.rowsOf(page, LINES);
   assert.equal(preview.length, 3);
   assert.match(preview[0], /^E2E-CEDAR-50 Test Brand Cedar Mist 1\.7 oz \| 4 \| — \| Not started \| \$20\.00/);
   assert.match(preview[1], /^E2E-ROSE-100 line 1 of 2 Test Brand Rose Oud 3\.4 oz \| 2 \| — \| Not started \| \$38\.00/, "an admin sees costs");
   assert.match(preview[2], /^E2E-ROSE-100 line 2 of 2 .*\| 3 \| — \| Not started \| \$40\.00/);
 
+  // Dec 10: before Start receiving, Verify all is shown but can't be pressed yet, with a note saying why.
+  await page.waitForText("Press Start receiving above first. Then count each line, or use Verify all");
+  const early = await page.evaluate(`[...document.querySelectorAll('button')].filter((b) => b.textContent.trim().startsWith('Verify all not counted')).map((b) => [b.textContent.trim(), b.disabled])`);
+  assert.deepEqual(early, [["Verify all not counted (3)", true]]);
+
   await page.clickText("Start receiving", { exact: true });
   await drawerHas("When the counted lines are received");
   await P.clickIn(page, P.DRAWER, "Start receiving");
   await P.waitDrawerClosed(page);
   await page.waitForText("Count each line, then receive the counted lines.");
+  await page.waitForText("If every line matches the invoice, Verify all counts them all in one click.");
+  const verifyAll = await page.evaluate(`(() => { const b = [...document.querySelectorAll('button')].find((x) => x.textContent.trim() === 'Verify all not counted (3)'); return b && { disabled: b.disabled, main: b.classList.contains('MuiButton-contained') }; })()`);
+  assert.deepEqual(verifyAll, { disabled: false, main: true }, "nothing counted yet: Verify all is the main button");
   const started = await view();
   assert.equal(started.started, true);
   assert.equal(started.invoice.recordOnly, false);

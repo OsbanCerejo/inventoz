@@ -114,7 +114,7 @@ export function PaymentDrawer({ open, preset, onClose, onSaved }: { open: boolea
           <MoneyInput label="Amount paid" required value={amount} onChange={setAmount} />
           <DateInput label="Paid on" required value={date} onChange={setDate} />
           <SelectField label="Method" value={method} onChange={setMethod} options={METHODS} />
-          <TextInput label="Reference" value={reference} onChange={setReference} helperText="Check number, wire or ACH reference." />
+          <TextInput label="Reference" value={reference} onChange={setReference} helperText="Check number, or the wire, ACH or bank transfer reference." />
           <Box className="span">
             <TextInput label="Note" value={note} onChange={setNote} multiline minRows={2} />
           </Box>

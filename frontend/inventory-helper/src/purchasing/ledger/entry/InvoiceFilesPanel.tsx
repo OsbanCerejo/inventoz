@@ -19,12 +19,15 @@ import { useOpenReset } from "../../shared/useOpenReset";
 import { documentApi } from "../../vendors/vendorApi";
 import { fileSize } from "../../vendors/format";
 import type { PurchasingDocument } from "../../vendors/types";
-import { entryApi } from "./entryApi";
+import { entryApi, type InvoiceFileKind } from "./entryApi";
 
-const KINDS = [
+const KINDS: Array<{ value: InvoiceFileKind; label: string }> = [
   { value: "vendor_invoice", label: "Invoice file" },
   { value: "payment_proof", label: "Payment proof" },
+  { value: "packing_slip", label: "Packing slip" },
 ];
+/** The kinds the Invoice Tracker shows too (invoices/invoiceFiles.js); a packing slip is kept in Purchasing only. */
+const SHOWN_IN_TRACKER = new Set<string>(["vendor_invoice", "payment_proof"]);
 const kindLabel = (k: string) => KINDS.find((x) => x.value === k)?.label ?? k;
 // The Invoice Tracker takes these; Purchasing's private storage checks the content too.
 const ACCEPTED = ".pdf,.png,.jpg,.jpeg,.webp";
@@ -91,7 +94,7 @@ export function InvoiceFilesPanel({ invoiceId, archived }: { invoiceId: number; 
   return (
     <Panel
       title="Files"
-      subtitle="The invoice file and payment proofs. The Invoice Tracker shows the same files."
+      subtitle="The invoice file, payment proofs and packing slips. The Invoice Tracker shows the invoice file and payment proofs too."
       flush
       actions={
         mayWrite && (
@@ -119,7 +122,7 @@ export function InvoiceFilesPanel({ invoiceId, archived }: { invoiceId: number; 
                 columns={columns}
                 rowKey={(d) => d.id}
                 loading={files.loading && !files.data}
-                empty={mayWrite ? "No files yet. Add the vendor's invoice and any payment proofs here." : "No files."}
+                empty={mayWrite ? "No files yet. Add the vendor's invoice, payment proofs and packing slips here." : "No files."}
               />
             )}
           </>
@@ -130,7 +133,11 @@ export function InvoiceFilesPanel({ invoiceId, archived }: { invoiceId: number; 
         open={removing !== null}
         title="Remove file"
         subtitle={removing?.originalName}
-        description="The file is removed from this invoice here and in the Invoice Tracker. The file and the reason are kept for the history."
+        description={
+          removing && SHOWN_IN_TRACKER.has(removing.kind)
+            ? "The file is removed from this invoice here and in the Invoice Tracker. The file and the reason are kept for the history."
+            : "The file is removed from this invoice. The file and the reason are kept for the history."
+        }
         confirmLabel="Remove"
         danger
         reasonHelp="At least 5 characters. Kept in the invoice's history."
@@ -148,7 +155,7 @@ export function InvoiceFilesPanel({ invoiceId, archived }: { invoiceId: number; 
 
 function UploadFileDrawer({ open, invoiceId, onClose, onSaved }: { open: boolean; invoiceId: number; onClose: () => void; onSaved: () => void }) {
   const [file, setFile] = useState<File | null>(null);
-  const [kind, setKind] = useState<"" | "vendor_invoice" | "payment_proof">("");
+  const [kind, setKind] = useState<"" | InvoiceFileKind>("");
   const [progress, setProgress] = useState<number | null>(null);
   const [error, setError] = useState<ApiError | null>(null);
   useOpenReset(open, () => {
@@ -212,6 +219,11 @@ function UploadFileDrawer({ open, invoiceId, onClose, onSaved }: { open: boolean
         {kind === "vendor_invoice" && (
           <Typography variant="caption" sx={{ color: tokens.color.muted }}>
             The Invoice Tracker shows the newest invoice file. Earlier ones stay listed here.
+          </Typography>
+        )}
+        {kind === "packing_slip" && (
+          <Typography variant="caption" sx={{ color: tokens.color.muted }}>
+            The packing slip that came with the shipment. It is kept here only; the Invoice Tracker doesn&apos;t show it.
           </Typography>
         )}
         {busy && <LinearProgress variant="determinate" value={Math.round((progress ?? 0) * 100)} aria-label="Upload progress" />}

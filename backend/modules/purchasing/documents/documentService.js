@@ -29,7 +29,8 @@ const SENSITIVITY_BY_KIND = Object.freeze({
   credit_memo: "financial",
   remittance: "financial",
 });
-const NORMAL_KINDS = ["contract", "price_list", "catalog", "certificate", "correspondence", "photo", "other"];
+// packing_slip: the shipment's packing slip, filed under its invoice (Dec 10). Not shown in the Invoice Tracker.
+const NORMAL_KINDS = ["contract", "price_list", "catalog", "certificate", "correspondence", "photo", "packing_slip", "other"];
 const DOCUMENT_KINDS = Object.freeze([...Object.keys(SENSITIVITY_BY_KIND), ...NORMAL_KINDS]);
 
 /** w9, tax → tax; banking_instructions → banking; credit, statement, invoice, payment documents → financial; others → normal. */

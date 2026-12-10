@@ -25,6 +25,8 @@ export interface EntryLine {
 
 /** The fields locked once receiving has started (decision R4-4). */
 export type LockedField = "vendor" | "items" | "shipmentStatus" | "itemCheckStatus";
+/** The kinds of file an invoice's Files panel adds. The Invoice Tracker shows only the first two. */
+export type InvoiceFileKind = "vendor_invoice" | "payment_proof" | "packing_slip";
 
 export interface EntryInvoice {
   id: number;
@@ -101,6 +103,6 @@ export const entryApi = {
     post<{ billTotal: BillTotal | null }>(`/invoices/${id}/total-check`, body),
   /** The invoice's files in private storage (its invoice file and payment proofs). */
   files: (id: number) => get<DocumentList>(`/documents?ownerType=invoice&ownerId=${id}`),
-  uploadFile: (id: number, file: File, kind: "vendor_invoice" | "payment_proof", onProgress?: (fraction: number) => void) =>
+  uploadFile: (id: number, file: File, kind: InvoiceFileKind, onProgress?: (fraction: number) => void) =>
     documentApi.upload({ file, ownerType: "invoice", ownerId: id, kind }, onProgress),
 };

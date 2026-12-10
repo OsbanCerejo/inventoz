@@ -181,6 +181,7 @@ test("pay this invoice: the payment form opens filled in for it, and the invoice
   const code = (await admin.get(`/vendors/${vendorId}`)).vendorCode;
   assert.ok(code, "the vendor has a code");
   assert.deepEqual(values, { amount: "100.00", apply: "100.00", vendor: `${VENDOR} (${code})` });
+  await P.selectIn(page, P.DRAWER, "Method", "Bank transfer"); // Dec 10
   await inDrawer(`Record ${P.money(10000)}`);
   await P.waitDrawerClosed(page);
   await waitKpi("Open", P.money(0));
@@ -192,6 +193,7 @@ test("pay this invoice: the payment form opens filled in for it, and the invoice
   assert.equal(payments.total, 1);
   assert.equal(payments.items[0].amountCents, 10000);
   assert.equal(payments.items[0].appliedCents, 10000);
+  assert.equal(payments.items[0].method, "bank_transfer");
   txn.first = payments.items[0].id;
   const rows = await P.rowsOf(page, "Payments and credits applied");
   assert.ok(rows[0].includes(d.applications[0].transactionNumber) && rows[0].includes(P.money(10000)) && rows[0].includes("Applied"), rows[0]);

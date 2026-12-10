@@ -353,3 +353,21 @@ test("Purchasing's documents API and the Invoice Tracker show the same files; th
   assert.equal((await script("--verify", "--uploads-dir", OLD)).exitCode, 0, "copies removed on purpose after the opening are not problems");
   assert.deepEqual(await opening().verify(), []);
 });
+
+test("Dec 10: a packing slip is filed under the invoice in Purchasing only; the Invoice Tracker's files don't change", async () => {
+  const before = (await itCall("GET", `/${inv.b}`)).body;
+  const up = await send("/documents", "file", [{ content: PDF("packing slip b"), type: "application/pdf", name: "packing slip B.pdf" }], {
+    base: api.base,
+    prefix: "/api/purchasing",
+    extra: { ownerType: "invoice", ownerId: inv.b, kind: "packing_slip" },
+  });
+  assert.equal(up.status, 201, JSON.stringify(up.body));
+  assert.equal(up.body.document.kind, "packing_slip");
+  assert.equal(up.body.document.sensitivity, "normal");
+  assert.ok((await docs(inv.b)).some((d) => d.id === up.body.document.id && !d.deletedAt), "Purchasing lists it with the invoice's files");
+
+  const after = (await itCall("GET", `/${inv.b}`)).body;
+  assert.equal(after.invoiceAttachmentAvailable, before.invoiceAttachmentAvailable);
+  assert.equal(after.invoiceAttachmentOriginalName, before.invoiceAttachmentOriginalName);
+  assert.deepEqual(after.paymentProofs.map((p) => p.id), before.paymentProofs.map((p) => p.id), "not a payment proof");
+});

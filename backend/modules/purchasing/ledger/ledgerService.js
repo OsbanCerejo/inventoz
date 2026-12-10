@@ -41,7 +41,8 @@ const {
   shapeHold,
 } = require("./core");
 
-const METHODS = ["ach", "wire", "check", "card", "zelle", "cash", "other"];
+// bank_transfer: added Dec 10 (migration 140 widens the vt_method check to match).
+const METHODS = ["ach", "wire", "check", "card", "zelle", "cash", "other", "bank_transfer"];
 const HOLD_REASONS = ["missing", "damaged", "price", "disputed_total", "pending_credit", "pending_approval", "other"];
 const NUMBER_PREFIX = { payment: "PAY", credit_memo: "CR", refund: "RF", legacy_settlement: "LS" };
 

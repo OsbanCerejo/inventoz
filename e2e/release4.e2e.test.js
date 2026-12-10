@@ -213,7 +213,7 @@ test("R4-3: archive is refused while a payment is on the invoice; without one, a
 
 test("R4-5: an invoice file added in Purchasing is the Invoice Tracker's invoice file; removing it removes it there too", async () => {
   await page.goto(`${stack.appUrl}/purchasing/invoices/${newId}`);
-  await page.waitForText("The invoice file and payment proofs.");
+  await page.waitForText("The invoice file, payment proofs and packing slips.");
   await page.clickText("Add file", { exact: true });
   await page.waitFor(`!!document.querySelector(${js(P.DRAWER)})`, { label: "the add-file panel" });
   await P.selectIn(page, P.DRAWER, "Kind", "Invoice file");
@@ -234,6 +234,31 @@ test("R4-5: an invoice file added in Purchasing is the Invoice Tracker's invoice
   await page.waitFor("(() => { const t = [...document.querySelectorAll('table')].find((x) => x.getAttribute('aria-label') === 'Files'); return t && !t.innerText.includes('lps-4001.pdf'); })()", { label: "the file gone" });
   inTracker = await admin.app("GET", `/invoice-tracker/${newId}`);
   assert.equal(inTracker.invoiceAttachmentAvailable, false);
+});
+
+test("Dec 10: a packing slip is added under Kind \"Packing slip\" and stays out of the Invoice Tracker", async () => {
+  await page.goto(`${stack.appUrl}/purchasing/invoices/${newId}`);
+  await page.waitForText("The invoice file, payment proofs and packing slips.");
+  await page.clickText("Add file", { exact: true });
+  await page.waitFor(`!!document.querySelector(${js(P.DRAWER)})`, { label: "the add-file panel" });
+  await P.selectIn(page, P.DRAWER, "Kind", "Packing slip");
+  await page.waitForText("It is kept here only; the Invoice Tracker doesn't show it.");
+  await P.chooseFile(page, "File", { name: "lps-4001-packing.pdf", type: "application/pdf", content: "%PDF-1.4\n% LPS-4001 packing slip\n%%EOF\n" });
+  await P.clickIn(page, P.DRAWER, "Add file");
+  await P.waitDrawerClosed(page);
+  await page.waitFor("(() => { const t = [...document.querySelectorAll('table')].find((x) => x.getAttribute('aria-label') === 'Files'); return t && t.innerText.includes('lps-4001-packing.pdf'); })()", { label: "the packing slip listed" });
+  const rows = await P.rowsOf(page, "Files");
+  assert.ok(rows.some((r) => r.includes("lps-4001-packing.pdf") && r.includes("Packing slip")), rows.join("\n"));
+  const inTracker = await admin.app("GET", `/invoice-tracker/${newId}`);
+  assert.equal(inTracker.invoiceAttachmentAvailable, false, "not the Invoice Tracker's invoice file");
+  assert.ok(!inTracker.paymentProofs.some((p) => p.originalName === "lps-4001-packing.pdf"), "not a payment proof");
+  await shot("dec10-packing-slip");
+
+  await P.clickInRow(page, "Files", "lps-4001-packing.pdf", "Remove lps-4001-packing.pdf");
+  await page.waitForText("The file is removed from this invoice. The file and the reason are kept for the history.");
+  await P.fillIn(page, P.DRAWER, "Reason", "test file, not needed");
+  await P.clickIn(page, P.DRAWER, "Remove");
+  await P.waitDrawerClosed(page);
 });
 
 test("the Invoice Tracker asks before adding a vendor with a similar name, and after receiving locks only some fields", async () => {

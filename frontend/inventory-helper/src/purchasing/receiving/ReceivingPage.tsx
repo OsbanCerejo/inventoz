@@ -254,12 +254,22 @@ export default function ReceivingPage() {
 
         <Panel
           title="Lines"
-          subtitle={v.started ? "Count each line, then receive the counted lines. A line can be counted again until it is received." : "Receiving creates these lines when it starts."}
+          subtitle={
+            v.started
+              ? "Count each line, then receive the counted lines. If every line matches the invoice, Verify all counts them all in one click. A line can be counted again until it is received."
+              : canStart
+                ? "Press Start receiving above first. Then count each line, or use Verify all to count every line at its invoiced quantity in one click."
+                : "Receiving creates these lines when it starts."
+          }
           actions={
-            canWrite && v.started ? (
+            canStart && !v.started ? (
+              <Button size="small" variant="outlined" disabled>
+                Verify all not counted ({v.lines.length})
+              </Button>
+            ) : canWrite && v.started ? (
               <>
                 {notCounted.length > 0 && (
-                  <Button size="small" variant="outlined" onClick={() => setOpen("verifyAll")}>
+                  <Button size="small" variant={counted.length > 0 ? "outlined" : "contained"} onClick={() => setOpen("verifyAll")}>
                     Verify all not counted ({notCounted.length})
                   </Button>
                 )}

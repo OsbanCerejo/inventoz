@@ -87,7 +87,8 @@ test("sensitivity follows the kind", () => {
   assert.equal(s("tax"), "tax");
   assert.equal(s("banking_instructions"), "banking");
   ["credit_application", "credit_agreement", "statement", "vendor_invoice", "payment_proof", "credit_memo", "remittance"].forEach((k) => assert.equal(s(k), "financial", k));
-  ["contract", "price_list", "catalog", "other"].forEach((k) => assert.equal(s(k), "normal", k));
+  ["contract", "price_list", "catalog", "packing_slip", "other"].forEach((k) => assert.equal(s(k), "normal", k));
+  assert.ok(documentsPublic.DOCUMENT_KINDS.includes("packing_slip"), "a packing slip is an accepted kind (Dec 10)");
   assert.equal(documentsPublic.resolveDocumentRoot({}), path.resolve(__dirname, "..", "..", "..", "uploads", ".purchasing-private"));
 });
 

@@ -137,6 +137,7 @@ export const DOCUMENT_KINDS: Array<{ value: string; label: string; sensitivity: 
   { value: "certificate", label: "Certificate", sensitivity: "normal" },
   { value: "correspondence", label: "Correspondence", sensitivity: "normal" },
   { value: "photo", label: "Photo", sensitivity: "normal" },
+  { value: "packing_slip", label: "Packing slip", sensitivity: "normal" },
   { value: "credit_application", label: "Credit application", sensitivity: "financial" },
   { value: "credit_agreement", label: "Credit agreement", sensitivity: "financial" },
   { value: "statement", label: "Statement", sensitivity: "financial" },
