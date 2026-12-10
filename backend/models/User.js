@@ -29,7 +29,7 @@ module.exports = (sequelize, DataTypes) => {
       allowNull: false
     },
     role: {
-      type: DataTypes.ENUM('admin', 'listing', 'packing', 'warehouse_l1', 'warehouse_l2', 'accounts', 'data_entry'),
+      type: DataTypes.ENUM('admin', 'listing', 'packing', 'warehouse_l1', 'warehouse_l2', 'accounts'),
       defaultValue: 'listing'
     },
     isActive: {
@@ -73,16 +73,6 @@ module.exports = (sequelize, DataTypes) => {
     },
     lunchModeEndsAt: {
       type: DataTypes.DATE,
-      allowNull: true,
-      defaultValue: null,
-    },
-    data_entry_brands: {
-      type: DataTypes.JSON,
-      allowNull: true,
-      defaultValue: null,
-    },
-    data_entry_categories: {
-      type: DataTypes.JSON,
       allowNull: true,
       defaultValue: null,
     },

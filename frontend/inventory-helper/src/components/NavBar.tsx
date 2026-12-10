@@ -98,7 +98,6 @@ function NavBar() {
     { key: 'tiktok-fulfillment-tool', permissionKey: 'tiktokFulfillment', label: 'TikTok Fulfillment', path: '/tiktok-fulfillment' },
     { key: 'label-generator-tool', permissionKey: 'labelGenerator', label: 'Label Generator', path: '/label-generator' },
     { key: 'brands-tool', permissionKey: 'brands', label: 'Brands', path: '/brands' },
-    { key: 'settings-tool', permissionKey: 'settings', label: 'Settings', path: '/settings' },
     { key: 'sku-merge-tool', permissionKey: 'skuMerge', label: 'SKU Merge', path: '/sku-merge' },
     { key: 'audit-log-tool', permissionKey: 'auditLog', label: 'Audit Log', path: '/audit-log', adminOnly: true },
     { key: 'packing-tool', permissionKey: 'packing', label: 'Packing', path: '/orders/packingMode' },

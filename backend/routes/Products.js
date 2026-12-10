@@ -1,6 +1,6 @@
 const express = require("express");
 const router = express.Router();
-const { Products, ProductDetails, ProductHistory, StockUpdateHistory, Logs, HbaOrder, HbaOrderItem, SkuSalesSummary, Settings, sequelize, FragranceNote, ProductFragranceNote } = require("../models");
+const { Products, ProductDetails, ProductHistory, StockUpdateHistory, Logs, HbaOrder, HbaOrderItem, SkuSalesSummary, sequelize, FragranceNote, ProductFragranceNote } = require("../models");
 const Sequelize = require("sequelize");
 const Op = Sequelize.Op;
 const StockUpdateService = require("../Services/StockUpdateService");
@@ -712,23 +712,6 @@ router.post("/hba/submit-order", async (req, res) => {
   }
 });
 
-// GET distinct brands and categories (used by admin to configure data entry scope)
-router.get('/filter-options', auth, async (req, res) => {
-  try {
-    const [brands, categories] = await Promise.all([
-      Products.findAll({ attributes: [[Sequelize.fn('DISTINCT', Sequelize.col('brand')), 'brand']], where: { brand: { [Op.not]: null } }, order: [['brand', 'ASC']], raw: true }),
-      Products.findAll({ attributes: [[Sequelize.fn('DISTINCT', Sequelize.col('category')), 'category']], where: { category: { [Op.not]: null } }, order: [['category', 'ASC']], raw: true }),
-    ]);
-    res.json({
-      brands: brands.map(r => r.brand).filter(Boolean),
-      categories: categories.map(r => r.category).filter(Boolean),
-    });
-  } catch (err) {
-    console.error('Error fetching filter options:', err);
-    res.status(500).json({ error: 'Failed to fetch filter options' });
-  }
-});
-
 router.get("/list", auth, checkPermission('products', 'view'), async (req, res) => {
   try {
     const page = Math.max(1, Number(req.query.page) || 1);
@@ -803,13 +786,6 @@ router.get("/list", auth, checkPermission('products', 'view'), async (req, res) 
         ? { brand: { [Op.in]: filters.brands.split(',').map(b => b.trim()).filter(Boolean) } }
         : null,
       typeWhereClause,
-      // Server-enforced data entry scope — always applied regardless of frontend params
-      req.user.data_entry_brands?.length > 0
-        ? { brand: { [Op.in]: req.user.data_entry_brands } }
-        : null,
-      req.user.data_entry_categories?.length > 0
-        ? { category: { [Op.in]: req.user.data_entry_categories } }
-        : null,
     ].filter(Boolean);
 
     const where = whereClauses.length ? { [Op.and]: whereClauses } : {};
@@ -1636,34 +1612,6 @@ router.get('/salesSummary/:sku', auth, checkPermission('products', 'view'), asyn
   }
 });
 
-// ── Data Entry Config (admin only) ───────────────────────────────────────────
-
-const DATA_ENTRY_ELIGIBLE_FIELDS = [
-  'image', 'brand', 'itemName', 'alternativeSku', 'upc',
-  'location', 'sizeOz', 'sizeMl', 'strength', 'shade',
-  'category', 'type', 'formulation', 'batch', 'verified', 'listed',
-  'fragranceNotes', 'retailPrice', 'dupeOf',
-];
-
-router.get('/data-entry/config', auth, async (req, res) => {
-  try {
-    const settings = await Settings.findOne({ where: { id: 1 } });
-    const enabledFields = settings?.data_entry_fields || [];
-    const payload = { enabledFields };
-    // Only admins see the full eligible field list (used by Settings page)
-    if (req.user.role === 'admin') {
-      payload.eligibleFields = DATA_ENTRY_ELIGIBLE_FIELDS;
-    }
-    // Include this user's data entry scope (brand/category restrictions)
-    payload.allowedBrands = req.user.data_entry_brands || [];
-    payload.allowedCategories = req.user.data_entry_categories || [];
-    res.json(payload);
-  } catch (err) {
-    console.error('Error fetching data entry config:', err);
-    res.status(500).json({ error: 'Failed to fetch data entry config' });
-  }
-});
-
 // Escape MySQL LIKE special characters so user input is treated as a literal string
 const escapeLike = (s) => s.replace(/\\/g, '\\\\').replace(/%/g, '\\%').replace(/_/g, '\\_');
 
@@ -1798,83 +1746,6 @@ router.get('/search/by-dupe', auth, checkPermission('priceScanner', 'view'), asy
   } catch (err) {
     console.error('Search by dupe error:', err);
     res.status(500).json({ error: 'Failed to search by dupe' });
-  }
-});
-
-router.put('/data-entry/config', auth, async (req, res) => {
-  try {
-    if (req.user.role !== 'admin') {
-      return res.status(403).json({ error: 'Admin only' });
-    }
-    const { enabledFields } = req.body;
-    if (!Array.isArray(enabledFields)) {
-      return res.status(400).json({ error: 'enabledFields must be an array' });
-    }
-    const sanitized = enabledFields.filter(f => DATA_ENTRY_ELIGIBLE_FIELDS.includes(f));
-    await Settings.update({ data_entry_fields: sanitized }, { where: { id: 1 } });
-    res.json({ enabledFields: sanitized });
-  } catch (err) {
-    console.error('Error updating data entry config:', err);
-    res.status(500).json({ error: 'Failed to update data entry config' });
-  }
-});
-
-// ── Data Entry — save allowed fields for a SKU ────────────────────────────────
-
-router.put('/data-entry', auth, checkPermission('products', 'dataEntry'), async (req, res) => {
-  try {
-    const { sku, ...incoming } = req.body;
-    if (!sku) return res.status(400).json({ error: 'sku is required' });
-
-    // Enforce data entry scope server-side
-    const scopeBrands = req.user.data_entry_brands;
-    const scopeCategories = req.user.data_entry_categories;
-    if (scopeBrands?.length > 0 || scopeCategories?.length > 0) {
-      const product = await Products.findOne({ where: { sku }, attributes: ['brand', 'category'] });
-      if (!product) return res.status(404).json({ error: 'Product not found' });
-      if (scopeBrands?.length > 0 && !scopeBrands.includes(product.brand)) {
-        return res.status(403).json({ error: 'Product is outside your allowed brands' });
-      }
-      if (scopeCategories?.length > 0 && !scopeCategories.includes(product.category)) {
-        return res.status(403).json({ error: 'Product is outside your allowed categories' });
-      }
-    }
-
-    const settings = await Settings.findOne({ where: { id: 1 } });
-    const enabledFields = settings?.data_entry_fields || [];
-    if (enabledFields.length === 0) {
-      return res.status(400).json({ error: 'No fields are configured for data entry' });
-    }
-
-    const SPECIAL_FIELDS = new Set(['fragranceNotes', 'dupeOf']);
-    const DETAILS_FIELDS = new Set(['dupeOf']);
-    const updatePayload = {};
-    const detailsPayload = {};
-
-    for (const field of enabledFields) {
-      if (SPECIAL_FIELDS.has(field)) {
-        if (DETAILS_FIELDS.has(field) && incoming[field] !== undefined) {
-          detailsPayload[field] = incoming[field];
-        }
-        continue;
-      }
-      if (incoming[field] !== undefined) {
-        updatePayload[field] = incoming[field];
-      }
-    }
-
-    if (Object.keys(updatePayload).length > 0) {
-      await Products.update(updatePayload, { where: { sku } });
-    }
-
-    if (Object.keys(detailsPayload).length > 0) {
-      await ProductDetails.upsert({ sku, ...detailsPayload });
-    }
-
-    res.json({ success: true });
-  } catch (err) {
-    console.error('Error in data entry save:', err);
-    res.status(500).json({ error: 'Failed to save data entry' });
   }
 });
 

@@ -36,7 +36,7 @@ const UserForm: React.FC<UserFormProps> = ({ user, onSubmit, onCancel }) => {
   const [errors, setErrors] = useState<Record<string, string>>({});
   const [isSubmitting, setIsSubmitting] = useState(false);
 
-  const roles: User['role'][] = ['admin', 'listing', 'packing', 'warehouse_l1', 'warehouse_l2', 'accounts', 'data_entry'];
+  const roles: User['role'][] = ['admin', 'listing', 'packing', 'warehouse_l1', 'warehouse_l2', 'accounts'];
 
   const getRoleDisplayName = (role: User['role']) => {
     switch (role) {
@@ -46,7 +46,6 @@ const UserForm: React.FC<UserFormProps> = ({ user, onSubmit, onCancel }) => {
       case 'warehouse_l1': return 'Warehouse L1';
       case 'warehouse_l2': return 'Warehouse L2';
       case 'accounts':    return 'Accounts';
-      case 'data_entry':  return 'Data Entry';
       default:            return role;
     }
   };

@@ -19,11 +19,6 @@ module.exports = (sequelize, DataTypes) => {
       allowNull: false,
       defaultValue: '1234'
     },
-    data_entry_fields: {
-      type: DataTypes.JSON,
-      allowNull: true,
-      defaultValue: null,
-    },
   }, {
     sequelize,
     modelName: 'Settings',

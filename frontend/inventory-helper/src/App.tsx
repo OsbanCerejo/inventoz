@@ -42,7 +42,6 @@ import LowStock from "./pages/LowStock";
 import InventoryChecklist from "./pages/InventoryChecklist";
 import DailyChecklist from "./pages/DailyChecklist";
 import Brands from "./pages/Brands";
-import Settings from "./pages/Settings";
 import SkuMerge from "./pages/SkuMerge";
 import AuditLog from "./pages/AuditLog";
 import { AuthProvider } from "./context/AuthContext";
@@ -526,14 +525,6 @@ function AppContent() {
               element={
                 <ProtectedRoute resource="brands" action="view" menuItem="brands">
                   <Brands />
-                </ProtectedRoute>
-              }
-            />
-            <Route
-              path="/settings"
-              element={
-                <ProtectedRoute menuItem="settings">
-                  <Settings />
                 </ProtectedRoute>
               }
             />

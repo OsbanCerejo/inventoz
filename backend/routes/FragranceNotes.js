@@ -40,8 +40,7 @@ router.get('/product/:sku', auth, checkPermission('products', 'view'), async (re
 // Body: { top: [string], middle: [string], base: [string] }
 router.put('/product/:sku', auth, async (req, res) => {
   const canEdit = await PermissionService.hasResourceAction(req.user, 'products', 'edit').catch(() => false);
-  const canDataEntry = await PermissionService.hasResourceAction(req.user, 'products', 'dataEntry').catch(() => false);
-  if (!canEdit && !canDataEntry) {
+  if (!canEdit) {
     return res.status(403).json({ error: 'Access denied' });
   }
   return putFragranceNotes(req, res);
