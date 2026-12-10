@@ -13,6 +13,7 @@ import {
   plural,
   type CartItem,
   type DashboardResponse,
+  type OfferGroup,
   type SearchOffer,
   type UploadSummary,
   type VendorOption,
@@ -20,11 +21,12 @@ import {
 import { apiError } from "./priceList/apiError";
 import CartPanel from "./priceList/CartPanel";
 import LinkProductDialog from "./priceList/LinkProductDialog";
+import PriceHistoryDialog from "./priceList/PriceHistoryDialog";
 import ReorderPanel from "./priceList/ReorderPanel";
 import SearchPanel from "./priceList/SearchPanel";
 import VendorListsPanel from "./priceList/VendorListsPanel";
 
-type TabId = "reorder" | "search" | "cart" | "lists";
+type TabId = "search" | "reorder" | "cart" | "lists";
 
 type AddResponse = DashboardResponse & { warning?: string | null; message?: string };
 
@@ -36,21 +38,24 @@ const TabLabel = ({ text, count, color }: { text: string; count: string | null; 
 );
 
 /**
- * The Price List page (layout A, Dec 9 2026): four tabs, one task each. Reorder (opens first) says what to buy and
- * adds every ticked row at once; Find and compare searches the vendor lists; Cart is the shared team cart; Vendor
- * lists is where lists are uploaded. The cart's size and total stay in the header on every tab.
+ * The Price List page (layout A, Dec 9 2026): four tabs, one task each. Find and compare (opens first, since Dec 10)
+ * searches the vendor lists; Reorder says what to buy and adds every ticked row at once (its count is worked out
+ * quietly after the page opens); Cart is the shared team cart; Vendor lists is where lists are uploaded. The cart's
+ * size and total stay in the header on every tab.
  */
 const PriceList = () => {
   const { token, hasPermission } = useAuth();
   const authHeaders = { Authorization: `Bearer ${token}` };
-  const [tab, setTab] = useState<TabId>("reorder");
+  const [tab, setTab] = useState<TabId>("search");
   const [loading, setLoading] = useState(true);
   const [uploads, setUploads] = useState<UploadSummary[]>([]);
   const [vendors, setVendors] = useState<VendorOption[]>([]);
   const [brands, setBrands] = useState<string[]>([]);
   const [cartItems, setCartItems] = useState<CartItem[]>([]);
   const [searchNonce, setSearchNonce] = useState(0);
-  const [linkOffer, setLinkOffer] = useState<SearchOffer | null>(null);
+  // The vendor items "Link to our product" is open for: one line, or every vendor's item on a card not matched yet.
+  const [linkOffers, setLinkOffers] = useState<SearchOffer[] | null>(null);
+  const [historyGroup, setHistoryGroup] = useState<OfferGroup | null>(null);
   const [reorderTotal, setReorderTotal] = useState<number | null>(null);
   const firstLoad = useRef(true);
 
@@ -69,7 +74,7 @@ const PriceList = () => {
       setLoading(true);
       const response = await axios.get<DashboardResponse>(getApiUrl("api/price-list/dashboard"), { headers: authHeaders });
       applySummary(response.data);
-      // With no vendor list yet there is nothing to reorder from: start where lists are uploaded.
+      // With no vendor list yet there is nothing to search: start where lists are uploaded.
       if (firstLoad.current && (response.data.uploads || []).length === 0) setTab("lists");
       firstLoad.current = false;
     } catch (error) {
@@ -176,23 +181,13 @@ const PriceList = () => {
             allowScrollButtonsMobile
             sx={{ mb: 2, borderBottom: 1, borderColor: "divider", "& .MuiTab-root": { fontWeight: 700 } }}
           >
-            <Tab value="reorder" label={<TabLabel text="Reorder" count={reorderTotal ? String(reorderTotal) : null} color="error" />} />
             <Tab value="search" label="Find and compare" />
+            <Tab value="reorder" label={<TabLabel text="Reorder" count={reorderTotal ? String(reorderTotal) : null} color="error" />} />
             <Tab value="cart" label={<TabLabel text="Cart" count={cartItems.length ? String(cartItems.length) : null} color="primary" />} />
             <Tab value="lists" label={<TabLabel text="Vendor lists" count={staleCount ? `${staleCount} old` : null} color="warning" />} />
           </Tabs>
 
           {/* Every tab stays mounted (hidden), so a search, ticks or a chosen file survive switching tabs. */}
-          <Box role="tabpanel" hidden={tab !== "reorder"}>
-            <ReorderPanel
-              token={token}
-              canEdit={canEdit}
-              cartKey={cartKey}
-              active={tab === "reorder"}
-              onAddMany={addMany}
-              onTotal={setReorderTotal}
-            />
-          </Box>
           <Box role="tabpanel" hidden={tab !== "search"}>
             <SearchPanel
               token={token}
@@ -201,7 +196,18 @@ const PriceList = () => {
               brands={brands}
               searchNonce={searchNonce}
               onAdd={addOffer}
-              onLink={setLinkOffer}
+              onLink={setLinkOffers}
+              onHistory={setHistoryGroup}
+            />
+          </Box>
+          <Box role="tabpanel" hidden={tab !== "reorder"}>
+            <ReorderPanel
+              token={token}
+              canEdit={canEdit}
+              cartKey={cartKey}
+              active={tab === "reorder"}
+              onAddMany={addMany}
+              onTotal={setReorderTotal}
             />
           </Box>
           <Box role="tabpanel" hidden={tab !== "cart"}>
@@ -223,11 +229,12 @@ const PriceList = () => {
       </Card>
 
       <LinkProductDialog
-        offer={linkOffer}
+        offers={linkOffers}
         token={token}
-        onClose={() => setLinkOffer(null)}
+        onClose={() => setLinkOffers(null)}
         onChanged={() => setSearchNonce((n) => n + 1)}
       />
+      <PriceHistoryDialog group={historyGroup} token={token} onClose={() => setHistoryGroup(null)} />
     </Box>
   );
 };

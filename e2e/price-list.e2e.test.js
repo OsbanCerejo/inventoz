@@ -6,8 +6,12 @@
 // lines ("was $", "Not on latest list") and never locks the cart.
 // Step 2: each offer shows our product (stock, sales, last price paid); an unmatched item is linked to our
 // product by hand; the Reorder tab lists what to buy with the cheapest offer, minus what the cart holds.
-// Layout A: four tabs (Reorder first; Vendor lists first while there are no lists), the cart in the header, one search
-// card per product, ticked Reorder rows added in one go, and lists over 30 days old marked.
+// Layout A: four tabs (Find and compare first since Dec 10, Reorder's count worked out quietly; Vendor lists first while
+// there are no lists), the cart in the header, one search card per product, ticked Reorder rows added in one go, and
+// lists over 30 days old marked. Dec 10: every UPC opens Google Images, a card that isn't matched has one link button
+// under its tag (for every vendor's item on it), our photo opens on click, and old prices are tagged on the card.
+// Vendor price history (Dec 10): a vendor line whose new list changed the price says "↓ $0.60 since <date>", and a
+// card's "Price history" shows each vendor's prices over time (graph and table) with what we paid.
 // Every vendor, product and item here is invented.
 
 const { test, before, after } = require("node:test");
@@ -197,7 +201,22 @@ test("search compares vendors cheapest first and marks the best price", async ()
   assert.ok(offerRows[1].startsWith("Alder Supply") && !offerRows[1].includes("Best price"), offerRows[1]);
   // The heading uses the first vendor's item name, and that vendor's line still shows its own name too.
   assert.ok(offerRows[0].includes("“Rose Oud 100ml” · UPC 012345678905"), offerRows[0]);
+  // Every UPC on the card opens Google Images for the full 12-digit code, in a new tab.
+  const upcLinks = await page.evaluate(
+    "[...document.querySelector('[role=tabpanel]:not([hidden]) [data-price-card]').querySelectorAll('a[data-upc-link]')].map((a) => [a.href, a.target, a.rel])"
+  );
+  assert.equal(upcLinks.length, 3, "the heading and both vendor lines");
+  upcLinks.forEach((link) =>
+    assert.deepEqual(link, ["https://www.google.com/search?tbm=isch&q=012345678905", "_blank", "noopener noreferrer"])
+  );
+  // Linking is one button under the "Not matched" tag, for both vendors' items; no link button on the lines.
+  assert.ok(offerRows.every((row) => !row.includes("Link to our product")), JSON.stringify(offerRows));
   await page.screenshot(path.join(__dirname, ".build", "price-list-search.png"));
+  await page.evaluate("document.querySelector('[aria-label=\"Link Rose Oud 100ml to our product\"]').click()");
+  await page.waitForText("2 vendors' items: Northwind Fragrance Supply, Alder Supply");
+  await page.waitForText("It's remembered for each of these vendors' items (Northwind Fragrance Supply, Alder Supply)");
+  await page.clickText("Cancel");
+  await page.waitFor("!document.querySelector('[role=dialog]')", { label: "link dialog closed" });
 });
 
 test("a vendor's new list goes straight in, updates only its cart lines, and the cart stays open", async () => {
@@ -298,12 +317,36 @@ test("offers show our stock, an item is linked by hand, and Reorder suggests wha
   assert.ok(roseRows.length === 2 && roseRows.every((r) => r.includes("“Rose Oud 100ml” · UPC 012345678905")), JSON.stringify(roseRows));
   await page.waitForText("Last paid $19.70 · $1.80 less"); // Northwind $17.90
   await page.waitForText("Last paid $19.70 · $0.70 less"); // Alder $19.00
+  // Northwind's second list took Rose Oud from $18.50 to $17.90; Alder's price never changed.
+  const changeTags = await page.evaluate(
+    "[...document.querySelector('[role=tabpanel]:not([hidden])').querySelectorAll('[data-price-card] tr')].map((tr) => [tr.innerText.split('\\n')[0], (tr.querySelector('[data-price-change]') || {}).textContent || null])"
+  );
+  assert.equal(changeTags.length, 2, JSON.stringify(changeTags));
+  assert.match(changeTags.find(([vendor]) => vendor.startsWith("Northwind"))[1], /^↓ \$0\.60 since [A-Z][a-z]{2} \d{1,2}$/);
+  assert.equal(changeTags.find(([vendor]) => vendor.startsWith("Alder"))[1], null);
   await page.screenshot(path.join(__dirname, ".build", "price-list-ours.png"));
+
+  // The card's price history: each vendor's prices over time, and what we paid (admin may see cost).
+  await page.evaluate("document.querySelector('[aria-label=\"Price history of Test House Rose Oud 100 ml\"]').click()");
+  await page.waitForText("Each vendor's price from the lists they sent since");
+  await page.waitFor("document.querySelectorAll('[data-price-history-chart] .recharts-line-curve').length >= 2", { label: "a line per vendor" });
+  const historyRows = await page.evaluate(
+    "[...document.querySelectorAll('[role=dialog] [data-history-vendor]')].map((tr) => [tr.getAttribute('data-history-vendor'), [...tr.querySelectorAll('[data-history-segment]')].map((s) => s.textContent.replace(/[A-Z][a-z]{2} \\d{1,2}/g, 'DATE'))])"
+  );
+  assert.deepEqual(historyRows, [
+    ["Alder Supply", ["$19.00 · since DATE (current list)"]],
+    ["Northwind Fragrance Supply", ["$17.90 · since DATE (current list)", "$18.50 · on DATE"]],
+    ["What we paid", ["$19.70 · DATE · Alder Supply · invoice E2E-INV-1"]],
+  ]);
+  await page.waitForText("Black diamonds are what we paid on invoices.");
+  await page.screenshot(path.join(__dirname, ".build", "price-list-history.png"));
+  await page.clickText("Close");
+  await page.waitFor("!document.querySelector('[role=dialog]')", { label: "history closed" });
 
   // Link the unmatched item by hand.
   await page.fill("Search by name, UPC, brand or vendor", "cedar balm jar");
   await page.waitForText("Not matched to our products");
-  await clickOffer("Alder Supply", "Cedar Balm Jar", "Link to our product");
+  await page.evaluate("document.querySelector('[aria-label=\"Link Cedar Balm Jar to our product\"]').click()");
   await page.waitForText("Alder Supply's item");
   await page.fill("Search our products by SKU, UPC, brand or name", "cedar balm");
   await page.waitFor("[...document.querySelectorAll('[role=dialog] tr')].some((tr) => tr.innerText.includes('CB-1'))", { label: "CB-1 in the picker" });
@@ -373,11 +416,48 @@ test("offers show our stock, an item is linked by hand, and Reorder suggests wha
   await page.screenshot(path.join(__dirname, ".build", "price-list-reorder.png"));
 });
 
-test("on a fresh visit Reorder opens first, and a list over 30 days old is marked", async () => {
+test("on a fresh visit Find and compare opens first, old prices are marked, and our photo opens on click", async () => {
   await stack.db.sequelize.query("UPDATE priceListUploads SET createdAt = NOW() - INTERVAL 41 DAY WHERE vendorName = 'Northwind Fragrance Supply' AND isActive = 1");
+  // A tiny picture held in the address itself, so nothing is fetched from the internet.
+  await stack.db.sequelize.query(
+    "UPDATE Products SET image = :image WHERE sku = 'RO-100'",
+    { replacements: { image: "data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='40' height='40'%3E%3Crect width='40' height='40' fill='%23c2410c'/%3E%3C/svg%3E" } }
+  );
   await page.goto(`${stack.appUrl}/price-list`);
+  await page.waitForText("Type a name, UPC or brand");
+  assert.equal(await selectedTab(), "Find and compare", "Find and compare opens first");
+  assert.equal(
+    await page.evaluate("[...document.querySelectorAll('[role=tab]')].map((t) => t.textContent.trim().replace(/\\d.*$/, '')).join(' | ')"),
+    "Find and compare | Reorder | Cart | Vendor lists"
+  );
+  // Reorder's count shows without opening it (worked out quietly after the page opens).
+  await page.waitFor("[...document.querySelectorAll('[role=tab]')].some((t) => /^Reorder\\d+$/.test(t.textContent.trim()))", { label: "Reorder count" });
+  // The cursor is already in the search box.
+  assert.equal(
+    await page.evaluate("(() => { const el = document.activeElement; const label = el && el.id && document.querySelector('label[for=\"' + el.id + '\"]'); return label ? label.textContent.replace(/\\W+$/, '') : null; })()"),
+    "Search by name, UPC, brand or vendor"
+  );
+
+  // Prices from Northwind's 41-day-old list are tagged on the card; Alder's list is from today.
+  await page.fill("Search by name, UPC, brand or vendor", "rose");
+  await page.waitForText("list 41 days old");
+  const roseRows = await page.evaluate(
+    "[...document.querySelector('[role=tabpanel]:not([hidden])').querySelectorAll('[data-price-card] tr')].map((tr) => tr.innerText.replace(/\\s+/g, ' ').trim())"
+  );
+  assert.ok(roseRows.find((r) => r.startsWith("Northwind")).includes("list 41 days old"), JSON.stringify(roseRows));
+  assert.ok(!roseRows.find((r) => r.startsWith("Alder")).includes("days old"), JSON.stringify(roseRows));
+
+  // Our photo: nothing is loaded until the photo button is clicked.
+  assert.equal(await page.evaluate("document.querySelectorAll('img').length"), 0, "no pictures in the results");
+  await page.evaluate("document.querySelector('[aria-label=\"See our photo of RO-100\"]').click()");
+  await page.waitFor("[...document.querySelectorAll('.MuiPopover-paper img')].some((img) => img.complete && img.naturalWidth > 0)", { label: "our photo shown" });
+  await page.waitFor("getComputedStyle(document.querySelector('.MuiPopover-paper')).opacity === '1'", { label: "photo faded in" });
+  await page.screenshot(path.join(__dirname, ".build", "price-list-photo.png"));
+  await page.evaluate("document.querySelector('.MuiPopover-root .MuiBackdrop-root').click()");
+  await page.waitFor("!document.querySelector('.MuiPopover-paper')", { label: "photo closed" });
+
+  await openTab("Reorder");
   await page.waitForText("Most urgent first.");
-  assert.ok((await selectedTab()).startsWith("Reorder"), "Reorder opens first");
   await page.waitForText("2 vendor lists · newest uploaded today");
   await page.waitFor("[...document.querySelectorAll('[role=tab]')].some((t) => t.textContent.trim() === 'Vendor lists1 old')", { label: "Vendor lists tab: 1 old" });
   await openTab("Vendor lists");

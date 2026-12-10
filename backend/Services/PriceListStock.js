@@ -103,7 +103,7 @@ const queryInChunks = async (sequelize, sql, list, replacements = {}) => {
 };
 
 const PRODUCT_COLUMNS =
-  "sku, brand, itemName, sizeOz, sizeMl, upc, quantity, averagePrice";
+  "sku, brand, itemName, sizeOz, sizeMl, upc, quantity, averagePrice, image";
 
 const productsBySkus = (sequelize, skus) =>
   queryInChunks(sequelize, `SELECT ${PRODUCT_COLUMNS} FROM Products WHERE isActive = 1 AND sku IN (:list)`, skus);
@@ -153,7 +153,7 @@ const sizeText = (product) => {
 };
 
 /** What the Price List shows about one of our products. */
-const shapeProduct = (product, { sales, paid, withCost }) => {
+const shapeProduct = (product, { sales, paid, withCost, withImage = false }) => {
   const shaped = {
     sku: product.sku,
     brand: product.brand || null,
@@ -163,6 +163,8 @@ const shapeProduct = (product, { sales, paid, withCost }) => {
     onHand: toInt(product.quantity),
     soldPerMonth: sales.get(product.sku) || 0,
   };
+  // The photo's address only (Find and compare shows it on click); the Reorder list doesn't carry it.
+  if (withImage) shaped.image = product.image || null;
   if (withCost) {
     shaped.lastPaid = paid.get(product.sku) || null;
     shaped.averageCost = product.averagePrice === null || product.averagePrice === undefined ? null : Number(product.averagePrice);
@@ -194,7 +196,7 @@ const linksByKeys = async (sequelize, identityKeys) => {
  * For each offer ({ id, upc, identityKey }): { linkId, ours: [product...] }.
  * A hand link wins over the UPC match. Returns a Map keyed by offer id.
  */
-const matchOffers = async ({ sequelize, offers, withCost = false, now = new Date() }) => {
+const matchOffers = async ({ sequelize, offers, withCost = false, withImage = false, now = new Date() }) => {
   const result = new Map();
   if (offers.length === 0) return result;
 
@@ -212,7 +214,7 @@ const matchOffers = async ({ sequelize, offers, withCost = false, now = new Date
     soldPerMonth(sequelize, skus, now),
     withCost ? lastPaid(sequelize, skus) : Promise.resolve(new Map()),
   ]);
-  const shape = (product) => shapeProduct(product, { sales, paid, withCost });
+  const shape = (product) => shapeProduct(product, { sales, paid, withCost, withImage });
 
   offers.forEach((offer) => {
     const link = links.get(offer.identityKey);

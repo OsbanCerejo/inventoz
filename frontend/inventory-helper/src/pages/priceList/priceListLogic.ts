@@ -1,6 +1,8 @@
 // Price List screen rules that don't need React: vendor-name matching, grouping search results by product, the
-// cart's notices, (step 2) how our stock, sales, last price paid and the Reorder list read, and (layout A) what
-// "Add selected" adds and which vendor lists are old. Tested by test/priceList/*.test.ts (npm run test:pricelist).
+// cart's notices, (step 2) how our stock, sales, last price paid and the Reorder list read, (layout A) what
+// "Add selected" adds and which vendor lists are old, and (Dec 10) the Google Images link for a UPC and the vendor
+// price history (the "since" tag on a vendor line and the graph's timeline).
+// Tested by test/priceList/*.test.ts (npm run test:pricelist).
 
 export type VendorOption = {
   name: string;
@@ -20,6 +22,8 @@ export type OurProduct = {
   soldPerMonth: number;
   lastPaid?: { price: number; vendorName: string | null; date: string } | null;
   averageCost?: number | null;
+  /** The product's photo address (Find and compare only); shown only when someone asks to see it. */
+  image?: string | null;
 };
 
 export type SearchOffer = {
@@ -31,6 +35,10 @@ export type SearchOffer = {
   price: number;
   availableQty?: number | null;
   identityKey: string;
+  /** When the vendor's list holding this offer was uploaded. */
+  listDate?: string | null;
+  /** Set when this list changed the item's price: the price on the vendor's list before, and that list's date. */
+  priceChange?: { previousPrice: number; previousSeenAt: string } | null;
   /** Set when the item was linked to our product by hand. */
   linkId?: number | null;
   /** Our products this offer is (by hand link, else same UPC). */
@@ -152,6 +160,23 @@ export const upcKey = (upc?: string | null): string | null => {
   const trimmed = (upc || "").trim();
   if (!trimmed) return null;
   return /^\d+$/.test(trimmed) ? trimmed.replace(/^0+/, "") || "0" : trimmed.toUpperCase();
+};
+
+/**
+ * The barcode to look up pictures with. A UPC-A saved without its leading zero (11 digits, as spreadsheets often do)
+ * is searched as the full 12 digits, because image search matches exact numbers; other codes as typed, without
+ * spaces or dashes. null when there is no code.
+ */
+export const imageSearchCode = (upc?: string | null): string | null => {
+  const cleaned = (upc || "").replace(/[\s-]/g, "");
+  if (!cleaned) return null;
+  return /^\d{11}$/.test(cleaned) ? `0${cleaned}` : cleaned;
+};
+
+/** Google Images for a barcode: what the product looks like, without loading any picture in Inventoz. */
+export const googleImagesUrl = (upc?: string | null): string | null => {
+  const code = imageSearchCode(upc);
+  return code ? `https://www.google.com/search?tbm=isch&q=${encodeURIComponent(code)}` : null;
 };
 
 export type OfferGroup = { key: string; upc: string | null; offers: SearchOffer[]; bestPrice: number; ours: OurProduct[] };
@@ -419,4 +444,117 @@ export const reorderSelection = (rows: ReorderRow[], choices: ReorderChoices): R
     total: Math.round(total * 100) / 100,
     vendorCount: vendors.size,
   };
+};
+
+// ---- Vendor price history (Dec 10, 2026) ----
+
+export type HistorySegment = {
+  price: number;
+  /** The first and the latest list that showed this price. */
+  from: string;
+  to: string;
+  /** On the vendor's current list: the price still holds today. */
+  current: boolean;
+  /** The item was missing from the vendor's list just before this price started. */
+  followsGap: boolean;
+};
+export type HistorySeries = { identityKey: string; vendorName: string; productName: string | null; segments: HistorySegment[] };
+export type PaidPoint = { sku: string; price: number; vendorName: string | null; invoice: string | null; date: string };
+export type HistoryResponse = { series: HistorySeries[]; paid?: PaidPoint[]; since: string | null };
+
+const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+
+/** "Dec 3", or "Dec 3, 2025" when not this year. */
+export const shortDate = (value: string | number | Date, now: Date = new Date()): string => {
+  const d = new Date(value);
+  const text = `${MONTHS[d.getMonth()]} ${d.getDate()}`;
+  return d.getFullYear() === now.getFullYear() ? text : `${text}, ${d.getFullYear()}`;
+};
+
+/** The tag on a vendor line whose current list changed the price: "↓ $1.20 since Dec 3" (down is cheaper). */
+export const priceChangeTag = (
+  offer: Pick<SearchOffer, "price" | "vendorName" | "priceChange">,
+  now: Date = new Date()
+): { text: string; down: boolean; detail: string } | null => {
+  const change = offer.priceChange;
+  if (!change) return null;
+  const diff = Math.round((Number(offer.price) - Number(change.previousPrice)) * 100) / 100;
+  if (diff === 0) return null;
+  const when = shortDate(change.previousSeenAt, now);
+  return {
+    text: `${diff < 0 ? "↓" : "↑"} ${money(Math.abs(diff))} since ${when}`,
+    down: diff < 0,
+    detail: `Was ${money(change.previousPrice)} on ${offer.vendorName}'s ${when} list.`,
+  };
+};
+
+const ms = (value: string) => new Date(value).getTime();
+
+/**
+ * The vendor's price at time t (ms): the price of the latest segment started by then. After a segment's last list
+ * the price holds until the next list changed it; it is unknown (null) in a gap, before the first list, and after
+ * the item left the vendor's lists. A current segment holds until now.
+ */
+export const priceAt = (segments: HistorySegment[], t: number, now: number): number | null => {
+  let value: number | null = null;
+  segments.forEach((segment, i) => {
+    if (t < ms(segment.from)) return;
+    const end = segment.current ? now : ms(segment.to);
+    const next = segments[i + 1];
+    if (t <= end) value = segment.price;
+    else if (next && !next.followsGap && t < ms(next.from)) value = segment.price;
+    else value = null;
+  });
+  return value;
+};
+
+export type TimelineRow = { t: number; paid?: number; paidText?: string } & Record<string, number | string | null | undefined>;
+
+/**
+ * Rows for the graph: one per moment something happened (a list, a gap, a payment, and now), each with every
+ * vendor's price at that moment under the vendor's series key (s0, s1, ...), and what we paid on that day.
+ */
+export const historyTimeline = (history: HistoryResponse, now: Date = new Date()): TimelineRow[] => {
+  const nowMs = now.getTime();
+  const times = new Set<number>();
+  history.series.forEach((series) =>
+    series.segments.forEach((segment) => {
+      times.add(ms(segment.from));
+      if (segment.current) times.add(nowMs);
+      else {
+        times.add(ms(segment.to));
+        // Just after the last list with this price: the line breaks here when nothing followed it.
+        times.add(ms(segment.to) + 1);
+      }
+    })
+  );
+  const paidByTime = new Map<number, PaidPoint>();
+  (history.paid || []).forEach((point) => {
+    times.add(ms(point.date));
+    paidByTime.set(ms(point.date), point);
+  });
+  return [...times]
+    .sort((a, b) => a - b)
+    .map((t) => {
+      const row: TimelineRow = { t };
+      history.series.forEach((series, i) => {
+        row[`s${i}`] = priceAt(series.segments, t, nowMs);
+      });
+      const paid = paidByTime.get(t);
+      if (paid) {
+        row.paid = paid.price;
+        row.paidText = [paid.vendorName, paid.invoice ? `invoice ${paid.invoice}` : null].filter(Boolean).join(", ");
+      }
+      return row;
+    });
+};
+
+/** One line of the table under the graph: "$12.50 · Dec 1 to Dec 10", "$13.25 · since Dec 11 (current list)". */
+export const segmentText = (segment: HistorySegment, now: Date = new Date()): string => {
+  const from = shortDate(segment.from, now);
+  const to = shortDate(segment.to, now);
+  let when: string;
+  if (segment.current) when = `since ${from} (current list)`;
+  else when = from === to ? `on ${from}` : `${from} to ${to}`;
+  return `${money(segment.price)} · ${when}${segment.followsGap ? " · back after missing from a list" : ""}`;
 };

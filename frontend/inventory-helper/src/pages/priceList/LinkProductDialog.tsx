@@ -23,10 +23,12 @@ import {
 import { Search as SearchIcon } from "@mui/icons-material";
 import { getApiUrl } from "../../config/api";
 import { apiError } from "./apiError";
-import { money, productLabel, type OurProduct, type SearchOffer } from "./priceListLogic";
+import { money, plural, productLabel, type OurProduct, type SearchOffer } from "./priceListLogic";
+import UpcLink from "./UpcLink";
 
 type Props = {
-  offer: SearchOffer | null;
+  /** One vendor line, or every vendor's item on a card that isn't matched yet (they share a UPC). */
+  offers: SearchOffer[] | null;
   token: string | null;
   onClose: () => void;
   /** Called after a link is saved or removed, so the page can refresh its results. */
@@ -37,9 +39,14 @@ const firstWord = (text: string) => text.trim().split(/\s+/)[0] || "";
 
 /**
  * "Link to our product": pick which of our products a vendor's item is. The link is remembered for that vendor's
- * item and still applies when the vendor sends a new list.
+ * item and still applies when the vendor sends a new list. Opened from a card that isn't matched, it links every
+ * vendor's item on the card at once (each is still remembered for its own vendor).
  */
-const LinkProductDialog = ({ offer, token, onClose, onChanged }: Props) => {
+const LinkProductDialog = ({ offers, token, onClose, onChanged }: Props) => {
+  const offer = offers && offers.length > 0 ? offers[0] : null;
+  const count = offers ? offers.length : 0;
+  const many = count > 1;
+  const vendorNames = (offers || []).map((item) => item.vendorName).join(", ");
   const [query, setQuery] = useState("");
   const [results, setResults] = useState<OurProduct[]>([]);
   const [searching, setSearching] = useState(false);
@@ -80,15 +87,15 @@ const LinkProductDialog = ({ offer, token, onClose, onChanged }: Props) => {
     return () => window.clearTimeout(timer);
   }, [query, offer, token]);
 
-  const current = offer?.ours?.length === 1 && offer.linkId ? offer.ours[0] : null;
+  const current = !many && offer?.ours?.length === 1 && offer.linkId ? offer.ours[0] : null;
 
   const link = async (product: OurProduct) => {
-    if (!offer) return;
+    if (!offers || offers.length === 0) return;
     try {
       setSaving(true);
       const response = await axios.post<{ message: string }>(
         getApiUrl("api/price-list/links"),
-        { offerId: offer.id, sku: product.sku },
+        { offerIds: offers.map((item) => item.id), sku: product.sku },
         { headers: { Authorization: `Bearer ${token}` } }
       );
       toast.success(response.data.message || "Linked.");
@@ -126,11 +133,13 @@ const LinkProductDialog = ({ offer, token, onClose, onChanged }: Props) => {
           <Stack spacing={2}>
             <Paper variant="outlined" sx={{ p: 1.5 }}>
               <Typography variant="body2" color="text.secondary">
-                {offer.vendorName}'s item
+                {many ? `${plural(count, "vendor's item", "vendors' items")}: ${vendorNames}` : `${offer.vendorName}'s item`}
               </Typography>
               <Typography fontWeight={700}>{offer.productName}</Typography>
               <Typography variant="body2" color="text.secondary">
-                {[offer.brand, offer.upc ? `UPC ${offer.upc}` : "No UPC", money(offer.price)].filter(Boolean).join(" · ")}
+                {offer.brand ? `${offer.brand} · ` : null}
+                {offer.upc ? <UpcLink upc={offer.upc} /> : "No UPC"}
+                {many ? null : ` · ${money(offer.price)}`}
               </Typography>
             </Paper>
 
@@ -147,8 +156,9 @@ const LinkProductDialog = ({ offer, token, onClose, onChanged }: Props) => {
               </Alert>
             ) : (
               <Typography variant="body2" color="text.secondary">
-                Pick which of our products this is. It's remembered for {offer.vendorName}'s item, including on their next
-                lists.
+                {many
+                  ? `Pick which of our products this is. It's remembered for each of these vendors' items (${vendorNames}), including on their next lists.`
+                  : `Pick which of our products this is. It's remembered for ${offer.vendorName}'s item, including on their next lists.`}
               </Typography>
             )}
 

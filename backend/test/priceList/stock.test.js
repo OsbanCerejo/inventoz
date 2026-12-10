@@ -237,6 +237,51 @@ test("a link made by hand matches an item, wins over the UPC, and survives the v
   assert.equal((await as(staff).post("/api/price-list/links", { offerId: balmNewList.id, sku: "NOPE" })).status, 404);
 });
 
+test("a card that isn't matched links every vendor's item at once; search carries the list date and our photo", async () => {
+  await product("GT-1", { itemName: "Green Tea Mist", upc: "555555555555", quantity: 2, image: "https://images.example.test/gt-1.jpg" });
+  await sold("GT-1", { 1: 30 });
+  // Two vendors sell it under a UPC we don't have on file, so neither matches by UPC.
+  await upload("Alder Supply", [["444444444444", "Green Tea Mist 50ml", "Test House", 8.1, 10]]);
+  await upload("Northwind Fragrance Supply", [["444444444444", "Green Tea Mist", "Test House", 7.9, 5]]);
+
+  const before = await search(staff, "green tea");
+  assert.deepEqual(before.map((o) => o.vendorName), ["Northwind Fragrance Supply", "Alder Supply"], "cheapest first");
+  assert.ok(before.every((o) => o.ours.length === 0));
+  assert.ok(
+    before.every((o) => typeof o.listDate === "string" && Math.abs(Date.now() - Date.parse(o.listDate)) < 10 * 60 * 1000),
+    "each offer says when its list was uploaded"
+  );
+
+  const linked = await as(staff).post("/api/price-list/links", { offerIds: before.map((o) => o.id), sku: "GT-1" });
+  assert.equal(linked.status, 200, JSON.stringify(linked.body));
+  assert.equal(linked.body.links.length, 2);
+  assert.equal(linked.body.message, "Linked 2 vendors' items (Alder Supply, Northwind Fragrance Supply) to GT-1.");
+  const after = await search(staff, "green tea");
+  assert.deepEqual(after.map((o) => o.ours.map((p) => p.sku)), [["GT-1"], ["GT-1"]]);
+  assert.ok(after.every((o) => o.linkId), "each vendor's item has its own link");
+  assert.equal(after[0].ours[0].image, "https://images.example.test/gt-1.jpg", "our photo's address (shown on click)");
+
+  // Each link is kept for its own vendor: Alder's next list still matches.
+  await upload("Alder Supply", [["444444444444", "Green Tea Mist 50ml", "Test House", 8.0, 10]]);
+  assert.deepEqual((await search(staff, "green tea")).map((o) => o.ours[0]?.sku), ["GT-1", "GT-1"]);
+
+  // The Reorder list doesn't carry photos.
+  const reorder = await as(staff).get("/api/price-list/reorder");
+  const row = reorder.body.rows.find((r) => r.sku === "GT-1");
+  assert.ok(row, "GT-1 runs out at its sales rate");
+  assert.equal("image" in row, false);
+
+  // An item no longer on an active list is skipped and named; when none is left, 404; too many at once, 400.
+  const alderOld = before.find((o) => o.vendorName === "Alder Supply").id;
+  const northwind = before.find((o) => o.vendorName !== "Alder Supply").id;
+  const partly = await as(staff).post("/api/price-list/links", { offerIds: [northwind, alderOld], sku: "GT-1" });
+  assert.equal(partly.status, 200);
+  assert.equal(partly.body.message, 'Linked Northwind Fragrance Supply\'s "Green Tea Mist" to GT-1. 1 no longer on an active list was skipped.');
+  assert.equal((await as(staff).post("/api/price-list/links", { offerIds: [alderOld], sku: "GT-1" })).status, 404);
+  const tooMany = await as(staff).post("/api/price-list/links", { offerIds: Array.from({ length: 51 }, (_, i) => i + 1), sku: "GT-1" });
+  assert.equal(tooMany.status, 400);
+});
+
 test("reorder lists products running out at their sales rate, cheapest offer first, minus what the cart holds", async () => {
   // 4 left, 13 a month: runs out within 4 weeks, buy 9. Two vendors have it.
   await product("KHAMRAH", { upc: "012345678905", quantity: 4 });

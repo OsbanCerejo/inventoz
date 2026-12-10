@@ -1,7 +1,14 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { Fragment, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import axios from "axios";
 import { toast } from "react-toastify";
-import { Add as AddIcon, Edit as EditIcon, Link as LinkIcon, Search as SearchIcon } from "@mui/icons-material";
+import {
+  Add as AddIcon,
+  Edit as EditIcon,
+  Link as LinkIcon,
+  PhotoOutlined as PhotoIcon,
+  Search as SearchIcon,
+  ShowChart as ShowChartIcon,
+} from "@mui/icons-material";
 import {
   Alert,
   Autocomplete,
@@ -12,6 +19,7 @@ import {
   IconButton,
   InputAdornment,
   Paper,
+  Popover,
   Stack,
   Table,
   TableBody,
@@ -24,12 +32,16 @@ import {
 } from "@mui/material";
 import { getApiUrl } from "../../config/api";
 import { apiError } from "./apiError";
+import UpcLink from "./UpcLink";
 import {
   groupOffers,
   isBestPrice,
+  isStaleList,
   lastPaidText,
+  listAgeDays,
   money,
   plural,
+  priceChangeTag,
   productTitle,
   stockFacts,
   type OfferGroup,
@@ -49,8 +61,80 @@ type Props = {
   searchNonce: number;
   /** Adds the offer to the shared cart; true when it was added. */
   onAdd: (offerId: number, quantity: number) => Promise<boolean>;
-  /** Opens "Link to our product" for the offer. */
-  onLink: (offer: SearchOffer) => void;
+  /** Opens "Link to our product" for these offers: one vendor line, or every vendor's item on a card not matched yet. */
+  onLink: (offers: SearchOffer[]) => void;
+  /** Opens the price history graph for a card. */
+  onHistory: (group: OfferGroup) => void;
+};
+
+/** The card's "Price history" button (top right of every card). */
+const HistoryButton = ({ group, title, onHistory }: { group: OfferGroup; title: string; onHistory: Props["onHistory"] }) => (
+  <Tooltip title="Price history">
+    <IconButton size="small" aria-label={`Price history of ${title}`} onClick={() => onHistory(group)}>
+      <ShowChartIcon fontSize="small" />
+    </IconButton>
+  </Tooltip>
+);
+
+/** Caption parts with " · " between them; empty parts are left out. */
+const Dotted = ({ parts }: { parts: ReactNode[] }) => (
+  <>
+    {parts
+      .filter((part) => part !== null && part !== undefined && part !== false && part !== "")
+      .map((part, index) => (
+        <Fragment key={index}>
+          {index > 0 ? " · " : null}
+          {part}
+        </Fragment>
+      ))}
+  </>
+);
+
+/**
+ * A small photo button beside our product's name: the product's own picture (as on its product page) opens only
+ * when clicked, so search results never load pictures.
+ */
+const ProductPhoto = ({ product }: { product: OurProduct }) => {
+  const [anchor, setAnchor] = useState<HTMLElement | null>(null);
+  const [failed, setFailed] = useState(false);
+  if (!product.image) return null;
+  return (
+    <>
+      <Tooltip title="See our photo">
+        <IconButton
+          size="small"
+          aria-label={`See our photo of ${product.sku}`}
+          onClick={(event) => {
+            setFailed(false);
+            setAnchor(event.currentTarget);
+          }}
+        >
+          <PhotoIcon fontSize="small" />
+        </IconButton>
+      </Tooltip>
+      <Popover
+        open={Boolean(anchor)}
+        anchorEl={anchor}
+        onClose={() => setAnchor(null)}
+        anchorOrigin={{ vertical: "bottom", horizontal: "left" }}
+        slotProps={{ paper: { sx: { p: 1 } } }}
+      >
+        {failed ? (
+          <Typography variant="body2" color="text.secondary" sx={{ p: 1 }}>
+            The photo couldn't be loaded.
+          </Typography>
+        ) : (
+          <Box
+            component="img"
+            src={product.image}
+            alt={productTitle(product)}
+            onError={() => setFailed(true)}
+            sx={{ display: "block", width: 260, height: 260, objectFit: "contain" }}
+          />
+        )}
+      </Popover>
+    </>
+  );
 };
 
 /** Three boxes under our product's name: on hand, sales per month, how long it lasts. */
@@ -86,10 +170,22 @@ const StockBoxes = ({ product }: { product: OurProduct }) => (
 );
 
 /**
- * The card's heading: our product(s) with stock and sales in big numbers, or, when no product of ours matches, the
- * first vendor's item with a small amber "Not matched to our products" tag. The card's top edge carries the colour.
+ * The card's heading: our product(s) with stock and sales in big numbers (and our photo on click), or, when no
+ * product of ours matches, the first vendor's item with a small amber "Not matched to our products" tag and, under
+ * it, the link button for every vendor's item on the card. The card's top edge carries the colour. Every UPC opens
+ * Google Images.
  */
-const CardHeading = ({ group }: { group: OfferGroup }) => {
+const CardHeading = ({
+  group,
+  canEdit,
+  onLink,
+  onHistory,
+}: {
+  group: OfferGroup;
+  canEdit: boolean;
+  onLink: Props["onLink"];
+  onHistory: Props["onHistory"];
+}) => {
   const first = group.offers[0];
   const vendors = `${plural(group.offers.length, "vendor", "vendors")}${group.offers.length > 1 ? ", cheapest first" : ""}`;
   if (group.ours.length === 0) {
@@ -101,32 +197,63 @@ const CardHeading = ({ group }: { group: OfferGroup }) => {
               {[first.brand, first.productName].filter(Boolean).join(" · ")}
             </Typography>
             <Typography variant="caption" color="text.secondary">
-              {[group.upc ? `UPC ${group.upc}` : "No UPC", vendors].join(" · ")}
+              <Dotted parts={[group.upc ? <UpcLink upc={group.upc} /> : "No UPC", vendors]} />
             </Typography>
           </Box>
-          <Box sx={{ flexShrink: 0 }}>
+          <Stack spacing={0.25} alignItems={{ xs: "flex-start", md: "flex-end" }} sx={{ flexShrink: 0 }}>
             <Chip
               label="Not matched to our products"
               size="small"
               sx={{ bgcolor: (theme) => alpha(theme.palette.warning.main, 0.16), color: "warning.dark", fontWeight: 600 }}
             />
-          </Box>
+            <Stack direction="row" spacing={0.25}>
+              <HistoryButton group={group} title={first.productName} onHistory={onHistory} />
+              {canEdit && (
+                <Tooltip
+                  title={
+                    group.offers.length > 1
+                      ? `Link to our product (all ${group.offers.length} vendors' items on this card)`
+                      : "Link to our product"
+                  }
+                >
+                  <IconButton
+                    size="small"
+                    aria-label={`Link ${first.productName} to our product`}
+                    onClick={() => onLink(group.offers)}
+                    sx={{ color: "warning.dark" }}
+                  >
+                    <LinkIcon fontSize="small" />
+                  </IconButton>
+                </Tooltip>
+              )}
+            </Stack>
+          </Stack>
         </Stack>
       </Box>
     );
   }
   return (
-    <Box sx={{ px: 2, py: 1.5 }}>
-      <Stack spacing={1.5}>
+    <Box sx={{ px: 2, py: 1.5, position: "relative" }}>
+      <Box sx={{ position: "absolute", top: 8, right: 8 }}>
+        <HistoryButton group={group} title={group.ours.map(productTitle).join(" / ")} onHistory={onHistory} />
+      </Box>
+      <Stack spacing={1.5} sx={{ pr: 5 }}>
         {group.ours.map((product) => (
           <Box key={product.sku}>
-            <Typography variant="subtitle1" fontWeight={700} sx={{ lineHeight: 1.3 }}>
-              {productTitle(product)}
-            </Typography>
+            <Stack direction="row" spacing={0.5} alignItems="center">
+              <Typography variant="subtitle1" fontWeight={700} sx={{ lineHeight: 1.3 }}>
+                {productTitle(product)}
+              </Typography>
+              <ProductPhoto product={product} />
+            </Stack>
             <Typography variant="caption" color="text.secondary">
-              {[`SKU ${product.sku}`, product.upc ? `UPC ${product.upc}` : null, group.ours.length === 1 ? vendors : null]
-                .filter(Boolean)
-                .join(" · ")}
+              <Dotted
+                parts={[
+                  `SKU ${product.sku}`,
+                  product.upc ? <UpcLink upc={product.upc} /> : null,
+                  group.ours.length === 1 ? vendors : null,
+                ]}
+              />
             </Typography>
             <StockBoxes product={product} />
           </Box>
@@ -143,9 +270,9 @@ const CardHeading = ({ group }: { group: OfferGroup }) => {
 
 /**
  * The "Find and compare" tab: search every active vendor list, one card per product with its vendors cheapest
- * first, our stock once at the top, and "Link to our product" on items that aren't matched.
+ * first, our stock once at the top, and a "list N days old" tag on prices from a list over 30 days old.
  */
-const SearchPanel = ({ token, canEdit, activeVendorNames, brands, searchNonce, onAdd, onLink }: Props) => {
+const SearchPanel = ({ token, canEdit, activeVendorNames, brands, searchNonce, onAdd, onLink, onHistory }: Props) => {
   const [searchQuery, setSearchQuery] = useState("");
   const [vendorFilter, setVendorFilter] = useState<string[]>([]);
   const [brandFilter, setBrandFilter] = useState("");
@@ -217,6 +344,8 @@ const SearchPanel = ({ token, canEdit, activeVendorNames, brands, searchNonce, o
     <Box>
       <Stack direction={{ xs: "column", md: "row" }} spacing={2}>
         <TextField
+          // The page opens on this tab: the cursor starts here.
+          autoFocus
           label="Search by name, UPC, brand or vendor"
           value={searchQuery}
           onChange={(event) => setSearchQuery(event.target.value)}
@@ -279,12 +408,13 @@ const SearchPanel = ({ token, canEdit, activeVendorNames, brands, searchNonce, o
               borderTopColor: group.ours.length > 0 ? "primary.main" : "warning.main",
             }}
           >
-            <CardHeading group={group} />
+            <CardHeading group={group} canEdit={canEdit} onLink={onLink} onHistory={onHistory} />
             <Table size="small" sx={{ "& td": { borderBottom: 0, borderTop: 1, borderColor: "divider" } }}>
               <TableBody>
                 {group.offers.map((offer) => {
                   const best = isBestPrice(group, offer);
                   const paid = lastPaidText(offer.price, offer.ours?.[0]);
+                  const change = priceChangeTag(offer);
                   const matched = (offer.ours || []).length > 0;
                   return (
                     <TableRow key={offer.id}>
@@ -294,12 +424,23 @@ const SearchPanel = ({ token, canEdit, activeVendorNames, brands, searchNonce, o
                             {offer.vendorName}
                           </Typography>
                           {offer.linkId ? <Chip label="Linked by hand" size="small" variant="outlined" color="primary" /> : null}
+                          {offer.listDate && isStaleList(offer.listDate) ? (
+                            <Tooltip
+                              title={`${offer.vendorName}'s list was uploaded on ${new Date(offer.listDate).toLocaleDateString()}. Prices may have changed since.`}
+                            >
+                              <Chip
+                                label={`list ${listAgeDays(offer.listDate)} days old`}
+                                size="small"
+                                sx={{ bgcolor: "grey.200", color: "text.secondary", fontWeight: 600 }}
+                              />
+                            </Tooltip>
+                          ) : null}
                           {canEdit && matched && (
                             <Tooltip title={offer.linkId ? "Change or remove the link" : "Link to a different product of ours"}>
                               <IconButton
                                 size="small"
                                 aria-label={`Change our product for ${offer.productName} from ${offer.vendorName}`}
-                                onClick={() => onLink(offer)}
+                                onClick={() => onLink([offer])}
                               >
                                 <EditIcon fontSize="inherit" />
                               </IconButton>
@@ -307,13 +448,8 @@ const SearchPanel = ({ token, canEdit, activeVendorNames, brands, searchNonce, o
                           )}
                         </Stack>
                         <Typography variant="caption" color="text.secondary" component="div">
-                          “{offer.productName}”{offer.upc ? ` · UPC ${offer.upc}` : " · no UPC"}
+                          <Dotted parts={[`“${offer.productName}”`, offer.upc ? <UpcLink upc={offer.upc} /> : "no UPC"]} />
                         </Typography>
-                        {canEdit && !matched && (
-                          <Button size="small" startIcon={<LinkIcon fontSize="small" />} onClick={() => onLink(offer)} sx={{ px: 0.5, minWidth: 0 }}>
-                            Link to our product
-                          </Button>
-                        )}
                       </TableCell>
                       <TableCell sx={{ width: "26%" }}>
                         <Stack direction="row" spacing={1} alignItems="center">
@@ -322,6 +458,20 @@ const SearchPanel = ({ token, canEdit, activeVendorNames, brands, searchNonce, o
                           </Typography>
                           {best && <Chip label="Best price" size="small" color="success" />}
                         </Stack>
+                        {change && (
+                          <Tooltip title={change.detail}>
+                            <Typography
+                              variant="caption"
+                              component="div"
+                              fontWeight={600}
+                              data-price-change=""
+                              color={change.down ? "success.dark" : "error.main"}
+                              sx={{ width: "fit-content" }}
+                            >
+                              {change.text}
+                            </Typography>
+                          </Tooltip>
+                        )}
                         {paid && (
                           <Typography variant="caption" component="div" color="text.secondary">
                             {paid.text}

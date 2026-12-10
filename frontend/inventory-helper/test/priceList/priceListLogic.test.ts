@@ -1,13 +1,16 @@
 // node --test "test/priceList/*.test.ts"
 // Price List screen rules (src/pages/priceList/priceListLogic.ts): similar vendor names, grouping search results by
-// product with the best price marked, and the cart's notices. Every vendor and item here is invented.
+// product with the best price marked, the cart's notices, and (Dec 10) the Google Images link for a UPC.
+// Every vendor and item here is invented.
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import {
   cartNoticeText,
   exactVendor,
+  googleImagesUrl,
   groupOffers,
+  imageSearchCode,
   isBestPrice,
   isSimilarVendorName,
   priceChange,
@@ -97,4 +100,17 @@ test("cart: price changes, missing items and over-available lines are counted fo
     ]),
     "1 line changed price since added; 1 line is not on the vendor's latest list; 1 line asks for more than the vendor has. Check the marked lines before saving the cart."
   );
+});
+
+test("image search: a UPC-A missing its leading zero is searched as 12 digits; other codes as typed", () => {
+  assert.equal(imageSearchCode("12345678905"), "012345678905", "11 digits: the spreadsheet dropped the leading zero");
+  assert.equal(imageSearchCode("012345678905"), "012345678905");
+  assert.equal(imageSearchCode("3614272049529"), "3614272049529", "an EAN-13 stays as it is");
+  assert.equal(imageSearchCode(" 0123-4567 8905 "), "012345678905", "spaces and dashes go");
+  assert.equal(imageSearchCode("ABC123XY"), "ABC123XY");
+  assert.equal(imageSearchCode(""), null);
+  assert.equal(imageSearchCode(null), null);
+  assert.equal(googleImagesUrl("12345678905"), "https://www.google.com/search?tbm=isch&q=012345678905");
+  assert.equal(googleImagesUrl("A&B 1"), "https://www.google.com/search?tbm=isch&q=A%26B1", "the code is encoded");
+  assert.equal(googleImagesUrl(undefined), null);
 });

@@ -27,6 +27,7 @@ import {
 import { AddShoppingCart as AddShoppingCartIcon, Search as SearchIcon } from "@mui/icons-material";
 import { getApiUrl } from "../../config/api";
 import { apiError } from "./apiError";
+import UpcLink from "./UpcLink";
 import {
   chosenOfferFor,
   filterReorder,
@@ -50,7 +51,10 @@ type Props = {
   canEdit: boolean;
   /** Changes whenever the cart changes, so "In cart" and "Buy" stay current. */
   cartKey: string;
-  /** The tab is showing: the list is only fetched then (and again each time the tab is opened). */
+  /**
+   * The tab is showing. The list is fetched once quietly when the page opens (so the tab's count shows), then again
+   * each time the tab is opened or, while it is open, the cart or weeks change.
+   */
   active: boolean;
   /** Adds the lines to the shared cart in one go; true when they were added. */
   onAddMany: (items: { offerId: number; quantity: number }[]) => Promise<boolean>;
@@ -89,8 +93,11 @@ const ReorderPanel = ({ token, canEdit, cartKey, active, onAddMany, onTotal }: P
 
   const weeks = Math.min(26, Math.max(1, Math.round(Number(weeksInput)) || 4));
 
+  // Not open and already loaded once: nothing to do until the tab is opened.
+  const idle = !active && data !== null;
+
   useEffect(() => {
-    if (!token || !active) return;
+    if (!token || idle) return;
     const timer = window.setTimeout(async () => {
       requestRef.current += 1;
       const requestId = requestRef.current;
@@ -105,14 +112,15 @@ const ReorderPanel = ({ token, canEdit, cartKey, active, onAddMany, onTotal }: P
           onTotal?.(response.data.total);
         }
       } catch (error) {
-        if (requestId === requestRef.current) toast.error(apiError(error, "Failed to load the reorder list."));
+        // The quiet first load says nothing while another tab is open; opening Reorder tries again and says why.
+        if (requestId === requestRef.current && active) toast.error(apiError(error, "Failed to load the reorder list."));
       } finally {
         if (requestId === requestRef.current) setLoading(false);
       }
-    }, 350);
+    }, active ? 350 : 1500);
     return () => window.clearTimeout(timer);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [token, weeks, cartKey, active]);
+  }, [token, weeks, cartKey, active, idle]);
 
   const rows = useMemo(() => filterReorder(data?.rows || [], { text, onlyWithOffers }), [data, text, onlyWithOffers]);
   const pageRows = rows.slice(page * ROWS_PER_PAGE, (page + 1) * ROWS_PER_PAGE);
@@ -276,7 +284,7 @@ const ReorderPanel = ({ token, canEdit, cartKey, active, onAddMany, onTotal }: P
                         </Typography>
                         {row.upc && (
                           <Typography variant="caption" color="text.secondary">
-                            UPC {row.upc}
+                            <UpcLink upc={row.upc} />
                           </Typography>
                         )}
                       </TableCell>

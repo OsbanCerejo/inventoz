@@ -18,6 +18,7 @@ const { auth } = require("../middleware/auth");
 const { checkPermission } = require("../middleware/permissions");
 const PermissionService = require("../Services/PermissionService");
 const stock = require("../Services/PriceListStock");
+const history = require("../Services/PriceListHistory");
 const {
   sanitizeString,
   normalizeName,
@@ -44,6 +45,8 @@ const router = express.Router();
 
 const UPLOAD_DIR = path.join(__dirname, "../uploads/pricelists");
 const SEARCH_LIMIT = 500;
+// "Link to our product" from a card that isn't matched links every vendor's item on it; a card holds a few vendors.
+const MAX_LINK_OFFERS = 50;
 const INSERT_CHUNK = 2000;
 
 const storage = multer.diskStorage({
@@ -368,7 +371,7 @@ router.get("/search", auth, checkPermission("pricelist", "view"), async (req, re
         as: "upload",
         required: true,
         where: { isActive: true, status: "completed" },
-        attributes: [],
+        attributes: ["createdAt"],
       },
     ];
 
@@ -386,7 +389,10 @@ router.get("/search", auth, checkPermission("pricelist", "view"), async (req, re
       }),
     ]);
 
-    const matches = await stock.matchOffers({ sequelize, offers, withCost: await canSeeCost(req) });
+    const [matches, changes] = await Promise.all([
+      stock.matchOffers({ sequelize, offers, withCost: await canSeeCost(req), withImage: true }),
+      history.priceChanges({ sequelize, offers }),
+    ]);
     res.json({
       total,
       limit: SEARCH_LIMIT,
@@ -399,6 +405,8 @@ router.get("/search", auth, checkPermission("pricelist", "view"), async (req, re
         price: Number(offer.price),
         availableQty: offer.availableQty,
         identityKey: offer.identityKey,
+        listDate: offer.upload?.createdAt ?? null,
+        priceChange: changes.get(offer.id) || null,
         linkId: matches.get(offer.id)?.linkId ?? null,
         ours: matches.get(offer.id)?.ours ?? [],
       })),
@@ -406,6 +414,26 @@ router.get("/search", auth, checkPermission("pricelist", "view"), async (req, re
   } catch (error) {
     console.error("Error searching price list offers:", error);
     res.status(500).json({ error: "Failed to search price lists" });
+  }
+});
+
+/**
+ * Price history for one search card. Query: keys[] (the card's vendor items, at most history.MAX_KEYS), upc (the
+ * card's UPC), skus[] (our products on the card). What we paid comes only with the pricing permission.
+ */
+router.get("/history", auth, checkPermission("pricelist", "view"), async (req, res) => {
+  try {
+    const keys = toList(req.query.keys).map(sanitizeString).filter(Boolean);
+    const skus = toList(req.query.skus).map(sanitizeString).filter(Boolean);
+    if (keys.length > history.MAX_KEYS || skus.length > history.MAX_KEYS) {
+      return res.status(400).json({ error: `Ask for at most ${history.MAX_KEYS} items at a time.` });
+    }
+    const upc = sanitizeString(req.query.upc) || null;
+    if (keys.length === 0 && skus.length === 0 && !upc) return res.status(400).json({ error: "Say which item to show." });
+    res.json(await history.historyFor({ sequelize, keys, upc, skus, withCost: await canSeeCost(req) }));
+  } catch (error) {
+    console.error("Error loading price history:", error);
+    res.status(500).json({ error: "Failed to load the price history" });
   }
 });
 
@@ -430,35 +458,61 @@ router.get("/products", auth, checkPermission("pricelist", "view"), async (req, 
   }
 });
 
-/** Link a vendor's item to one of our products. Body: offerId, sku. Replaces an earlier link for the same item. */
+/**
+ * Link vendors' items to one of our products. Body: sku, and offerId (one item) or offerIds (every vendor's item on a
+ * card that isn't matched, up to MAX_LINK_OFFERS). Each item's link is kept for its own vendor and replaces an
+ * earlier link for that item. Items no longer on an active list are skipped; 404 when none is.
+ */
 router.post("/links", auth, checkPermission("pricelist", "edit"), async (req, res) => {
   try {
-    const offerId = Number(req.body.offerId);
+    const ids = [...new Set((Array.isArray(req.body.offerIds) ? req.body.offerIds : [req.body.offerId]).map(Number))].filter(
+      (id) => Number.isInteger(id) && id > 0
+    );
+    if (ids.length > MAX_LINK_OFFERS) {
+      return res.status(400).json({ error: `Link at most ${MAX_LINK_OFFERS} items at a time.` });
+    }
     const sku = sanitizeString(req.body.sku);
-    const offer = Number.isInteger(offerId)
-      ? await PriceListOffer.findByPk(offerId, {
-          include: [{ model: PriceListUpload, as: "upload", required: true, where: { isActive: true, status: "completed" }, attributes: [] }],
-        })
-      : null;
-    if (!offer) return res.status(404).json({ error: "That item is no longer on an active price list." });
+    const offers =
+      ids.length > 0
+        ? await PriceListOffer.findAll({
+            where: { id: { [Op.in]: ids } },
+            include: [{ model: PriceListUpload, as: "upload", required: true, where: { isActive: true, status: "completed" }, attributes: [] }],
+            order: [["id", "ASC"]],
+          })
+        : [];
+    if (offers.length === 0) {
+      return res.status(404).json({ error: `${ids.length > 1 ? "Those items are" : "That item is"} no longer on an active price list.` });
+    }
     const product = sku ? await Products.findOne({ where: { sku }, attributes: ["sku", "brand", "itemName"] }) : null;
     if (!product) return res.status(404).json({ error: `No active product with SKU ${sku || "(blank)"}.` });
 
-    const values = {
-      identityKey: offer.identityKey,
-      normalizedVendorName: normalizeName(offer.vendorName),
-      vendorName: offer.vendorName,
-      productName: offer.productName,
-      upc: offer.upc || null,
-      sku: product.sku,
-      linkedBy: req.user?.id || null,
-    };
-    const existing = await PriceListProductLink.findOne({ where: { identityKey: offer.identityKey } });
-    const link = existing ? await existing.update(values) : await PriceListProductLink.create(values);
-    res.json({
-      message: `Linked ${offer.vendorName}'s "${offer.productName}" to ${product.sku}.`,
-      link: { id: link.id, identityKey: link.identityKey, sku: link.sku },
+    const links = await sequelize.transaction(async (transaction) => {
+      const saved = [];
+      for (const offer of offers) {
+        const values = {
+          identityKey: offer.identityKey,
+          normalizedVendorName: normalizeName(offer.vendorName),
+          vendorName: offer.vendorName,
+          productName: offer.productName,
+          upc: offer.upc || null,
+          sku: product.sku,
+          linkedBy: req.user?.id || null,
+        };
+        // eslint-disable-next-line no-await-in-loop
+        const existing = await PriceListProductLink.findOne({ where: { identityKey: offer.identityKey }, transaction });
+        // eslint-disable-next-line no-await-in-loop
+        saved.push(existing ? await existing.update(values, { transaction }) : await PriceListProductLink.create(values, { transaction }));
+      }
+      return saved;
     });
+    const skipped = ids.length - offers.length;
+    let message =
+      offers.length === 1
+        ? `Linked ${offers[0].vendorName}'s "${offers[0].productName}" to ${product.sku}.`
+        : `Linked ${offers.length} vendors' items (${[...new Set(offers.map((o) => o.vendorName))].join(", ")}) to ${product.sku}.`;
+    if (skipped > 0) message += ` ${skipped} no longer on an active list ${skipped === 1 ? "was" : "were"} skipped.`;
+    const shaped = links.map((link) => ({ id: link.id, identityKey: link.identityKey, sku: link.sku }));
+    res.json({ message, link: shaped[0], links: shaped });
   } catch (error) {
     console.error("Error linking a price list item:", error);
     res.status(500).json({ error: "Failed to link the item" });
@@ -614,11 +668,21 @@ router.post(
           uploadRecord,
           cart,
           previousFiles: replaced.map((item) => item.filePath).filter(Boolean),
+          replacedIds: replaced.map((item) => item.id),
         };
       });
       keepFile = true;
 
       result.previousFiles.forEach(removeFile);
+
+      // Price history is written after the list is saved, so a history problem never stops an upload.
+      await history.recordUpload({
+        sequelize,
+        uploadId: result.uploadRecord.id,
+        uploadedAt: result.uploadRecord.createdAt,
+        offers,
+        previousUploadIds: result.replacedIds,
+      });
 
       const usedTabs = tabs.filter((t) => t.items > 0);
       let message = `Uploaded ${offers.length} item${offers.length === 1 ? "" : "s"} for ${vendorName}`;
@@ -684,6 +748,7 @@ router.delete("/uploads/:id", auth, checkPermission("pricelist", "delete"), asyn
     });
 
     removeFile(filePath);
+    await history.forgetUpload({ sequelize, uploadId: listUpload.id });
 
     const summary = await getCartSummary();
     res.json({
