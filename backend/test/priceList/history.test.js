@@ -207,6 +207,8 @@ test("a card's history: each vendor's steps, other vendors with the same UPC, li
   assert.equal(forAdmin.status, 200, JSON.stringify(forAdmin.body));
   const { series, paid, since } = forAdmin.body;
   assert.deepEqual(series.map((s) => s.vendorName), ["Alder Supply", "Northwind Fragrance Supply"], "Cedar Lane's item is linked to another product");
+  // Each vendor's place in the order vendors first sent a list (Alder, Northwind, Cedar Lane), for a fixed colour.
+  assert.deepEqual(series.map((s) => s.vendorNumber), [0, 1]);
   assert.deepEqual(series[0].segments.map((s) => [s.price, s.current]), [[8.1, true]]);
   assert.deepEqual(series[1].segments.map((s) => [s.price, s.current]), [[7.9, false], [7.5, false]], "Northwind's item is no longer listed");
   assert.ok(new Date(since) < new Date(Date.now() - 9 * 86400000), "since the first list (10 days ago)");
@@ -219,7 +221,7 @@ test("a card's history: each vendor's steps, other vendors with the same UPC, li
 
   // Cedar Lane's own card (OTHER-1) shows Cedar Lane's item.
   const other = await as(staff).get(`/api/price-list/history?keys[]=${encodeURIComponent(cedar.identityKey)}&skus[]=OTHER-1`);
-  assert.deepEqual(other.body.series.map((s) => s.vendorName), ["Cedar Lane"]);
+  assert.deepEqual(other.body.series.map((s) => [s.vendorName, s.vendorNumber]), [["Cedar Lane", 2]]);
 
   // Refusals.
   assert.equal((await as(staff).get("/api/price-list/history")).status, 400);

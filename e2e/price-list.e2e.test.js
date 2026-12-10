@@ -11,7 +11,10 @@
 // lists over 30 days old marked. Dec 10: every UPC opens Google Images, a card that isn't matched has one link button
 // under its tag (for every vendor's item on it), our photo opens on click, and old prices are tagged on the card.
 // Vendor price history (Dec 10): a vendor line whose new list changed the price says "↓ $0.60 since <date>", and a
-// card's "Price history" shows each vendor's prices over time (graph and table) with what we paid.
+// card's "Price history" shows each vendor's prices over time (graph and table) with what we paid. The graph opens on
+// the shortest time range with something in it ("3 months"; an older purchase is under "All"), a name in its legend
+// hides or shows that line, and the hover card lists vendors cheapest first. Each vendor has the same colour on every
+// card, by the order vendors first sent a list (Northwind first, so blue; Alder second, so orange).
 // Every vendor, product and item here is invented.
 
 const { test, before, after } = require("node:test");
@@ -286,6 +289,10 @@ test("offers show our stock, an item is linked by hand, and Reorder suggests wha
   for (const [sku, qty] of [["RO-100", 13], ["CB-1", 5], ["LONELY-1", 3]]) {
     await db.SkuSalesSummary.bulkCreate([1, 2, 3].map((n) => ({ sku, platform: "tiktok", ...monthsAgo(n), qty, updatedAt: now })));
   }
+  // An older purchase (200 days ago), then the latest one.
+  await db.sequelize.query(
+    "INSERT INTO ProductVendorPrices (sku, vendorInvoiceNumber, vendorName, price, quantity, isActive, createdAt, updatedAt) VALUES ('RO-100', 'E2E-INV-0', 'Alder Supply', 18.4, 1, 1, NOW() - INTERVAL 200 DAY, NOW() - INTERVAL 200 DAY)"
+  );
   await db.sequelize.query(
     "INSERT INTO ProductVendorPrices (sku, vendorInvoiceNumber, vendorName, price, quantity, isActive, createdAt, updatedAt) VALUES ('RO-100', 'E2E-INV-1', 'Alder Supply', 19.7, 1, 1, NOW(), NOW())"
   );
@@ -329,17 +336,66 @@ test("offers show our stock, an item is linked by hand, and Reorder suggests wha
   // The card's price history: each vendor's prices over time, and what we paid (admin may see cost).
   await page.evaluate("document.querySelector('[aria-label=\"Price history of Test House Rose Oud 100 ml\"]').click()");
   await page.waitForText("Each vendor's price from the lists they sent since");
-  await page.waitFor("document.querySelectorAll('[data-price-history-chart] .recharts-line-curve').length >= 2", { label: "a line per vendor" });
+  const vendorLines = "[...document.querySelectorAll('[data-price-history-chart] .recharts-line-curve')].filter((p) => p.getAttribute('stroke') !== 'transparent').length";
+  const paidDots = "document.querySelectorAll('[data-price-history-chart] [data-paid-dot]').length";
+  await page.waitFor(`${vendorLines} === 2`, { label: "a line per vendor" });
   const historyRows = await page.evaluate(
-    "[...document.querySelectorAll('[role=dialog] [data-history-vendor]')].map((tr) => [tr.getAttribute('data-history-vendor'), [...tr.querySelectorAll('[data-history-segment]')].map((s) => s.textContent.replace(/[A-Z][a-z]{2} \\d{1,2}/g, 'DATE'))])"
+    "[...document.querySelectorAll('[role=dialog] [data-history-vendor]')].map((tr) => [tr.getAttribute('data-history-vendor'), [...tr.querySelectorAll('[data-history-segment]')].map((s) => s.textContent.replace(/[A-Z][a-z]{2} \\d{1,2}(, \\d{4})?/g, 'DATE'))])"
   );
   assert.deepEqual(historyRows, [
     ["Alder Supply", ["$19.00 · since DATE (current list)"]],
     ["Northwind Fragrance Supply", ["$17.90 · since DATE (current list)", "$18.50 · on DATE"]],
-    ["What we paid", ["$19.70 · DATE · Alder Supply · invoice E2E-INV-1"]],
+    ["What we paid", ["$19.70 · DATE · Alder Supply · invoice E2E-INV-1", "$18.40 · DATE · Alder Supply · invoice E2E-INV-0"]],
   ]);
   await page.waitForText("Black diamonds are what we paid on invoices.");
+  // Time ranges: "1 year" would show the same as "All", so it isn't offered; "3 months" is chosen and shows only
+  // today's purchase.
+  const rangeButtons = () =>
+    page.evaluate("[...document.querySelectorAll('[role=dialog] [aria-label=\"Time range\"] button')].map((b) => [b.textContent, b.getAttribute('aria-pressed')])");
+  assert.deepEqual(await rangeButtons(), [
+    ["3 months", "true"],
+    ["All", "false"],
+  ]);
+  assert.equal(await page.evaluate(paidDots), 1);
+  // The legend: every line shown; a click hides Northwind's line, another brings it back.
+  const legend = () =>
+    page.evaluate("[...document.querySelectorAll('[role=dialog] [data-history-legend]')].map((b) => [b.getAttribute('data-history-legend'), b.getAttribute('aria-pressed')])");
+  assert.deepEqual(await legend(), [
+    ["Alder Supply", "true"],
+    ["Northwind Fragrance Supply", "true"],
+    ["What we paid", "true"],
+  ]);
+  assert.deepEqual(
+    await page.evaluate("[...document.querySelectorAll('[role=dialog] [data-history-legend] line')].map((l) => [l.getAttribute('stroke'), l.getAttribute('stroke-dasharray')])"),
+    [
+      ["#f47230", "8 5"],
+      ["#257de0", null],
+    ],
+    "Alder orange with dashes, Northwind blue and solid"
+  );
+  // Hovering at today: each vendor's price now, cheapest first and marked.
+  const plot = await page.evaluate(
+    "(() => { const r = document.querySelector('[data-price-history-chart] .recharts-cartesian-grid').getBoundingClientRect(); return { x: r.left + r.width / 2, y: r.top + r.height / 2 }; })()"
+  );
+  await page.send("Input.dispatchMouseEvent", { type: "mouseMoved", x: Math.round(plot.x), y: Math.round(plot.y) });
+  await page.waitFor("!!document.querySelector('[data-history-tip]')", { label: "hover card" });
+  const tip = await page.evaluate("[...document.querySelectorAll('[data-history-tip-line]')].map((l) => l.textContent)");
+  assert.deepEqual(tip.slice(0, 2), ["Northwind Fragrance Supply: $17.90 · cheapest", "Alder Supply: $19.00"], JSON.stringify(tip));
   await page.screenshot(path.join(__dirname, ".build", "price-list-history.png"));
+  await page.send("Input.dispatchMouseEvent", { type: "mouseMoved", x: 5, y: 5 });
+  await page.evaluate("document.querySelector('[data-history-legend=\"Northwind Fragrance Supply\"]').click()");
+  await page.waitFor(`${vendorLines} === 1`, { label: "Northwind's line hidden" });
+  assert.equal((await legend())[1][1], "false");
+  await page.evaluate("document.querySelector('[data-history-legend=\"Northwind Fragrance Supply\"]').click()");
+  await page.waitFor(`${vendorLines} === 2`, { label: "Northwind's line back" });
+  // "All" shows the older purchase too.
+  await page.evaluate("[...document.querySelectorAll('[role=dialog] [aria-label=\"Time range\"] button')].find((b) => b.textContent === 'All').click()");
+  await page.waitFor(`${paidDots} === 2`, { label: "both purchases under All" });
+  assert.deepEqual(await rangeButtons(), [
+    ["3 months", "false"],
+    ["All", "true"],
+  ]);
+  await page.screenshot(path.join(__dirname, ".build", "price-list-history-all.png"));
   await page.clickText("Close");
   await page.waitFor("!document.querySelector('[role=dialog]')", { label: "history closed" });
 

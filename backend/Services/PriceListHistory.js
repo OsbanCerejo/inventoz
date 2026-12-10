@@ -17,6 +17,7 @@
 
 const { QueryTypes } = require("sequelize");
 const { upcVariants } = require("./PriceListStock");
+const { normalizeName } = require("./PriceListFileParser");
 
 const CHUNK = 1000;
 const INSERT_CHUNK = 500;
@@ -202,9 +203,11 @@ const priceChanges = async ({ sequelize, offers }) => {
  *   upc   the card's UPC: other vendors' items with the same UPC are included (even ones no longer listed)
  *   skus  our products on the card: items linked to them by hand are included, and (withCost only) what we paid
  * Items linked by hand to a different product of ours are left out. Returns
- *   { series: [{ identityKey, vendorName, productName, segments: [{ price, from, to, current, followsGap }] }],
+ *   { series: [{ identityKey, vendorName, vendorNumber, productName, segments: [{ price, from, to, current, followsGap }] }],
  *     paid: [{ sku, price, vendorName, invoice, date }] | undefined, since }
- * `current` marks the segment of a vendor's active list (its price still holds today).
+ * `current` marks the segment of a vendor's active list (its price still holds today). `vendorNumber` is the vendor's
+ * place in the order vendors first sent a list (0 for the first; null for a vendor with no list since Dec 9, 2026),
+ * so the graph can give each vendor the same colour on every card.
  */
 const historyFor = async ({ sequelize, keys = [], upc = null, skus = [], withCost = false }) => {
   const wanted = new Set(keys.filter(Boolean));
@@ -227,7 +230,7 @@ const historyFor = async ({ sequelize, keys = [], upc = null, skus = [], withCos
     itemKeys = itemKeys.filter((key) => !elsewhere.has(key));
   }
 
-  const [rows, active] = await Promise.all([
+  const [rows, active, vendorOrder] = await Promise.all([
     itemKeys.length
       ? selectInChunks(
           sequelize,
@@ -237,18 +240,23 @@ const historyFor = async ({ sequelize, keys = [], upc = null, skus = [], withCos
         )
       : [],
     select(sequelize, "SELECT id FROM priceListUploads WHERE isActive = 1 AND status = 'completed'"),
+    // One row per vendor, made on the vendor's first list (and kept), so its order never changes.
+    select(sequelize, "SELECT normalizedVendorName FROM priceListVendorSettings ORDER BY id"),
   ]);
   const activeIds = new Set(active.map((row) => Number(row.id)));
+  const vendorNumbers = new Map(vendorOrder.map((row, i) => [row.normalizedVendorName, i]));
 
   const series = new Map();
   rows.forEach((row) => {
     const entry = series.get(row.identityKey) || {
       identityKey: row.identityKey,
       vendorName: row.vendorName,
+      vendorNumber: null,
       productName: row.productName,
       segments: [],
     };
     entry.vendorName = row.vendorName;
+    entry.vendorNumber = vendorNumbers.has(normalizeName(row.vendorName)) ? vendorNumbers.get(normalizeName(row.vendorName)) : null;
     entry.productName = row.productName;
     entry.segments.push({
       price: money(row.price),

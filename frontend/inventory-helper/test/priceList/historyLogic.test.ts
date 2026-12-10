@@ -1,16 +1,21 @@
 // node --test "test/priceList/*.test.ts"
 // Vendor price history on the Price List (Dec 10, 2026): the "since" tag on a vendor line, a vendor's price at a
-// moment (held until the next list changed it, unknown in a gap), the graph's timeline and the table's lines.
+// moment (held until the next list changed it, unknown in a gap), the graph's timeline and the table's lines; and
+// the graph's time ranges (3 months, 1 year, All), its hover card (cheapest first) and each vendor's fixed colour.
 // Every vendor and price here is invented.
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import {
+  historyRangeOptions,
+  historyRangeStart,
   historyTimeline,
   priceAt,
   priceChangeTag,
   segmentText,
   shortDate,
+  tipLines,
+  vendorColorSlots,
   type HistoryResponse,
   type HistorySegment,
 } from "../../src/pages/priceList/priceListLogic.ts";
@@ -87,4 +92,124 @@ test("the table's lines", () => {
     segmentText(seg(9, day(15), day(15), { followsGap: true, current: true }), NOW),
     "$9.00 · since Dec 15 (current list) · back after missing from a list"
   );
+});
+
+const daysBefore = (n: number) => new Date(NOW.getTime() - n * 24 * 3600 * 1000).toISOString();
+const monthsBefore = (n: number) => {
+  const d = new Date(NOW);
+  d.setMonth(d.getMonth() - n);
+  return d.getTime();
+};
+
+test("a time range starts at the first thing inside it, or at its own start when a price runs across it", () => {
+  // Lists only in the last 10 days; we paid 50 and 200 days ago (like a card on the first week of history).
+  const recent: HistoryResponse = {
+    since: daysBefore(10),
+    series: [{ identityKey: "a", vendorName: "Alder Supply", productName: null, segments: [seg(23.5, daysBefore(10), daysBefore(1), { current: true })] }],
+    paid: [
+      { sku: "RO-1", price: 21, vendorName: "MTZ", invoice: "A", date: daysBefore(200) },
+      { sku: "RO-1", price: 22, vendorName: "MTZ", invoice: "B", date: daysBefore(50) },
+    ],
+  };
+  assert.equal(historyRangeStart(recent, 3, NOW), new Date(daysBefore(50)).getTime(), "3 months: from the payment 50 days ago");
+  assert.equal(historyRangeStart(recent, 12, NOW), new Date(daysBefore(200)).getTime());
+  assert.equal(historyRangeStart(recent, null, NOW), new Date(daysBefore(200)).getTime());
+  // "1 year" would show exactly what "All" shows, so only "3 months" and "All" are offered.
+  assert.deepEqual(historyRangeOptions(recent, NOW).map((option) => option.id), ["3m", "all"]);
+
+  // A vendor at the same price for 400 days: the line runs across every range's start.
+  const long: HistoryResponse = {
+    since: daysBefore(400),
+    series: [{ identityKey: "a", vendorName: "Alder Supply", productName: null, segments: [seg(20, daysBefore(400), daysBefore(1), { current: true })] }],
+  };
+  assert.equal(historyRangeStart(long, 3, NOW), monthsBefore(3));
+  assert.deepEqual(historyRangeOptions(long, NOW).map((option) => option.id), ["3m", "1y", "all"]);
+
+  // Nothing in the last 3 months (the item left the vendor's list 200 days ago): no "3 months".
+  const old: HistoryResponse = {
+    since: daysBefore(300),
+    series: [{ identityKey: "a", vendorName: "Alder Supply", productName: null, segments: [seg(20, daysBefore(300), daysBefore(200))] }],
+  };
+  assert.equal(historyRangeStart(old, 3, NOW), null);
+  assert.deepEqual(historyRangeOptions(old, NOW).map((option) => option.id), ["all"]);
+
+  // Everything inside 3 months: one range, so no buttons are needed.
+  const fresh: HistoryResponse = {
+    since: daysBefore(5),
+    series: [{ identityKey: "a", vendorName: "Alder Supply", productName: null, segments: [seg(20, daysBefore(5), daysBefore(1), { current: true })] }],
+  };
+  assert.deepEqual(historyRangeOptions(fresh, NOW).map((option) => option.id), ["all"]);
+  assert.deepEqual(historyRangeOptions({ since: null, series: [] }, NOW), []);
+});
+
+test("from a range's start the timeline begins with each price as it stood then, and leaves out earlier payments", () => {
+  const history: HistoryResponse = {
+    since: daysBefore(400),
+    series: [
+      {
+        identityKey: "a",
+        vendorName: "Alder Supply",
+        productName: null,
+        segments: [seg(20, daysBefore(400), daysBefore(60)), seg(19, daysBefore(30), daysBefore(1), { current: true })],
+      },
+    ],
+    paid: [
+      { sku: "RO-1", price: 18, vendorName: "MTZ", invoice: "OLD", date: daysBefore(200) },
+      { sku: "RO-1", price: 18.5, vendorName: "MTZ", invoice: "NEW", date: daysBefore(20) },
+    ],
+  };
+  const from = monthsBefore(3);
+  const rows = historyTimeline(history, NOW, from);
+  assert.equal(rows[0].t, from, "starts at the range's start");
+  assert.equal(rows[0].s0, 20, "the $20 price still held then (the next list changed it)");
+  assert.ok(rows.every((row) => row.t >= from));
+  assert.deepEqual(rows.filter((row) => row.paid !== undefined).map((row) => row.paid), [18.5], "only the payment inside the range");
+  assert.equal(rows[rows.length - 1].t, NOW.getTime());
+});
+
+test("the hover card lists vendors cheapest first, marks the cheapest, and leaves out hidden lines", () => {
+  const series = [
+    { key: "s0", name: "Alder Supply" },
+    { key: "s1", name: "B&R" },
+    { key: "s2", name: "Cosmopolitan" },
+    { key: "s3", name: "KD Fragrances" },
+  ];
+  const row = { t: 1, s0: 24.8, s1: 23.5, s2: 23.5, s3: null };
+  assert.deepEqual(
+    tipLines(row, series).map((line) => [line.name, line.price, line.cheapest]),
+    [
+      ["B&R", 23.5, true],
+      ["Cosmopolitan", 23.5, true],
+      ["Alder Supply", 24.8, false],
+    ],
+    "tied cheapest both marked; a vendor with no price then is left out"
+  );
+  assert.deepEqual(
+    tipLines(row, series, new Set(["s1"])).map((line) => [line.name, line.cheapest]),
+    [
+      ["Cosmopolitan", true],
+      ["Alder Supply", false],
+    ]
+  );
+  assert.deepEqual(
+    tipLines(row, series, new Set(["s1", "s2"])).map((line) => [line.name, line.cheapest]),
+    [["Alder Supply", false]],
+    "one vendor alone isn't called the cheapest"
+  );
+});
+
+test("a vendor has the same colour on every card: its place in the order vendors first sent a list", () => {
+  const v = (vendorName: string, vendorNumber: number | null) => ({ vendorName, vendorNumber });
+  // Cards list vendors alphabetically; the colour follows the vendor, not its place on the card.
+  assert.deepEqual(vendorColorSlots([v("Alder Supply", 3), v("Saturn Beauty", 0)], 8), [3, 0]);
+  assert.deepEqual(vendorColorSlots([v("Saturn Beauty", 0)], 8), [0]);
+  assert.deepEqual(vendorColorSlots([v("B&R", 1), v("Saturn Beauty", 0)], 8), [1, 0]);
+  // The ninth vendor wants the first colour: on a card with the first vendor, the first vendor keeps it.
+  assert.deepEqual(vendorColorSlots([v("Alder Supply", 8), v("Saturn Beauty", 0)], 8), [1, 0]);
+  assert.deepEqual(vendorColorSlots([v("Alder Supply", 8), v("Cedar Lane", 1)], 8), [0, 1]);
+  assert.deepEqual(vendorColorSlots([v("Alder Supply", 8), v("Cedar Lane", 1), v("Saturn Beauty", 0)], 8), [2, 1, 0]);
+  // The same vendor with two items on the card: two colours. A vendor with no number takes the first free one.
+  assert.deepEqual(vendorColorSlots([v("Alder Supply", 2), v("Alder Supply", 2)], 8), [2, 3]);
+  assert.deepEqual(vendorColorSlots([v("Old Vendor", null), v("Saturn Beauty", 0)], 8), [1, 0]);
+  assert.deepEqual(vendorColorSlots([{ vendorName: "Before numbers" }], 8), [0]);
 });

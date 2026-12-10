@@ -458,7 +458,14 @@ export type HistorySegment = {
   /** The item was missing from the vendor's list just before this price started. */
   followsGap: boolean;
 };
-export type HistorySeries = { identityKey: string; vendorName: string; productName: string | null; segments: HistorySegment[] };
+export type HistorySeries = {
+  identityKey: string;
+  vendorName: string;
+  /** The vendor's place in the order vendors first sent a list (0 for the first); null when unknown. */
+  vendorNumber?: number | null;
+  productName: string | null;
+  segments: HistorySegment[];
+};
 export type PaidPoint = { sku: string; price: number; vendorName: string | null; invoice: string | null; date: string };
 export type HistoryResponse = { series: HistorySeries[]; paid?: PaidPoint[]; since: string | null };
 
@@ -513,10 +520,12 @@ export type TimelineRow = { t: number; paid?: number; paidText?: string } & Reco
 /**
  * Rows for the graph: one per moment something happened (a list, a gap, a payment, and now), each with every
  * vendor's price at that moment under the vendor's series key (s0, s1, ...), and what we paid on that day.
+ * With `from` (a time range's start) the rows start there, with each price as it stood at that moment.
  */
-export const historyTimeline = (history: HistoryResponse, now: Date = new Date()): TimelineRow[] => {
+export const historyTimeline = (history: HistoryResponse, now: Date = new Date(), from?: number): TimelineRow[] => {
   const nowMs = now.getTime();
   const times = new Set<number>();
+  if (from !== undefined) times.add(from);
   history.series.forEach((series) =>
     series.segments.forEach((segment) => {
       times.add(ms(segment.from));
@@ -534,6 +543,7 @@ export const historyTimeline = (history: HistoryResponse, now: Date = new Date()
     paidByTime.set(ms(point.date), point);
   });
   return [...times]
+    .filter((t) => from === undefined || t >= from)
     .sort((a, b) => a - b)
     .map((t) => {
       const row: TimelineRow = { t };
@@ -557,4 +567,99 @@ export const segmentText = (segment: HistorySegment, now: Date = new Date()): st
   if (segment.current) when = `since ${from} (current list)`;
   else when = from === to ? `on ${from}` : `${from} to ${to}`;
   return `${money(segment.price)} · ${when}${segment.followsGap ? " · back after missing from a list" : ""}`;
+};
+
+// ---- Price history graph: time ranges and the hover card (Dec 10, 2026) ----
+
+export type HistoryRangeId = "3m" | "1y" | "all";
+export const HISTORY_RANGES: { id: HistoryRangeId; label: string; months: number | null }[] = [
+  { id: "3m", label: "3 months", months: 3 },
+  { id: "1y", label: "1 year", months: 12 },
+  { id: "all", label: "All", months: null },
+];
+
+/** Every moment something happened: each price's first and last list, today for current prices, each payment. */
+const historyMoments = (history: HistoryResponse, nowMs: number): number[] => {
+  const times: number[] = [];
+  history.series.forEach((series) =>
+    series.segments.forEach((segment) => times.push(ms(segment.from), segment.current ? nowMs : ms(segment.to)))
+  );
+  (history.paid || []).forEach((point) => times.push(ms(point.date)));
+  return times;
+};
+
+/**
+ * Where the graph starts for a time range: the range's own start when a vendor's price runs across it, otherwise
+ * the first thing that happened inside the range, so the graph isn't mostly empty (with lists only since Dec 3 and a
+ * payment on Oct 21, "3 months" runs from Oct 21). Null when nothing happened in the range.
+ */
+export const historyRangeStart = (history: HistoryResponse, months: number | null, now: Date = new Date()): number | null => {
+  const nowMs = now.getTime();
+  const times = historyMoments(history, nowMs);
+  if (times.length === 0) return null;
+  if (months === null) return Math.min(...times);
+  const start = new Date(now);
+  start.setMonth(start.getMonth() - months);
+  const startMs = start.getTime();
+  if (history.series.some((series) => priceAt(series.segments, startMs, nowMs) !== null)) return startMs;
+  const inside = times.filter((t) => t >= startMs);
+  return inside.length > 0 ? Math.min(...inside) : null;
+};
+
+/**
+ * The time-range buttons worth showing, shortest first, each with where its graph starts: ranges with nothing in
+ * them are left out, and so is a range that would show exactly what a longer one shows.
+ */
+export const historyRangeOptions = (history: HistoryResponse, now: Date = new Date()) => {
+  const ranges = HISTORY_RANGES.map((range) => ({ ...range, start: historyRangeStart(history, range.months, now) })).filter(
+    (range): range is (typeof HISTORY_RANGES)[number] & { start: number } => range.start !== null
+  );
+  return ranges.filter((range, i) => !ranges.slice(i + 1).some((longer) => longer.start === range.start));
+};
+
+export type TipLine = { key: string; name: string; price: number; cheapest: boolean };
+
+/**
+ * The hover card's vendor lines at one moment: cheapest first (by name when equal), the cheapest marked when there
+ * are two or more to compare (each of them when tied), vendors without a price then and hidden lines left out.
+ */
+export const tipLines = (
+  row: TimelineRow,
+  series: { key: string; name: string }[],
+  hidden: ReadonlySet<string> = new Set()
+): TipLine[] => {
+  const lines = series.flatMap((item) => {
+    const value = row[item.key];
+    return !hidden.has(item.key) && typeof value === "number" ? [{ key: item.key, name: item.name, price: value }] : [];
+  });
+  lines.sort((a, b) => a.price - b.price || a.name.localeCompare(b.name));
+  const lowest = lines.length > 1 ? lines[0].price : null;
+  return lines.map((line) => ({ ...line, cheapest: line.price === lowest }));
+};
+
+/**
+ * Each line's colour slot (0 to size - 1), so a vendor has the same colour on every card: vendor number n gets slot
+ * n mod size (the first vendor to send a list is always the first colour, the second the second, and so on). When
+ * two vendors on one card want the same slot (or the same vendor has two items there), the vendor who sent a list
+ * first keeps it and the other takes the next free one; a vendor without a number takes the first free slot.
+ */
+export const vendorColorSlots = (series: Pick<HistorySeries, "vendorName" | "vendorNumber">[], size: number): number[] => {
+  const slots: number[] = new Array(series.length);
+  const taken = new Set<number>();
+  const free = (from: number) => {
+    for (let step = 0; step < size; step += 1) {
+      const slot = (from + step) % size;
+      if (!taken.has(slot)) return slot;
+    }
+    return from % size; // more lines than colours: the caller shows at most `size`
+  };
+  series
+    .map((item, i) => ({ number: typeof item.vendorNumber === "number" ? item.vendorNumber : null, name: item.vendorName, i }))
+    .sort((a, b) => (a.number ?? Infinity) - (b.number ?? Infinity) || a.name.localeCompare(b.name) || a.i - b.i)
+    .forEach(({ number, i }) => {
+      const slot = free(number === null ? 0 : number % size);
+      taken.add(slot);
+      slots[i] = slot;
+    });
+  return slots;
 };
