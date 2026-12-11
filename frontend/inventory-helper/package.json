@@ -10,6 +10,7 @@
     "preview": "vite preview",
     "test:purchasing": "node --test \"test/purchasing/*.test.ts\"",
     "test:pricelist": "node --test \"test/priceList/*.test.ts\"",
+    "test:opex": "node --test \"test/opex/*.test.ts\"",
     "start": "serve -s dist -l $PORT"
   },
   "dependencies": {

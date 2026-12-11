@@ -51,6 +51,9 @@ import { getServerUrl } from "./config/api";
 // Purchasing (separate from the Invoice Tracker; addendum §24). Loaded only when opened. Hidden from the menu
 // until its areas are enabled; the server enforces access on every request.
 const PurchasingSection = lazy(() => import("./purchasing/PurchasingSection"));
+// Operating Expenses (Dec 2026; the old /operations-cost page is separate). Loaded only when opened; the menu link
+// shows only for people the section owner has given access, and the server checks every request.
+const OpexSection = lazy(() => import("./opex/OpexSection"));
 // The UI kit gallery exists only on the development server (`vite`, mode "development"). Gated on the build
 // MODE, not DEV: DEV follows NODE_ENV, so a build run with an unexpected NODE_ENV would otherwise include it.
 const PurchasingUiKitPreview =
@@ -425,6 +428,16 @@ function AppContent() {
               element={
                 <ProtectedRoute resource="invoiceTracker" action="view" menuItem="invoiceTracker">
                   <InvoiceTracker />
+                </ProtectedRoute>
+              }
+            />
+            <Route
+              path="/expenses/*"
+              element={
+                <ProtectedRoute>
+                  <Suspense fallback={<Box display="flex" justifyContent="center" py={8}><CircularProgress /></Box>}>
+                    <OpexSection />
+                  </Suspense>
                 </ProtectedRoute>
               }
             />

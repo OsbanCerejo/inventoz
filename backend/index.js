@@ -172,6 +172,10 @@ app.use("/api/checklist", checklistRouter);
 const purchasing = require("./modules/purchasing");
 app.use("/api/purchasing", purchasing.router);
 
+// Operating Expenses (new; the old /operations-cost module is unchanged). Every route checks the schema guard and the
+// module's own access list, which admins don't bypass. Closed to everyone until its owner is added (docs/opex/GO-LIVE.md).
+app.use("/api/opex", require("./modules/opex").router);
+
 // Count what fetches /uploads (folder, referring site, kind of client, status; no IPs or user ids) so the
 // owner can see 14 days of use before /uploads stops being public (R1.1). Never affects a request.
 // UPLOADS_ACCESS_COUNTS=off turns it off. Reading the counts: docs/purchasing/runbooks/uploads-access.md.

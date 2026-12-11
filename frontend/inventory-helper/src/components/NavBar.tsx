@@ -3,6 +3,7 @@ import { useNavigate, Link, useLocation } from "react-router-dom";
 import { useAuth } from "../context/AuthContext";
 import { People as PeopleIcon } from '@mui/icons-material';
 import { usePurchasingMenu } from "../purchasing/menu";
+import { useOpexMenu } from "../opex/menu";
 
 type DropdownId = "orders" | "fulfilment" | "analytics" | "utilities" | "tools" | "user";
 
@@ -59,6 +60,8 @@ function NavBar() {
   // Purchasing shows only when the server says an area is open for this user (checked after sign-in and when the
   // window regains focus; any failure hides it). Vendors is a tab inside Purchasing.
   const purchasingMenu = usePurchasingMenu(isAuthenticated, permissions);
+  // Operating Expenses: shown only to people the section owner has given access (asked of the server).
+  const opexMenu = useOpexMenu(isAuthenticated);
 
   const toggleNavbar = () => {
     setIsOpen(!isOpen);
@@ -285,6 +288,21 @@ function NavBar() {
                   }}
                 >
                   Purchasing
+                </Link>
+              </li>
+            )}
+            {opexMenu && (
+              <li className="nav-item">
+                <Link
+                  className="nav-link"
+                  to="/expenses"
+                  style={{
+                    ...navLinkBase,
+                    color: isPathActive("/expenses") ? "#0f172a" : "#334155",
+                    borderBottomColor: isPathActive("/expenses") ? "#0f172a" : "transparent",
+                  }}
+                >
+                  Expenses
                 </Link>
               </li>
             )}
