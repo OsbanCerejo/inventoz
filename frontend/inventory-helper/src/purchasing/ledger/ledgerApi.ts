@@ -66,12 +66,23 @@ export interface PaymentQuery {
 
 type Body = Record<string, unknown>;
 
+export interface VendorTermsPreview {
+  invoiceId: number;
+  termsLabel: string | null;
+  rows: Array<{ kind: string; amountCents: number; dueDate: string | null; dueNote: string | null }>;
+  problem: { code: string; message: string } | null;
+}
+
 export const ledgerApi = {
   invoices: (query: InvoiceQuery) => get<InvoiceList>(`/invoices${qs({ ...query })}`),
   invoice: (id: number) => get<InvoiceDetail>(`/invoices/${id}`),
   /** `dueDateChoice` answers decision R2-4 when the typed due date and the vendor's terms differ. */
   captureTerms: (id: number, key: string, override?: Terms, dueDateChoice?: "typed" | "terms") =>
     post<Body>(`/invoices/${id}/terms`, { ...(override ? { override } : {}), ...(dueDateChoice ? { dueDateChoice } : {}) }, withKey(key)),
+  /** What "Use the vendor's terms" would give the invoice (read only), or why it can't. */
+  vendorTermsPreview: (id: number) => get<VendorTermsPreview>(`/invoices/${id}/vendor-terms`),
+  /** Puts an invoice on its typed due date (or other one-off terms) onto the vendor's terms; a reason is kept. */
+  useVendorTerms: (id: number, key: string, reason: string) => post<Body>(`/invoices/${id}/terms`, { useVendorTerms: true, reason }, withKey(key)),
   reschedule: (id: number, key: string, body: { reason: string; rows: Array<{ amountCents: number; dueDate: string }> }) =>
     post<Body>(`/invoices/${id}/schedule`, body, withKey(key)),
   syncTotal: (id: number, key: string) => post<{ invoiceId: number; changed: boolean; totalCents?: number; reason?: string }>(`/invoices/${id}/sync-total`, {}, withKey(key)),

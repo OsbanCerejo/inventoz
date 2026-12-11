@@ -395,6 +395,54 @@ test("an invoice whose order date changed before Dec 11, with a line added since
   assert.ok((await ledger.query.controls()).ok);
 });
 
+test("Use the vendor's terms: an invoice on its typed due date goes onto the vendor's terms and then follows its dates (Dec 11)", async () => {
+  ledger.clock.today = "2026-12-11";
+  const v = await createVendor(sequelize);
+  await addTermsAgreement(sequelize, v, { schemaVersion: 1, type: "net", netDays: 15, basis: "received_date" });
+  // The owner's invoice 72900: ordered and received Dec 11, Dec 28 typed on it and chosen over the terms' Dec 26.
+  const inv = await createInvoice(sequelize, { vendorId: v, orderDate: "2026-12-11", receivedDate: "2026-12-11", paymentDueBy: "2026-12-28", paymentStatus: "credit", totalCents: 1687200 });
+  await capture(inv, { dueDateChoice: "typed" });
+  assert.deepEqual((await active(inv)).map((l) => [l.amount, l.dueDate, l.dueDateSource]), [["16872.00", "2026-12-28", "legacy"]]);
+  const useTerms = (id, extra = {}) => ledger.captureTerms({ requestId: rid("vt"), invoiceId: id, useVendorTerms: true, ...extra }, ADMIN);
+
+  const preview = await ledger.vendorTermsPreview({ invoiceId: inv });
+  assert.equal(preview.problem, null);
+  assert.equal(preview.termsLabel, "Net 15 from received date");
+  assert.deepEqual(preview.rows.map((r) => [r.kind, r.amountCents, r.dueDate]), [["single", 1687200, "2026-12-26"]]);
+  assert.equal(Number((await one(sequelize, "SELECT COUNT(*) AS n FROM invoiceObligations WHERE invoiceId = :inv", { inv })).n), 1, "the preview changes nothing");
+
+  await assert.rejects(useTerms(inv), { status: 400, code: "reason_required" });
+  await assert.rejects(useTerms(inv, { override: NET30, reason: "both" }), { status: 400, code: "bad_terms_input" });
+  const r = await useTerms(inv, { reason: "Dec 28 was a typing mistake" });
+  assert.equal(r.source, "vendor_default");
+  assert.deepEqual((await active(inv)).map((l) => [l.amount, l.dueDate, l.dueDateSource]), [["16872.00", "2026-12-26", "terms"]]);
+  const ev = await one(sequelize, "SELECT reason, afterJson FROM purchasingEvents WHERE invoiceId = :inv AND action = 'schedule.changed' ORDER BY id DESC LIMIT 1", { inv });
+  assert.equal(ev.reason, "Now on the vendor's terms (Net 15 from received date) instead of the due date typed on the invoice: Dec 28 was a typing mistake");
+  assert.equal((typeof ev.afterJson === "string" ? JSON.parse(ev.afterJson) : ev.afterJson).previousSource, "legacy_due_date");
+  // From now on it follows the received date.
+  await sequelize.query("UPDATE invoiceTrackerInvoices SET receivedDate = '2026-12-12' WHERE id = :inv", { replacements: { inv } });
+  await ledger.syncBasisDate({ requestId: rid("bd"), invoiceId: inv }, ADMIN);
+  assert.deepEqual((await active(inv)).map((l) => l.dueDate), ["2026-12-27"]);
+  // Once on the vendor's terms there is nothing to switch.
+  assert.equal((await ledger.vendorTermsPreview({ invoiceId: inv })).problem.code, "already_vendor_terms");
+  await assert.rejects(useTerms(inv, { reason: "again" }), { status: 409, code: "already_vendor_terms" });
+
+  // Refused once anything was paid or credited on the invoice (Change schedule instead), and for a vendor with no terms.
+  const paid = await createInvoice(sequelize, { vendorId: v, orderDate: "2026-12-11", receivedDate: "2026-12-11", paymentDueBy: "2026-12-28", paymentStatus: "credit", totalCents: 50000 });
+  await capture(paid, { dueDateChoice: "typed" });
+  await pay(v, 1000, [{ invoiceId: paid, amountCents: 1000 }]);
+  assert.equal((await ledger.vendorTermsPreview({ invoiceId: paid })).problem.code, "has_applications");
+  await assert.rejects(useTerms(paid, { reason: "vendor asked" }), { status: 409, code: "has_applications" });
+  const bare = await createVendor(sequelize);
+  const noTerms = await createInvoice(sequelize, { vendorId: bare, orderDate: "2026-12-11", paymentDueBy: "2026-12-28", paymentStatus: "credit", totalCents: 50000 });
+  await capture(noTerms);
+  const p = await ledger.vendorTermsPreview({ invoiceId: noTerms });
+  assert.equal(p.problem.code, "no_vendor_terms");
+  assert.match(p.problem.message, /no payment terms in force on the order date \(2026-12-11\)/);
+  await assert.rejects(useTerms(noTerms, { reason: "try" }), { status: 409, code: "no_vendor_terms" });
+  assert.ok((await ledger.query.controls()).ok);
+});
+
 test("no terms on file: the Invoice Tracker's typed due date is used, else one line with no due date", async () => {
   const v = await createVendor(sequelize);
   const a = await createInvoice(sequelize, { vendorId: v, orderDate: "2026-11-01", totalCents: 5000, paymentStatus: "credit", paymentDueBy: "2026-12-20" });

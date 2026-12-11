@@ -106,6 +106,7 @@ test("the Overview and the invoice show what is over the limit", async () => {
 
 test("a payment put on invoice 2 goes oldest first, and the form says where", async () => {
   await page.goto(`${stack.appUrl}/purchasing/invoices/${ids.i2}`);
+  await page.waitForText("Pay this invoice"); // the page loads its data after opening
   await page.clickText("Pay this invoice", { exact: true });
   await page.waitForText("This vendor has a credit limit of $50,000.00");
   await fillD("Amount paid", "44000.00");
@@ -134,6 +135,7 @@ test("a payment put on invoice 2 goes oldest first, and the form says where", as
 
 test("this invoice only (vendor asked): a reason is required and the money stays on invoice 2", async () => {
   await page.goto(`${stack.appUrl}/purchasing/invoices/${ids.i2}`);
+  await page.waitForText("Pay this invoice"); // the page loads its data after opening
   await page.clickText("Pay this invoice", { exact: true });
   await page.waitForText("This vendor has a credit limit of $50,000.00");
   await tick("Pay this invoice only (vendor asked)");

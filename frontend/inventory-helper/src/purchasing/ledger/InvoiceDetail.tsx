@@ -27,6 +27,7 @@ import { CreditDrawer } from "./drawers/CreditDrawer";
 import { HoldDrawer, ScheduleDrawer } from "./drawers/InvoiceDrawers";
 import { UnapplyDrawer } from "./drawers/TransactionDrawers";
 import { LedgerActionDrawer } from "./drawers/LedgerActionDrawer";
+import { VendorTermsDrawer } from "./drawers/VendorTermsDrawer";
 import { ActionDrawer } from "../shared/ActionDrawer";
 import { useEntryStatus } from "./entry/useEntryStatus";
 import { InvoiceFormDrawer } from "./entry/InvoiceFormDrawer";
@@ -39,7 +40,7 @@ import type { DueDateChoice, Hold, InvoiceApplication, InvoiceDetail as Detail, 
 /** The vendor's terms dates in words: "Dec 2, 2026", or "When received" for a line still waiting for a date. */
 const termsDates = (c: DueDateChoice): string => c.termsDueDates.map((r) => (r.dueDate ? formatDate(r.dueDate) : r.dueNote || "No date yet")).join(", ");
 
-type Open = null | "pay" | "markPaid" | "credit" | "hold" | "schedule" | "capture" | "basis" | "edit" | "archive" | "restore" | { release: Hold } | { unapply: InvoiceApplication } | { move: MoveSource };
+type Open = null | "pay" | "markPaid" | "credit" | "hold" | "schedule" | "vendorTerms" | "capture" | "basis" | "edit" | "archive" | "restore" | { release: Hold } | { unapply: InvoiceApplication } | { move: MoveSource };
 
 /** The terms in the header. The server writes a fixed date as "Due 2027-01-07"; show it as dates read everywhere else. */
 const termsLine = (d: Detail): string => (d.terms?.type === "fixed_date" ? termsText(d.terms) : d.termsLabel ?? "");
@@ -341,6 +342,12 @@ export default function InvoiceDetail({ isAdmin }: { isAdmin: boolean }) {
                 Set due dates
               </Button>
             )}
+            {/* Dec 11: a schedule from a typed due date (or one-off terms) can go onto the vendor's terms while nothing is paid. */}
+            {canSchedule && d.termsSource && d.termsSource !== "vendor_default" && (d.appliedCents ?? 0) === 0 && (
+              <Button variant="outlined" onClick={() => setOpen("vendorTerms")}>
+                Use the vendor&apos;s terms
+              </Button>
+            )}
           </Box>
           {(canCredit || canHold) && <NotMovedBanner writeType="credits.refunds_holds" />}
         </>
@@ -443,6 +450,7 @@ export default function InvoiceDetail({ isAdmin }: { isAdmin: boolean }) {
       {vendor && <CreditDrawer open={open === "credit"} vendorPreset={vendor} onClose={close} onSaved={reloadAll} />}
       {d.scheduled && <HoldDrawer open={open === "hold"} invoice={d} onClose={close} onSaved={reloadAll} />}
       {d.scheduled && <ScheduleDrawer open={open === "schedule"} invoice={d} onClose={close} onSaved={reloadAll} />}
+      {d.scheduled && <VendorTermsDrawer open={open === "vendorTerms"} invoice={d} onClose={close} onSaved={reloadAll} />}
       <LedgerActionDrawer
         open={open === "capture"}
         title="Set up payment schedule"

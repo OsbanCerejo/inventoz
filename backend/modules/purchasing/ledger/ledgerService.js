@@ -38,6 +38,7 @@ const {
   recalcObligations,
   recalcTransactions,
   HOLD_COLUMNS,
+  INVOICE_COLUMNS,
   shapeHold,
 } = require("./core");
 const { planVendor } = require("./creditBucket");
@@ -1359,6 +1360,52 @@ const createLedgerService = (options) => {
   });
 
   /**
+   * "Use the vendor's terms" (Dec 11): an invoice whose schedule came from a due date typed on it (or a one-off override,
+   * or no terms) goes onto the vendor's payment terms in force on its order date, so its due dates follow the dates the
+   * terms count from. Only while nothing was ever paid or credited on it (the same rule as any re-capture). Returns
+   * what to capture, or refuses with the reason.
+   */
+  const vendorTermsInstead = async (invoice, existing, transaction) => {
+    if (!existing) throw httpError(409, "This invoice has no payment schedule yet. Set it up first.", "not_scheduled");
+    if (existing.source === "vendor_default") throw httpError(409, "This invoice already uses the vendor's terms.", "already_vendor_terms");
+    const [apps] = await q("SELECT COUNT(*) AS n FROM vendorApplications WHERE invoiceId = :id", { id: invoice.id }, transaction);
+    if (Number(apps.n) > 0) {
+      throw httpError(409, "This invoice has had payments or credits, so its terms can't change. Use Change schedule instead.", "has_applications");
+    }
+    const vt = await vendorTerms.getEffectiveTerms(sequelize, invoice.vendorId, invoice.orderDate, { transaction });
+    if (!vt) {
+      throw httpError(
+        409,
+        `This vendor has no payment terms in force on the order date (${invoice.orderDate}). Add them on the vendor's Terms and credit tab first.`,
+        "no_vendor_terms"
+      );
+    }
+    try {
+      return { terms: terms.validateTerms(vt.terms), source: "vendor_default", agreementId: vt.agreementId };
+    } catch (error) {
+      throw httpError(409, `The vendor's terms agreement ${vt.agreementId} is invalid: ${error.message}`, "bad_vendor_terms");
+    }
+  };
+
+  /** What "Use the vendor's terms" would give this invoice, without changing anything: the terms and the due dates. */
+  const vendorTermsPreview = async (input) => {
+    const invoiceId = idOf(input.invoiceId, "invoiceId");
+    const [invoice] = await q(`SELECT ${INVOICE_COLUMNS} FROM invoiceTrackerInvoices WHERE id = :id`, { id: invoiceId }, bound);
+    if (!invoice) throw httpError(404, "Invoice not found.", "invoice_not_found");
+    const existing = await loadTerms(invoiceId, bound);
+    try {
+      const chosen = await vendorTermsInstead(invoice, existing, bound);
+      const keptCents = (await keptTotals(sequelize, [invoiceId], bound)).get(invoiceId) || 0;
+      const totalCents = ((await invoiceTotals(sequelize, [invoiceId], bound)).get(invoiceId) || 0) - keptCents;
+      const rows = terms.generateRows(invoice, chosen.terms, totalCents).map((r) => ({ ...r, dueNote: terms.dueNote(chosen.terms, r) }));
+      return { invoiceId, termsLabel: terms.describeTerms(chosen.terms), terms: chosen.terms, rows, problem: null };
+    } catch (error) {
+      if (!error.status || error.status >= 500) throw error;
+      return { invoiceId, termsLabel: null, terms: null, rows: [], problem: { code: error.code, message: error.message } };
+    }
+  };
+
+  /**
    * Captures the terms an invoice was bought on, once, and creates its schedule. The vendor's effective
    * terms on the invoice's order date apply unless `override` (termsJson) is given. With neither, the
    * Invoice Tracker's typed due date is used (legacy_due_date), else one line with no due date.
@@ -1376,16 +1423,21 @@ const createLedgerService = (options) => {
       if (choice !== null && !terms.DUE_DATE_CHOICES.includes(choice)) {
         throw httpError(400, "dueDateChoice must be typed or terms.", "bad_due_date_choice");
       }
+      const useVendorTerms = input.useVendorTerms === true;
+      if (useVendorTerms && hasOverride) throw httpError(400, "Send either override or useVendorTerms, not both.", "bad_terms_input");
+      const switchReason = useVendorTerms ? textOf(input.reason, 255, "Reason", { required: true, min: 3 }) : null;
       const { invoice } = await lockInvoiceForCommand(invoiceId, transaction);
       const existing = await loadTerms(invoiceId, transaction, { lock: true });
-      if (existing && !override) throw httpError(409, "Terms are already captured for this invoice.", "already_captured");
-      if (existing) {
+      const switched = useVendorTerms ? await vendorTermsInstead(invoice, existing, transaction) : null;
+      if (existing && !override && !switched) throw httpError(409, "Terms are already captured for this invoice.", "already_captured");
+      if (existing && !switched) {
         const [apps] = await q("SELECT COUNT(*) AS n FROM vendorApplications WHERE invoiceId = :id", { id: invoiceId }, transaction);
         if (Number(apps.n) > 0) throw httpError(409, "This invoice already has payments or credits. Change its schedule instead.", "has_applications");
       }
       let chosen;
       let conflict = null;
       if (override) chosen = { terms: override, source: "invoice_override", agreementId: null };
+      else if (switched) chosen = switched;
       else {
         const vt = await vendorTerms.getEffectiveTerms(sequelize, invoice.vendorId, invoice.orderDate, { transaction });
         let valid = null;
@@ -1449,12 +1501,17 @@ const createLedgerService = (options) => {
         newRows: rows,
         cause: existing ? "override" : "capture",
         effectiveOn: invoice.orderDate,
-        reason: existing ? "Terms re-captured with an invoice override" : "Terms captured",
+        reason: switched
+          ? `Now on the vendor's terms (${terms.describeTerms(chosen.terms)}) instead of ${{ legacy_due_date: "the due date typed on the invoice", invoice_override: "terms set for this invoice", none: "no terms" }[existing.source] || existing.source}: ${switchReason}`
+          : existing
+            ? "Terms re-captured with an invoice override"
+            : "Terms captured",
         totalCents,
         extra: {
           source: chosen.source,
           agreementId: chosen.agreementId,
           terms: chosen.terms,
+          ...(switched ? { previousSource: existing.source, previousTerms: existing.terms } : {}),
           // Who chose and when is the event itself (R2-4).
           ...(conflict ? { dueDateChoice: { choice, typedDueDate: conflict.typedDueDate, termsLabel: conflict.termsLabel, termsDueDates: conflict.termsDueDates } } : {}),
         },
@@ -1767,6 +1824,7 @@ const createLedgerService = (options) => {
     reschedule,
     syncInvoiceTotal,
     syncBasisDate,
+    vendorTermsPreview,
     today,
     /** The same service with every command inside the caller's transaction (committed or rolled back together). */
     within: (transaction) => createLedgerService({ ...options, transaction }),

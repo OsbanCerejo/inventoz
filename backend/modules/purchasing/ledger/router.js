@@ -103,6 +103,8 @@ const createLedgerRouter = ({ featureFlags, authority, sequelize, oldData = null
     scoped(async (req, scope) => q.invoiceDetail(idParam(req), { asOf: asOfOf(req), includeUnitPrices: await can(req.user, "costs", "view"), scope }))
   );
   router.post("/invoices/:id/terms", g("invoices", "write", "payments", "record"), wrap((req) => ledger.captureTerms(input(req, { invoiceId: idParam(req) }), req.user)));
+  // What "Use the vendor's terms" would give (read only); the switch itself is POST /terms with useVendorTerms and a reason.
+  router.get("/invoices/:id/vendor-terms", g("invoices", "write", "payments", "record"), wrap((req) => ledger.vendorTermsPreview({ invoiceId: idParam(req) })));
   router.post("/invoices/:id/schedule", g("invoices", "write", "payments", "record"), wrap((req) => ledger.reschedule(input(req, { invoiceId: idParam(req) }), req.user)));
   router.post("/invoices/:id/sync-total", g("invoices", "write", "payments", "record"), wrap((req) => ledger.syncInvoiceTotal(input(req, { invoiceId: idParam(req) }), req.user)));
   // Decision R2-5: a changed total is either added to the schedule (sync-total) or kept out of it, with a reason.
