@@ -12,6 +12,7 @@ import { AUDIENCE_LABELS, MODE_LABELS, MODE_TONE, OWNER_TEXT, SETTING_ROWS, WRIT
 import { settingsApi, type AppUser, type AuthorityRow, type Flag, type KeyState } from "./settingsApi";
 import { FlagDrawer } from "./FlagDrawer";
 import { OldDataDrawer } from "./OldDataDrawer";
+import { CreditLimitPreview } from "./CreditLimitPreview";
 
 type Row = SettingRow & { flag: Flag | null };
 
@@ -211,6 +212,8 @@ export default function SettingsPage({ onChanged }: { onChanged: () => void }) {
           </Box>
         </Panel>
       )}
+
+      <CreditLimitPreview />
 
       <Panel title="Bank details" subtitle="Bank details also need the server's encryption key.">
         {keyState === "missing" ? (

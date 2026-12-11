@@ -61,6 +61,71 @@ export interface FlagChange {
   reason: string;
 }
 
+/** One due line in the credit-limit preview. `over`: the part over the limit, due on the order date. */
+export interface PreviewLine {
+  dueDate: string | null;
+  amountCents: number;
+  over: boolean;
+}
+
+export type PreviewStatus = "inside" | "over" | "hand_made" | "line_hold" | "paid_by_money";
+
+export interface PreviewInvoice {
+  invoiceId: number;
+  invoiceNumber: string;
+  orderDate: string | null;
+  enteredOn: string | null;
+  openCents: number;
+  inBucketCents: number;
+  overCents: number;
+  /** Left alone (changed by hand, or a hold on one line): how much wouldn't have fit. */
+  wouldBeOverCents?: number;
+  moneyOnCents: number;
+  status: PreviewStatus;
+  changes: boolean;
+  before: PreviewLine[];
+  after: PreviewLine[];
+}
+
+export interface PreviewMoney {
+  transactionId: number;
+  number: string | null;
+  type: "payment" | "credit_memo";
+  date: string;
+  freeCents: number;
+  leftCents: number;
+  to: Array<{ invoiceId: number; invoiceNumber: string; amountCents: number }>;
+}
+
+export interface PreviewVendor {
+  vendorId: number;
+  vendorCode: string;
+  vendorName: string;
+  limitCents: number;
+  unpaidBeforeCents: number;
+  unpaidAfterCents: number;
+  inBucketCents: number;
+  overCents: number;
+  leftAloneOverCents: number;
+  availableCents: number;
+  dueByTodayBeforeCents: number;
+  dueByTodayAfterCents: number;
+  lateFromDayOneCents: number;
+  moneyToApply: PreviewMoney[];
+  moneyLeftCents: number;
+  notCounted: { invoices: number; openCents: number };
+  vendorSaid: { availableCreditCents: number; confirmedOn: string; ageDays: number; source: string | null; differsByCents: number } | null;
+  invoices: PreviewInvoice[];
+  changedInvoices: number;
+}
+
+/** What the credit-limit rule would change if it were switched on (read only). */
+export interface CreditLimitPreview {
+  asOf: string;
+  countFrom: string;
+  vendors: PreviewVendor[];
+}
+
 /** Whether vendor bank details can be read and saved here: "missing" when the server has no encryption key. */
 export type KeyState = "available" | "missing" | "unknown";
 
@@ -74,6 +139,7 @@ export const settingsApi = {
   setOldData: (change: { show: boolean; reason: string }) =>
     put<{ before: { show: boolean; before: string }; after: { show: boolean; before: string } }>("/settings/old-data", change),
   users: async (): Promise<AppUser[]> => (await axios.get<AppUser[]>(getApiUrl("/api/users"))).data,
+  creditLimitPreview: () => get<CreditLimitPreview>("/settings/credit-limit-preview"),
   /**
    * The server only says the key is missing when a bank-details request is made (503 encryption_unavailable), and
    * only while Vendors and bank details are on for this user. Reads one vendor's masked list; nothing is revealed

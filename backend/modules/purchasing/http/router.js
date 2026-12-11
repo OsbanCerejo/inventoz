@@ -14,6 +14,7 @@ const { createInvoiceEntryRouter } = require("../invoices/router");
 const { createCorrectionsRouter } = require("../corrections/router");
 const fieldCipher = require("../../../core/crypto/fieldCipher");
 const { createOldDataSetting, describeScope } = require("../flags/oldDataSetting");
+const { createCreditBucketPreview } = require("../ledger/creditBucketPreview");
 
 const createRouter = ({ featureFlags, authority, sequelize, invoices = null, oldData = createOldDataSetting({ sequelize }) }) => {
   const router = express.Router();
@@ -83,6 +84,17 @@ const createRouter = ({ featureFlags, authority, sequelize, invoices = null, old
     try {
       const { show, reason } = req.body || {};
       res.json(await oldData.set({ show, reason }, req.user));
+    } catch (error) {
+      next(error);
+    }
+  });
+
+  // The credit-limit preview (CREDIT-BUCKET-PLAN.md, Part A): what the bucket rule would change if it were switched on.
+  // Admin only, like the rest of Settings. Read only: nothing is changed.
+  const creditPreview = createCreditBucketPreview({ sequelize });
+  router.get("/settings/credit-limit-preview", adminAuth, async (req, res, next) => {
+    try {
+      res.json(await creditPreview({ asOf: req.query.asOf }));
     } catch (error) {
       next(error);
     }
