@@ -211,6 +211,190 @@ test("received-date basis: no due date is invented; recording the received date 
   await assert.rejects(ledger.syncBasisDate({ requestId: rid("bd"), invoiceId: paid }, ADMIN), { status: 409, code: "rows_have_payments" });
 });
 
+test("a received date changed later moves the due dates from the terms by as many days; paid parts, a deposit and hand-made dates stay (Dec 11)", async () => {
+  const v = await createVendor(sequelize);
+  await addTermsAgreement(sequelize, v, { schemaVersion: 1, type: "net", netDays: 15, basis: "received_date" });
+  const setReceived = (id, d) => sequelize.query("UPDATE invoiceTrackerInvoices SET receivedDate = :d WHERE id = :id", { replacements: { d, id } });
+  const sync = (invoiceId) => ledger.syncBasisDate({ requestId: rid("bd"), invoiceId }, ADMIN);
+  const shown = async (id) => (await active(id)).map((l) => [l.kind, l.amount, l.dueDate, l.dueDateSource]);
+  const lastReason = async (id) =>
+    (await one(sequelize, "SELECT reason FROM purchasingEvents WHERE invoiceId = :id AND action = 'schedule.changed' ORDER BY id DESC LIMIT 1", { id })).reason;
+  const basisOf = async (id) => (await one(sequelize, "SELECT DATE_FORMAT(basisDate, '%Y-%m-%d') AS d FROM invoiceTerms WHERE invoiceId = :id", { id })).d;
+
+  // The owner's example: Net 15 from the received date. Received Dec 5 → due Dec 20; corrected to Dec 8 → due Dec 23.
+  const inv = await createInvoice(sequelize, { vendorId: v, orderDate: "2026-12-01", receivedDate: "2026-12-05", totalCents: 30000 });
+  await capture(inv);
+  assert.deepEqual(await shown(inv), [["single", "300.00", "2026-12-20", "terms"]]);
+  await setReceived(inv, "2026-12-08");
+  const r = await sync(inv);
+  assert.equal(r.changed, true);
+  assert.equal(r.shiftDays, 3);
+  assert.deepEqual(await shown(inv), [["single", "300.00", "2026-12-23", "terms"]]);
+  assert.equal(await lastReason(inv), "The received date changed from 2026-12-05 to 2026-12-08, so due dates from the terms move 3 days later");
+  assert.equal(await basisOf(inv), "2026-12-08");
+  assert.equal((await sync(inv)).reason, "nothing_waiting", "the same received date again changes nothing");
+
+  // Partly paid: the paid part stays on its date; the rest moves (2 days earlier).
+  await pay(v, 10000, [{ invoiceId: inv, amountCents: 10000 }]);
+  await setReceived(inv, "2026-12-06");
+  assert.equal((await sync(inv)).shiftDays, -2);
+  assert.deepEqual(await shown(inv), [
+    ["single", "100.00", "2026-12-23", "terms"],
+    ["single", "200.00", "2026-12-21", "terms"],
+  ]);
+  assert.equal(await lastReason(inv), "The received date changed from 2026-12-08 to 2026-12-06, so due dates from the terms move 2 days earlier");
+
+  // A schedule changed by hand keeps its dates; the received date is still remembered.
+  ledger.clock.today = "2026-12-11";
+  await ledger.reschedule({ requestId: rid("rs"), invoiceId: inv, reason: "vendor agreed", date: "2026-12-11", rows: [{ amountCents: 20000, dueDate: "2027-01-15" }] }, ADMIN);
+  const handMade = await shown(inv);
+  await setReceived(inv, "2026-12-09");
+  assert.equal((await sync(inv)).reason, "nothing_waiting");
+  assert.deepEqual(await shown(inv), handMade);
+  assert.equal(await basisOf(inv), "2026-12-09");
+
+  // A received date taken away leaves the dates as they are.
+  await setReceived(inv, null);
+  assert.equal((await sync(inv)).reason, "waiting");
+  assert.deepEqual(await shown(inv), handMade);
+
+  // Deposit and balance: the deposit is due on the order date and stays; the balance moves, and a hold on it follows.
+  const dep = await createInvoice(sequelize, { vendorId: v, orderDate: "2026-12-01", receivedDate: "2026-12-05", totalCents: 40000 });
+  await capture(dep, { override: { schemaVersion: 1, type: "deposit_balance", depositPercent: 25, netDays: 10, basis: "received_date" } });
+  assert.deepEqual(await shown(dep), [
+    ["deposit", "100.00", "2026-12-01", "terms"],
+    ["balance", "300.00", "2026-12-15", "terms"],
+  ]);
+  const balance = (await active(dep))[1];
+  const hold = await ledger.placeHold({ requestId: rid("h"), invoiceId: dep, obligationId: balance.id, amountCents: 5000, reason: "price" }, ADMIN);
+  await setReceived(dep, "2026-12-07");
+  await sync(dep);
+  assert.deepEqual(await shown(dep), [
+    ["deposit", "100.00", "2026-12-01", "terms"],
+    ["balance", "300.00", "2026-12-17", "terms"],
+  ]);
+  assert.equal((await one(sequelize, "SELECT obligationId FROM paymentHolds WHERE id = :id", { id: hold.hold.id })).obligationId, (await active(dep))[1].id);
+  assert.ok((await ledger.query.controls()).ok);
+});
+
+test("an order date changed later: every terms type counted from it moves; dates that don't depend on it stay (Dec 11)", async () => {
+  const v = await createVendor(sequelize);
+  const plain = await createVendor(sequelize); // no terms on file: a typed due date is used
+  const setOrder = (id, d) => sequelize.query("UPDATE invoiceTrackerInvoices SET orderDate = :d WHERE id = :id", { replacements: { d, id } });
+  const sync = (invoiceId) => ledger.syncBasisDate({ requestId: rid("bd"), invoiceId }, ADMIN);
+  // By due date, as the invoice page shows them (a line not moved stays in its older schedule version).
+  const shown = async (id) =>
+    (await active(id)).map((l) => [l.kind, l.amount, l.dueDate]).sort((a, b) => (a[2] || "9999").localeCompare(b[2] || "9999"));
+  const lastReason = async (id) =>
+    (await one(sequelize, "SELECT reason FROM purchasingEvents WHERE invoiceId = :id AND action = 'schedule.changed' ORDER BY id DESC LIMIT 1", { id })).reason;
+  const make = async (override, extra = {}) => {
+    const id = await createInvoice(sequelize, { vendorId: extra.vendorId || v, orderDate: "2026-12-01", totalCents: extra.totalCents || 40000, ...extra.invoice });
+    await capture(id, override ? { override } : {});
+    return id;
+  };
+  const term = (t) => ({ schemaVersion: 1, ...t });
+
+  // Net 30 from the invoice date, and from the order date (the same date in the Invoice Tracker): ordered Dec 1 → Dec 3
+  // moves Dec 31 to Jan 2.
+  for (const basis of ["invoice_date", "order_date"]) {
+    // eslint-disable-next-line no-await-in-loop
+    const id = await make(term({ type: "net", netDays: 30, basis }));
+    // eslint-disable-next-line no-await-in-loop
+    assert.deepEqual(await shown(id), [["single", "400.00", "2026-12-31"]]);
+    // eslint-disable-next-line no-await-in-loop
+    await setOrder(id, "2026-12-03");
+    // eslint-disable-next-line no-await-in-loop
+    assert.equal((await sync(id)).shiftDays, 2);
+    // eslint-disable-next-line no-await-in-loop
+    assert.deepEqual(await shown(id), [["single", "400.00", "2027-01-02"]], basis);
+    // eslint-disable-next-line no-await-in-loop
+    assert.equal(await lastReason(id), "The order date changed from 2026-12-01 to 2026-12-03, so due dates from the terms move 2 days later");
+  }
+
+  // Installments: every installment moves.
+  const inst = await make(term({ type: "installments", basis: "invoice_date", installments: { count: 3, intervalDays: 30, firstDueDays: 30 } }), { totalCents: 90000 });
+  await setOrder(inst, "2026-12-03");
+  await sync(inst);
+  assert.deepEqual(await shown(inst), [
+    ["installment", "300.00", "2027-01-02"],
+    ["installment", "300.00", "2027-02-01"],
+    ["installment", "300.00", "2027-03-03"],
+  ]);
+
+  // Prepaid: due on the order date, so it follows it.
+  const pre = await make(term({ type: "prepaid" }));
+  assert.deepEqual(await shown(pre), [["single", "400.00", "2026-12-01"]]);
+  await setOrder(pre, "2026-12-03");
+  await sync(pre);
+  assert.deepEqual(await shown(pre), [["single", "400.00", "2026-12-03"]]);
+  assert.equal(await lastReason(pre), "The order date is now 2026-12-03, so what is due on it moves to it");
+
+  // Deposit and balance counted from the order date: both move.
+  const depOrder = await make(term({ type: "deposit_balance", depositPercent: 25, netDays: 10, basis: "invoice_date" }));
+  await setOrder(depOrder, "2026-12-03");
+  await sync(depOrder);
+  assert.deepEqual(await shown(depOrder), [
+    ["deposit", "100.00", "2026-12-03"],
+    ["balance", "300.00", "2026-12-13"],
+  ]);
+
+  // Deposit and balance counted from the received date: the deposit follows the order date, the balance stays with the
+  // received date.
+  const depRecv = await make(term({ type: "deposit_balance", depositPercent: 25, netDays: 10, basis: "received_date" }), { invoice: { receivedDate: "2026-12-05" } });
+  await setOrder(depRecv, "2026-12-03");
+  await sync(depRecv);
+  assert.deepEqual(await shown(depRecv), [
+    ["deposit", "100.00", "2026-12-03"],
+    ["balance", "300.00", "2026-12-15"],
+  ]);
+
+  // Net 15 from the received date: the order date changing doesn't move it.
+  const recv = await make(term({ type: "net", netDays: 15, basis: "received_date" }), { invoice: { receivedDate: "2026-12-05" } });
+  await setOrder(recv, "2026-12-03");
+  assert.equal((await sync(recv)).reason, "nothing_waiting");
+  assert.deepEqual(await shown(recv), [["single", "400.00", "2026-12-20"]]);
+
+  // A fixed date, a typed due date and a ship date (never known) don't depend on the order date.
+  const fixed = await make(term({ type: "fixed_date", fixedDate: "2027-01-15" }));
+  const typed = await make(null, { vendorId: plain, invoice: { paymentDueBy: "2027-01-20", paymentStatus: "credit" } });
+  const ship = await make(term({ type: "net", netDays: 10, basis: "ship_date" }));
+  const before = [await shown(fixed), await shown(typed), await shown(ship)];
+  assert.deepEqual(before, [[["single", "400.00", "2027-01-15"]], [["single", "400.00", "2027-01-20"]], [["single", "400.00", null]]]);
+  for (const id of [fixed, typed, ship]) {
+    // eslint-disable-next-line no-await-in-loop
+    await setOrder(id, "2026-12-03");
+  }
+  assert.equal((await sync(fixed)).reason, "no_basis");
+  assert.equal((await sync(typed)).reason, "no_basis");
+  assert.equal((await sync(ship)).reason, "waiting");
+  assert.deepEqual([await shown(fixed), await shown(typed), await shown(ship)], before);
+  assert.ok((await ledger.query.controls()).ok);
+});
+
+test("an invoice whose order date changed before Dec 11, with a line added since from the new date: each line goes to the date its terms give now, never twice", async () => {
+  const v = await createVendor(sequelize);
+  await addTermsAgreement(sequelize, v, NET30);
+  const inv = await createInvoice(sequelize, { vendorId: v, orderDate: "2026-12-01", items: [{ sku: "A", unitPriceCents: 1000, quantity: 4 }] });
+  await capture(inv);
+  await pay(v, 4000, [{ invoiceId: inv, amountCents: 4000 }]);
+  // The order date changed without the schedule following (as before this fix), then the total grew: with the first line
+  // paid, the added line is dated from the new order date.
+  await sequelize.query("UPDATE invoiceTrackerInvoices SET orderDate = '2026-12-03' WHERE id = :inv", { replacements: { inv } });
+  await replaceItems(sequelize, inv, [{ sku: "A", unitPriceCents: 1000, quantity: 6 }]);
+  await ledger.syncInvoiceTotal({ requestId: rid("sync"), invoiceId: inv }, ADMIN);
+  const byDate = async () => (await active(inv)).map((l) => [l.amount, l.dueDate]).sort((a, b) => a[1].localeCompare(b[1]));
+  const before = [
+    ["40.00", "2026-12-31"],
+    ["20.00", "2027-01-02"],
+  ];
+  assert.deepEqual(await byDate(), before);
+  // The paid line keeps its date; the added one is already on the date the terms give: nothing moves (not to Jan 4).
+  assert.equal((await ledger.syncBasisDate({ requestId: rid("bd"), invoiceId: inv }, ADMIN)).reason, "nothing_waiting");
+  assert.deepEqual(await byDate(), before);
+  assert.equal((await one(sequelize, "SELECT DATE_FORMAT(basisDate, '%Y-%m-%d') AS d FROM invoiceTerms WHERE invoiceId = :inv", { inv })).d, "2026-12-03");
+  assert.ok((await ledger.query.controls()).ok);
+});
+
 test("no terms on file: the Invoice Tracker's typed due date is used, else one line with no due date", async () => {
   const v = await createVendor(sequelize);
   const a = await createInvoice(sequelize, { vendorId: v, orderDate: "2026-11-01", totalCents: 5000, paymentStatus: "credit", paymentDueBy: "2026-12-20" });

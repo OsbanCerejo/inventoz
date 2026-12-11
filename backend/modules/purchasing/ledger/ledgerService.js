@@ -15,7 +15,7 @@
 const { QueryTypes } = require("sequelize");
 const { toDecimal } = require("../shared/money");
 const { runCommand, recordEvent, httpError } = require("../shared/db");
-const { todayNY, businessDate, isDate } = require("./dates");
+const { todayNY, businessDate, isDate, addDays, daysBetween } = require("./dates");
 const { projectTouched } = require("./projection");
 const terms = require("./terms");
 const vendorTerms = require("./vendorTerms");
@@ -1646,8 +1646,17 @@ const createLedgerService = (options) => {
     });
 
   /**
-   * Once the basis date is known (the Invoice Tracker records the received date), lines that were waiting
-   * for it get their due dates (a new version; refused if those lines already have payments).
+   * Keeps the due dates that came from the terms in step with the invoice's dates (the Invoice Tracker records them):
+   * - lines waiting for their date (a received date not known yet) get it once it is known (refused if those lines
+   *   already have payments);
+   * - Dec 11: when the date the terms count from changes, the lines counted from it move by as many days (Net 15 from
+   *   the received date: received Dec 5 → Dec 8 moves the due date from Dec 20 to Dec 23; Net 30 from the order date:
+   *   ordered Dec 1 → Dec 3 moves it from Dec 31 to Jan 2);
+   * - a deposit, and a prepaid invoice, are due on the order date: they follow it.
+   * Only open lines whose date came from the terms move. A fixed date, a typed due date, a schedule changed by hand, a
+   * part over the credit limit (the credit-limit rule, run after every command, moves it to the new order date) and
+   * anything paid keep their dates; a partly paid line keeps its paid part on the old date (replaceLines splits it). The
+   * terms themselves are never changed: those captured when the invoice was entered stay.
    */
   const syncBasisDate = (input, actor) =>
     command("syncBasisDate", input, actor, async (transaction, ctx) => {
@@ -1655,34 +1664,84 @@ const createLedgerService = (options) => {
       const { invoice } = await lockInvoiceForCommand(invoiceId, transaction);
       const captured = await requireTerms(invoiceId, transaction);
       const t = captured.terms;
-      if (!["net", "due_on_receipt", "installments", "deposit_balance"].includes(t.type)) return { invoiceId, changed: false, reason: "no_basis" };
-      const basis = terms.basisDateFor(invoice, t).date;
-      if (!basis) return { invoiceId, changed: false, reason: "waiting" };
+      // Which date each line is counted from (terms.generateRows). "Invoice date" and "order date" terms both count from
+      // the order date: the Invoice Tracker has one date for both. The ship date is never known.
+      const counted = ["net", "due_on_receipt", "installments", "deposit_balance"].includes(t.type);
+      if (!counted && t.type !== "prepaid") return { invoiceId, changed: false, reason: "no_basis" };
+      const onOrderDate = (r) => r.kind === "deposit" || t.type === "prepaid";
+      const basis = counted ? terms.basisDateFor(invoice, t).date : null;
       const rows = await loadObligations(sequelize, transaction, [invoiceId], { lock: true });
-      const waiting = rows.filter((r) => !r.dueDate).sort((a, b) => a.seq - b.seq || a.id - b.id);
-      if (!waiting.length) return { invoiceId, changed: false, reason: "nothing_waiting" };
+      const bySeq = (a, b) => a.seq - b.seq || a.id - b.id;
+      const openFromTerms = (r) => r.dueDate && r.dueDateSource === "terms" && r.amountCents - r.appliedCents > 0;
+      // A basis date taken away again (a received date removed) leaves the dates as they are: none is invented or dropped.
+      const waiting = basis ? rows.filter((r) => !r.dueDate).sort(bySeq) : [];
       if (waiting.some((r) => r.appliedCents > 0)) {
         throw httpError(409, "Lines waiting for a due date already have payments. Change the schedule instead.", "rows_have_payments");
       }
+      // The date the terms give each line now, from the invoice's dates as they are: lines already on it don't move, so
+      // running this again changes nothing, and a line written from the new date (a total change, the credit-limit rule)
+      // is never moved twice. Installments are moved by as many days as their basis date changed (which one a line is
+      // can't be told once lines are split).
+      const previous = captured.basisDate || null;
+      const shiftDays = basis && previous && previous !== basis ? daysBetween(previous, basis) : 0;
+      const termsDate = (r) => {
+        if (onOrderDate(r)) return invoice.orderDate;
+        if (!basis) return r.dueDate;
+        if (r.kind === "installment") return shiftDays ? addDays(r.dueDate, shiftDays) : r.dueDate;
+        if (t.type === "net" || t.type === "deposit_balance") return addDays(basis, t.netDays || 0);
+        if (t.type === "due_on_receipt") return basis;
+        return r.dueDate;
+      };
+      const moved = rows.filter((r) => openFromTerms(r) && termsDate(r) !== r.dueDate);
+      const shifted = moved.filter((r) => !onOrderDate(r)).sort(bySeq);
+      const toOrderDate = moved.filter(onOrderDate).sort(bySeq);
+      if (basis && previous !== basis) {
+        await run("UPDATE invoiceTerms SET basisDate = :basis, updatedAt = CURRENT_TIMESTAMP(3) WHERE invoiceId = :invoiceId", { basis, invoiceId }, transaction);
+      }
+      if (!waiting.length && !shifted.length && !toOrderDate.length) {
+        return { invoiceId, changed: false, reason: counted && !basis ? "waiting" : "nothing_waiting", basisDate: basis };
+      }
       let index = 0;
-      const newRows = waiting.map((r) => {
-        const dueDate = terms.dueDateOnceKnown(invoice, t, r, r.kind === "installment" ? index++ : 0);
-        return { kind: r.kind, amountCents: r.amountCents, dueDate, dueDateSource: "terms" };
-      });
+      // Each affected line with its replacement, in the schedule's order (a deposit stays before its balance).
+      const pairs = [
+        ...waiting.map((r) => [r, { kind: r.kind, amountCents: r.amountCents, dueDate: terms.dueDateOnceKnown(invoice, t, r, r.kind === "installment" ? index++ : 0) }]),
+        ...shifted.map((r) => [r, { kind: r.kind, amountCents: r.amountCents - r.appliedCents, dueDate: termsDate(r) }]),
+        ...toOrderDate.map((r) => [r, { kind: r.kind, amountCents: r.amountCents - r.appliedCents, dueDate: invoice.orderDate }]),
+      ].sort((a, b) => bySeq(a[0], b[0]));
+      const label = t.basis === "received_date" ? "received date" : t.basis === "ship_date" ? "ship date" : "order date";
+      // How far the lines counted from the basis date move (the first one; they all move alike).
+      const step = shifted.length ? daysBetween(shifted[0].dueDate, termsDate(shifted[0])) : 0;
+      const days = Math.abs(step);
+      const reasons = [
+        waiting.length ? `Due date set from the ${label} ${basis}` : null,
+        shifted.length
+          ? `The ${label} ${previous && previous !== basis ? `changed from ${previous} to ${basis}` : `is ${basis}`}, so due dates from the terms move ${days} day${days === 1 ? "" : "s"} ${step > 0 ? "later" : "earlier"}`
+          : null,
+        toOrderDate.length ? `The order date is now ${invoice.orderDate}, so ${t.type === "prepaid" ? "what is due on it" : "the deposit"} moves to it` : null,
+      ].filter(Boolean);
+      const from = basis || invoice.orderDate;
       const last = await lastScheduleDate(invoice, transaction);
-      const effectiveOn = basis > last ? basis : last;
-      await run("UPDATE invoiceTerms SET basisDate = :basis, updatedAt = CURRENT_TIMESTAMP(3) WHERE invoiceId = :invoiceId", { basis, invoiceId }, transaction);
       const change = await replaceLines(transaction, ctx, {
         invoice,
-        affected: waiting,
-        newRows,
+        affected: pairs.map(([r]) => r),
+        newRows: pairs.map(([, n]) => ({ ...n, dueDateSource: "terms" })),
         cause: "basis_date",
-        effectiveOn,
+        effectiveOn: from > last ? from : last,
         oneToOne: true,
-        reason: `Due date set from the ${t.basis.replace("_", " ")} ${basis}`,
+        reason: reasons.join("; "),
         totalCents: sum(rows, (r) => r.amountCents),
+        extra: {
+          ...(shifted.length ? { basisFrom: previous, basisTo: basis, shiftDays: step } : {}),
+          ...(toOrderDate.length ? { orderDate: invoice.orderDate } : {}),
+        },
       });
-      return scheduleResult(transaction, invoiceId, { changed: true, version: change.version, basisDate: basis });
+      return scheduleResult(transaction, invoiceId, {
+        changed: true,
+        version: change.version,
+        basisDate: basis,
+        ...(shifted.length ? { shiftDays: step } : {}),
+        ...(toOrderDate.length ? { orderDate: invoice.orderDate } : {}),
+      });
     });
 
   return {

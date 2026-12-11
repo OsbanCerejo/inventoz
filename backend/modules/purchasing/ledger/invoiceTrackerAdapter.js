@@ -117,6 +117,32 @@ const createInvoiceTrackerAdapter = ({ sequelize, authority, today = () => today
     return true;
   };
 
+  /**
+   * Due dates out of step with the invoice's dates: worked out from an order or received date the invoice no longer has
+   * (changed before Dec 11, when a changed date didn't move them), or a deposit, a prepaid amount or a part over the credit
+   * limit not on the order date. Saving the invoice then puts them in step (ledger syncBasisDate).
+   */
+  const datesBehind = async (invoiceId, transaction) => {
+    const [row] = await q(
+      `SELECT DATE_FORMAT(t.basisDate, '%Y-%m-%d') AS basisDate,
+              JSON_UNQUOTE(JSON_EXTRACT(t.termsJson, '$.type')) AS type, JSON_UNQUOTE(JSON_EXTRACT(t.termsJson, '$.basis')) AS basis,
+              DATE_FORMAT(i.orderDate, '%Y-%m-%d') AS orderDate, DATE_FORMAT(i.receivedDate, '%Y-%m-%d') AS receivedDate,
+              (SELECT COUNT(*) FROM invoiceObligations o
+                WHERE o.invoiceId = t.invoiceId AND o.status = 'active' AND o.dueDate IS NOT NULL AND o.dueDate <> i.orderDate
+                  AND o.amount > COALESCE((SELECT SUM(a.amount) FROM vendorApplications a WHERE a.obligationId = o.id AND a.status = 'active'), 0)
+                  AND (o.dueDateSource = 'credit_limit'
+                       OR (o.dueDateSource = 'terms' AND (o.kind = 'deposit' OR JSON_UNQUOTE(JSON_EXTRACT(t.termsJson, '$.type')) = 'prepaid')))) AS offOrderDate
+         FROM invoiceTerms t JOIN invoiceTrackerInvoices i ON i.id = t.invoiceId WHERE t.invoiceId = :id`,
+      { id: invoiceId },
+      transaction
+    );
+    if (!row) return false;
+    if (Number(row.offOrderDate) > 0) return true;
+    if (!["net", "due_on_receipt", "installments", "deposit_balance"].includes(row.type) || !row.basisDate) return false;
+    const now = row.basis === "received_date" ? row.receivedDate : row.basis === "ship_date" ? null : row.orderDate;
+    return Boolean(now && now !== row.basisDate);
+  };
+
   const summaryOf = async (invoiceId, transaction) => {
     const s = await ledger.query.invoiceSummary(invoiceId, { transaction });
     return s && s.scheduled ? s : null;
@@ -270,7 +296,9 @@ const createInvoiceTrackerAdapter = ({ sequelize, authority, today = () => today
           throw e;
         }
       }
-      if (receivedDateChanged) await l.syncBasisDate({ requestId: requestIdOf(null, "it-basis"), invoiceId }, actor);
+      if (receivedDateChanged || (await datesBehind(invoiceId, transaction))) {
+        await l.syncBasisDate({ requestId: requestIdOf(null, "it-basis"), invoiceId }, actor);
+      }
     }
     if (noBalance) {
       if ((await totalCentsOf(invoiceId, transaction)) !== 0) {

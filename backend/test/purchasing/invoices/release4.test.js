@@ -25,7 +25,7 @@ const { mountInvoiceTracker, baseInvoice, setupWorld } = require("../../invoiceT
 const { createPaymentMove } = require("../../../modules/purchasing/ledger/public");
 const { createInvoiceEntryOpening } = require("../../../modules/purchasing/invoices/public");
 const openScript = require("../../../scripts/purchasing/open-invoice-entry");
-const { one, count } = require("../ledger/support/fixtures");
+const { one, count, addTermsAgreement } = require("../ledger/support/fixtures");
 
 let db;
 let sequelize;
@@ -273,4 +273,44 @@ test("archive and restore in Purchasing: refused with money on it (R4-3); withou
   assert.equal(restored.status, 200, JSON.stringify(restored.body));
   assert.equal(restored.body.invoice.isArchived, false);
   assert.equal((await call(world.admin, "POST", `/invoices/${inv.id}/restore`, { expectedUpdatedAt: restored.body.invoice.updatedAt })).status, 404);
+});
+
+test("Dec 11: changing the received date moves the due date of 'Net 15 from received date'; saving catches up an invoice changed before", async () => {
+  const made = await itCall("POST", "", baseInvoice({ vendorName: "Received Date Terms Supply", items: [{ sku: "TST-ROSE-100", quantity: 1, unitPrice: 10 }] }));
+  assert.equal(made.status, 201, JSON.stringify(made.body));
+  const v = made.body.vendorId;
+  await addTermsAgreement(sequelize, v, { schemaVersion: 1, type: "net", netDays: 15, basis: "received_date" });
+  const created = await call(world.admin, "POST", "/invoices", newInvoice({ vendorId: v, shipmentStatus: "received", receivedDate: "2026-12-05" }));
+  assert.equal(created.status, 201, JSON.stringify(created.body));
+  const inv = created.body.invoice;
+  const due = async () =>
+    (await sequelize.query("SELECT DATE_FORMAT(dueDate, '%Y-%m-%d') AS d FROM invoiceObligations WHERE invoiceId = :id AND status = 'active' ORDER BY id", { replacements: { id: inv.id }, type: "SELECT" })).map((r) => r.d);
+  assert.deepEqual(await due(), ["2026-12-20"]);
+
+  const moved = await call(world.admin, "PUT", `/invoices/${inv.id}`, { receivedDate: "2026-12-08", expectedUpdatedAt: inv.updatedAt });
+  assert.equal(moved.status, 200, JSON.stringify(moved.body));
+  assert.deepEqual(await due(), ["2026-12-23"]);
+
+  // An invoice whose received date changed before this fix (its due date stayed): saving it, even only its notes, moves it.
+  await sequelize.query("UPDATE invoiceTrackerInvoices SET receivedDate = '2026-12-10' WHERE id = :id", { replacements: { id: inv.id } });
+  const now = (await call(world.admin, "GET", `/invoices/${inv.id}/entry`)).body;
+  const saved = await call(world.admin, "PUT", `/invoices/${inv.id}`, { notes: "received date checked", expectedUpdatedAt: now.updatedAt });
+  assert.equal(saved.status, 200, JSON.stringify(saved.body));
+  assert.deepEqual(await due(), ["2026-12-25"]);
+
+  // The order date doesn't move a date counted from the received date.
+  const ordered = await call(world.admin, "PUT", `/invoices/${inv.id}`, { orderDate: "2026-12-02", expectedUpdatedAt: saved.body.invoice.updatedAt });
+  assert.equal(ordered.status, 200, JSON.stringify(ordered.body));
+  assert.deepEqual(await due(), ["2026-12-25"]);
+
+  // Net 30 from the invoice date: changing the order date (the invoice date in the Invoice Tracker) moves it.
+  const other = await itCall("POST", "", baseInvoice({ vendorName: "Invoice Date Terms Supply", items: [{ sku: "TST-ROSE-100", quantity: 1, unitPrice: 10 }] }));
+  await addTermsAgreement(sequelize, other.body.vendorId, { schemaVersion: 1, type: "net", netDays: 30, basis: "invoice_date" });
+  const net30 = (await call(world.admin, "POST", "/invoices", newInvoice({ vendorId: other.body.vendorId }))).body.invoice;
+  const dueOf = async (id) =>
+    (await sequelize.query("SELECT DATE_FORMAT(dueDate, '%Y-%m-%d') AS d FROM invoiceObligations WHERE invoiceId = :id AND status = 'active' ORDER BY id", { replacements: { id }, type: "SELECT" })).map((r) => r.d);
+  assert.deepEqual(await dueOf(net30.id), ["2026-12-31"]);
+  const redated = await call(world.admin, "PUT", `/invoices/${net30.id}`, { orderDate: "2026-12-03", expectedUpdatedAt: net30.updatedAt });
+  assert.equal(redated.status, 200, JSON.stringify(redated.body));
+  assert.deepEqual(await dueOf(net30.id), ["2027-01-02"]);
 });

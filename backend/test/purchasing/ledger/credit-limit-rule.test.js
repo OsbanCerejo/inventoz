@@ -192,6 +192,51 @@ test("a new invoice is placed in the bucket as soon as it is entered", async () 
   assert.deepEqual(await due(ids.i3), [["2026-12-10", 7000, "credit_limit"]]);
 });
 
+test("a received date that changes moves the part inside the limit; the part over it stays due on the order date (Dec 11)", async () => {
+  const v = await createVendor(sequelize, { name: "Received Terms Supply" });
+  await addTermsAgreement(sequelize, v, { schemaVersion: 1, type: "net", netDays: 15, basis: "received_date" });
+  await addFacility(sequelize, v, { limitCents: 20000 * D });
+  const inv = await invoice(v, "R1", "2026-12-01", 25000, { receivedDate: "2026-12-05" });
+  await switchOn();
+  assert.deepEqual(await due(inv), [
+    ["2026-12-01", 5000, "credit_limit"],
+    ["2026-12-20", 20000, "terms"],
+  ]);
+  await sequelize.query("UPDATE invoiceTrackerInvoices SET receivedDate = '2026-12-08' WHERE id = :inv", { replacements: { inv } });
+  await ledger.syncBasisDate({ requestId: rid("bd"), invoiceId: inv }, ADMIN);
+  assert.deepEqual(await due(inv), [
+    ["2026-12-01", 5000, "credit_limit"],
+    ["2026-12-23", 20000, "terms"],
+  ]);
+  const again = await ledger.applyCreditRule({ requestId: rid("again"), vendorId: v }, ADMIN);
+  assert.deepEqual([again.applied.length, again.changed.length], [0, 0], "the rule agrees with the moved dates");
+});
+
+test("an order date that changes moves both parts: the part over the limit to the new order date, the rest by as many days", async () => {
+  await switchOn();
+  assert.deepEqual(await due(ids.i2), [
+    ["2026-12-09", 44000, "credit_limit"],
+    ["2027-01-08", 21000, "terms"],
+  ]);
+  await sequelize.query("UPDATE invoiceTrackerInvoices SET orderDate = '2026-12-10' WHERE id = :id", { replacements: { id: ids.i2 } });
+  await ledger.syncBasisDate({ requestId: rid("bd"), invoiceId: ids.i2 }, ADMIN);
+  assert.deepEqual(await due(ids.i2), [
+    ["2026-12-10", 44000, "credit_limit"],
+    ["2027-01-09", 21000, "terms"],
+  ]);
+  assert.deepEqual(await due(ids.i123), [["2027-01-03", 29000, "terms"]]);
+  const again = await ledger.applyCreditRule({ requestId: rid("again"), vendorId: ids.abc }, ADMIN);
+  assert.deepEqual([again.applied.length, again.changed.length], [0, 0]);
+  // Ordered before invoice 123 now: invoice 2 is the oldest, so it fills the limit first and 123 goes over.
+  await sequelize.query("UPDATE invoiceTrackerInvoices SET orderDate = '2026-12-02' WHERE id = :id", { replacements: { id: ids.i2 } });
+  await ledger.syncBasisDate({ requestId: rid("bd"), invoiceId: ids.i2 }, ADMIN);
+  assert.deepEqual(await due(ids.i2), [
+    ["2026-12-02", 15000, "credit_limit"],
+    ["2027-01-01", 50000, "terms"],
+  ]);
+  assert.deepEqual(await due(ids.i123), [["2026-12-04", 29000, "credit_limit"]]);
+});
+
 test("a schedule changed by hand keeps its dates (CB-6)", async () => {
   await ledger.reschedule({ requestId: rid("rs"), invoiceId: ids.i2, reason: "ABC agreed to February", rows: [{ amountCents: 65000 * D, dueDate: "2027-02-01" }] }, ADMIN);
   await switchOn();

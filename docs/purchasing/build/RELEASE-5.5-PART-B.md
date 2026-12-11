@@ -1,6 +1,7 @@
 # Release 5.5 Part B: the credit limit decides what is due (Dec 11 2026)
 
-Status: **built Dec 11 on `purchasing/credit-bucket`, from `production` `8214606` (Part A); not deployed.**
+Status: **LIVE Dec 11 (`b375fe5`): deployed, migrated and switched on the same day. The rehearsal on the latest backup was
+skipped by the owner.**
 
 Part B of [the credit-bucket plan](CREDIT-BUCKET-PLAN.md): the switch and the rule itself. Decisions CB-1 to CB-8 and the
 11 smaller rules are in the plan. Deploying changes nothing anyone sees: the switch arrives **off**. An admin switches

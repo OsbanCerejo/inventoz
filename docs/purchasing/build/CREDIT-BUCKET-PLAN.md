@@ -2,8 +2,8 @@
 
 Status: **plan agreed (CB-1..CB-8 and the 11 smaller rules, Dec 11). Part A (the calculation and a read-only
 preview in Settings) is live since Dec 11 (`8214606`), see [RELEASE-5.5-PART-A.md](RELEASE-5.5-PART-A.md). Part B
-(the switch and the rule) is built, not deployed: see [RELEASE-5.5-PART-B.md](RELEASE-5.5-PART-B.md). Part C not
-built.**
+(the switch and the rule) is live and switched on since Dec 11 (`b375fe5`), see [RELEASE-5.5-PART-B.md](RELEASE-5.5-PART-B.md).
+Part C not built.**
 
 Today a vendor's credit limit (Vendors → Terms and credit → credit limit) is only measured and shown: "credit used",
 "still available", and a red "Over the credit limit" alert. Due dates come from the payment terms alone, so going over
