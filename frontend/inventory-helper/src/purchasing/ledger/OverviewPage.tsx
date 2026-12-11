@@ -62,6 +62,11 @@ export default function OverviewPage() {
             <Box sx={{ whiteSpace: "nowrap" }}>
               {v.utilizationPct}% of {formatCents(v.creditLimitCents)}{" "}
               {v.over ? <StatusChip tone="bad" label="Over limit" /> : v.warn ? <StatusChip tone="warn" label="Near limit" /> : null}
+              {(v.overLimitCents ?? 0) > 0 && (
+                <Typography variant="caption" sx={{ display: "block", color: tokens.tone.bad.fg }}>
+                  Over limit, due now: {formatCents(v.overLimitCents ?? 0)}
+                </Typography>
+              )}
             </Box>
           ),
         sortValue: (v) => v.utilizationPct,

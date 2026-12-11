@@ -1,6 +1,6 @@
-// Purchasing Settings: the credit-limit preview (docs/purchasing/build/CREDIT-BUCKET-PLAN.md, Part A). For every vendor
-// with a credit limit, what the rule "the credit limit decides what is due now" would change if it were switched on.
-// Read only: the rule itself isn't built yet, and nothing on this panel changes money or dates.
+// Purchasing Settings: the rule "the credit limit decides what is due" (docs/purchasing/build/CREDIT-BUCKET-PLAN.md).
+// Part B: its switch (CreditLimitSwitch). Part A: the preview, for every vendor with a credit limit, of what the rule
+// would change if it ran now. The preview is read only; while the rule is on it should show nothing to change.
 import { useCallback, useState } from "react";
 import { Alert, Box, Button, Typography } from "@mui/material";
 import { DataTable, SideDrawer, StatusChip, formatCents, tokens, type Column, type Tone } from "../ui";
@@ -8,6 +8,7 @@ import { DetailList, Panel } from "../shared/Panel";
 import { ErrorState, LoadingState } from "../shared/states";
 import { formatDate, shortDay } from "../shared/dates";
 import { useLoad } from "../shared/useLoad";
+import { CreditLimitSwitch } from "./CreditLimitSwitch";
 import { settingsApi, type CreditLimitPreview as Preview, type PreviewInvoice, type PreviewLine, type PreviewVendor } from "./settingsApi";
 
 const sumOf = (list: PreviewVendor[], f: (v: PreviewVendor) => number) => list.reduce((s, v) => s + f(v), 0);
@@ -268,8 +269,8 @@ export function CreditLimitPreview() {
   const withChanges = p ? p.vendors.filter(changes) : [];
   return (
     <Panel
-      title="Credit limit decides what is due (preview)"
-      subtitle="Not switched on. This shows what would change if each vendor's credit limit decided what is due now. Nothing here changes money or dates."
+      title="Credit limit decides what is due"
+      subtitle="Switch it on or off here. The preview shows what it would change if it ran now; the preview itself changes nothing."
       actions={
         asked ? (
           <Button size="small" disabled={preview.loading} onClick={preview.reload}>
@@ -279,6 +280,7 @@ export function CreditLimitPreview() {
       }
     >
       <Box data-testid="credit-limit-preview" sx={{ display: "grid", gap: 1.5 }}>
+        <CreditLimitSwitch onChanged={() => asked && preview.reload()} />
         <Typography variant="body2">
           With the rule, a vendor&apos;s unpaid invoices fill its credit limit, oldest order date first. The part that fits is due on its terms date; the part that
           doesn&apos;t fit is due on the invoice&apos;s order date. Money not yet on an invoice goes onto the oldest invoices first. Only invoices entered from Dec 1
@@ -297,7 +299,7 @@ export function CreditLimitPreview() {
           <>
             <Typography variant="body2" sx={{ fontWeight: 600 }} data-testid="credit-limit-summary">
               {p.vendors.length === 0
-                ? "No vendor has a credit limit in force, so nothing would change."
+                ? "No vendor has a credit limit in force, so nothing would change. A credit limit is added on the vendor's Terms and credit tab: New agreement, kind Credit facility."
                 : `As of ${formatDate(p.asOf)}: ${p.vendors.length} ${p.vendors.length === 1 ? "vendor has" : "vendors have"} a credit limit; ${
                     withChanges.length
                   } would change. ${formatCents(sumOf(p.vendors, (v) => v.overCents))} would be over the limit and due on order dates${

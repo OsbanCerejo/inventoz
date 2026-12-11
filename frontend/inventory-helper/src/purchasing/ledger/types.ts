@@ -328,6 +328,8 @@ export interface VendorBalance extends OldDataAware {
   creditLimitCents: number | null;
   creditLimitAction: string | null;
   creditReviewDue: boolean;
+  /** Release 5.5 Part B: what the credit-limit rule made due on order dates (it doesn't fit in the limit). */
+  overLimitCents?: number;
   utilizationPct: number | null;
   availableCents: number | null;
   warn: boolean;

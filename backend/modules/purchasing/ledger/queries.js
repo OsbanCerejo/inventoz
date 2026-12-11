@@ -292,6 +292,8 @@ const createLedgerQueries = ({ sequelize, today = () => todayNY() }) => {
       creditLimitCents: limit,
       creditLimitAction: facility ? facility.creditLimitAction : null,
       creditReviewDue: facility ? facility.reviewDue : false,
+      // Release 5.5 Part B: what the credit-limit rule made due on the order date (it doesn't fit in the limit).
+      overLimitCents: sum(openRows.filter((r) => r.dueDateSource === "credit_limit"), (r) => r.openCents),
       utilizationPct: limit ? Math.round((exposureCents / limit) * 1000) / 10 : null,
       availableCents: limit ? limit - exposureCents : null,
       warn: limit ? exposureCents >= (limit * WARN_PERCENT) / 100 : false,

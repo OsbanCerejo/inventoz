@@ -103,6 +103,12 @@ export default function InvoiceDetail({ isAdmin }: { isAdmin: boolean }) {
       render: (o) => (
         <Box sx={{ whiteSpace: "nowrap" }}>
           {o.dueDate ? formatDate(o.dueDate) : o.dueNote ?? "No due date"}
+          {/* Release 5.5 Part B: the part that doesn't fit in the vendor's credit limit is due on the order date. */}
+          {o.dueDateSource === "credit_limit" && (
+            <Typography variant="caption" sx={{ display: "block", color: tokens.tone.bad.fg }}>
+              Over the credit limit, due on the order date
+            </Typography>
+          )}
         </Box>
       ),
     },

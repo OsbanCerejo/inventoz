@@ -17,6 +17,8 @@ const net30 = (invoiceId, invoiceNumber, orderDate, dueDate, dollars, extra = {}
   lines: [{ lineId: nextLine++, kind: "single", dueDate, openCents: dollars * D }],
   ...extra,
 });
+const bare = (lines) => lines.map(({ dueDate, amountCents, over }) => ({ dueDate, amountCents, over }));
+const toInvoices = (to) => to.map(({ invoiceId, invoiceNumber, amountCents }) => ({ invoiceId, invoiceNumber, amountCents }));
 const shape = (rows) => rows.map((r) => [r.invoiceNumber, r.status, r.after.map((l) => [l.dueDate, l.amountCents / D, l.over])]);
 
 test("E1: invoice 2 goes over the limit; $44,000 is due on its order date, $21,000 keeps Jan 8", () => {
@@ -81,7 +83,7 @@ test("E6: an advance goes onto the oldest invoice as soon as there is one", () =
   const { applications, invoices } = applyFreeMoney([net30(1, "123", "2026-12-04", "2027-01-03", 29000)], [
     { transactionId: 3, number: "PAY-000003", type: "payment", date: "2026-12-01", freeCents: 10000 * D },
   ]);
-  assert.deepEqual(applications[0].to, [{ invoiceId: 1, invoiceNumber: "123", amountCents: 10000 * D }]);
+  assert.deepEqual(toInvoices(applications[0].to), [{ invoiceId: 1, invoiceNumber: "123", amountCents: 10000 * D }]);
   assert.equal(applications[0].leftCents, 0);
   assert.equal(invoices[0].lines[0].openCents, 19000 * D);
 });
@@ -106,7 +108,7 @@ test("E7: a schedule changed by hand keeps its dates but still takes space", () 
     ["5", "over", true, null],
   ]);
   // The bucket is already full, so all of invoice 5 is due on its order date.
-  assert.deepEqual(rows[2].after, [{ dueDate: "2026-12-10", amountCents: 3000 * D, over: true }]);
+  assert.deepEqual(bare(rows[2].after), [{ dueDate: "2026-12-10", amountCents: 3000 * D, over: true }]);
 });
 
 test("a hold on one line leaves the invoice's dates alone; held amounts never receive money", () => {
@@ -118,7 +120,7 @@ test("a hold on one line leaves the invoice's dates alone; held amounts never re
     invoices: [net30(1, "123", "2026-12-04", "2027-01-03", 29000), held],
     free: [{ transactionId: 1, number: "CRD-000001", type: "credit_memo", date: "2026-12-05", freeCents: 40000 * D }],
   });
-  assert.deepEqual(p.moneyToApply[0].to, [{ invoiceId: 1, invoiceNumber: "123", amountCents: 29000 * D }]);
+  assert.deepEqual(toInvoices(p.moneyToApply[0].to), [{ invoiceId: 1, invoiceNumber: "123", amountCents: 29000 * D }]);
   assert.equal(p.moneyLeftCents, 11000 * D);
   assert.deepEqual(shape(p.invoices), [
     ["123", "paid_by_money", []],
@@ -172,7 +174,7 @@ test("a line still waiting for its received date stays inside the bucket; the da
     ],
   };
   const rows = placeInBucket(LIMIT, [inv]);
-  assert.deepEqual(rows[0].after, [
+  assert.deepEqual(bare(rows[0].after), [
     { dueDate: "2026-12-04", amountCents: 10000 * D, over: true },
     { dueDate: "2026-12-04", amountCents: 10000 * D, over: false },
     { dueDate: null, amountCents: 40000 * D, over: false },

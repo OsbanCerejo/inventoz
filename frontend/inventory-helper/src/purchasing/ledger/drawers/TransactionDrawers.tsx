@@ -12,6 +12,8 @@ import { METHODS, TYPE_LABELS } from "../format";
 import { useWrite } from "../useWrite";
 import { checkAllocations, useOpenInvoices, type AllocationInputs } from "../allocations";
 import { AllocationEditor } from "../AllocationEditor";
+import { CreditRuleBox } from "../CreditRuleRouting";
+import { editableInputs, editableInvoices, useCreditRule } from "../creditRule";
 import { NotMovedBanner, ReadOnlyWhen, WriteError } from "../LedgerNotice";
 import { writeTypeOf } from "../authority";
 import type { TransactionDetail } from "../types";
@@ -28,10 +30,12 @@ export function AllocateDrawer({ open, txn, onClose, onSaved }: { open: boolean;
     setDate(todayIso());
   });
   const openInv = useOpenInvoices(open ? txn.vendorId : null);
-  const invoices = openInv.data ?? [];
-  const check = checkAllocations(inputs, invoices, txn.unappliedCents);
+  // Release 5.5 Part B: for a vendor with a credit limit, money goes onto the oldest invoices unless "this invoice only".
+  const rule = useCreditRule(open, txn.vendorId);
+  const invoices = editableInvoices(rule, openInv.data ?? []);
+  const check = checkAllocations(editableInputs(rule, inputs), invoices, txn.unappliedCents);
   const save = async () => {
-    if (await form.run((key) => ledgerApi.allocate(txn.id, key, { date, allocations: check.allocations }))) {
+    if (await form.run((key) => ledgerApi.allocate(txn.id, key, { date, allocations: check.allocations, ...rule.pin }))) {
       onSaved();
       onClose();
     }
@@ -45,7 +49,7 @@ export function AllocateDrawer({ open, txn, onClose, onSaved }: { open: boolean;
       onClose={onClose}
       width={600}
       actions={
-        <Button variant="contained" disabled={form.busy || form.locked || Boolean(check.problem) || check.allocations.length === 0} onClick={save}>
+        <Button variant="contained" disabled={form.busy || form.locked || Boolean(check.problem ?? rule.problem) || check.allocations.length === 0} onClick={save}>
           {form.busy ? "Saving…" : `Apply ${formatCents(check.appliedCents)}`}
         </Button>
       }
@@ -56,16 +60,24 @@ export function AllocateDrawer({ open, txn, onClose, onSaved }: { open: boolean;
         <Box sx={{ mb: 2, maxWidth: 240 }}>
           <DateInput label="Applied on" value={date} onChange={setDate} />
         </Box>
-        <AllocationEditor
-          invoices={invoices}
-          loading={openInv.loading}
-          error={openInv.error}
-          reload={openInv.reload}
-          inputs={inputs}
-          onChange={setInputs}
-          amountCents={txn.unappliedCents}
-          leftoverLabel="Still unapplied"
-        />
+        <CreditRuleBox rule={rule} vendorId={txn.vendorId} restCents={txn.unappliedCents - check.appliedCents} what={txn.type === "credit_memo" ? "credit" : "payment"} />
+        {rule.oldestFirst && invoices.length > 0 && (
+          <Typography variant="body2" sx={{ mb: 1 }}>
+            Invoices entered before Dec 1 aren&apos;t part of the credit limit: what you put on them stays there.
+          </Typography>
+        )}
+        {rule.oldestFirst && invoices.length === 0 ? null : (
+          <AllocationEditor
+            invoices={invoices}
+            loading={openInv.loading}
+            error={openInv.error}
+            reload={openInv.reload}
+            inputs={inputs}
+            onChange={setInputs}
+            amountCents={txn.unappliedCents}
+            leftoverLabel={rule.active ? "Goes onto the oldest invoices" : "Still unapplied"}
+          />
+        )}
       </ReadOnlyWhen>
     </SideDrawer>
   );

@@ -1,7 +1,9 @@
 # Plan: the credit limit decides what is due now (Dec 11 2026)
 
-Status: **plan for the owner to check. Part A (the calculation and a read-only preview in Settings) built Dec 11,
-see [RELEASE-5.5-PART-A.md](RELEASE-5.5-PART-A.md); Parts B and C not built.**
+Status: **plan agreed (CB-1..CB-8 and the 11 smaller rules, Dec 11). Part A (the calculation and a read-only
+preview in Settings) is live since Dec 11 (`8214606`), see [RELEASE-5.5-PART-A.md](RELEASE-5.5-PART-A.md). Part B
+(the switch and the rule) is built, not deployed: see [RELEASE-5.5-PART-B.md](RELEASE-5.5-PART-B.md). Part C not
+built.**
 
 Today a vendor's credit limit (Vendors → Terms and credit → credit limit) is only measured and shown: "credit used",
 "still available", and a red "Over the credit limit" alert. Due dates come from the payment terms alone, so going over
@@ -91,7 +93,12 @@ on the order date.
   of bucket space left: the first installment and half of the second ($30,000) are due Dec 10. The rest stays at
   $10,000 on Feb 8 and $20,000 on Mar 10.
 
-## Smaller rules I chose (say if any is wrong)
+## Smaller rules (owner agreed to all 11, Dec 11)
+
+Asked one at a time, each with an example; the owner kept every one as written. Two points from those examples:
+rule 5 assumes an invoice is archived only when it is finished, cancelled or entered by mistake. Under rule 10, when a
+credit facility expires the vendor goes back to terms only (CB-2), and a facility that starts in the future applies on
+its start day.
 
 1. **"Oldest" means the earliest order date.** Ties go to the invoice entered first. This is not the earliest due
    date. With due dates, invoice 2's overflow (due Dec 9) would come before invoice 123 (due Jan 3), which is the

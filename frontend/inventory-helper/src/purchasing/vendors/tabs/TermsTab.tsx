@@ -140,6 +140,10 @@ export function TermsTab({ vendor, canEdit, onTermsChanged }: VendorTabProps & {
                     tone={used.over ? "bad" : used.warn ? "warn" : undefined}
                   />
                   <KpiTile label="Still available" value={used.availableCents === null ? "—" : formatCents(used.availableCents)} note="Limit minus credit used" tone={used.over ? "bad" : undefined} />
+                  {/* Release 5.5 Part B: what the credit-limit rule made due on order dates. */}
+                  {(used.overLimitCents ?? 0) > 0 && (
+                    <KpiTile label="Over the limit (due now)" value={formatCents(used.overLimitCents ?? 0)} note="Doesn't fit in the limit, so due on the order dates" tone="bad" />
+                  )}
                 </KpiRow>
               </Box>
             ) : (

@@ -11,6 +11,8 @@
 // - createControlRuns({ sequelize }): the nightly integrity check (Release 2): runNightly, list.
 // - createNightlyAlert(): the email sent when a night does not pass (PURCHASING_ALERT_EMAILS).
 // - createCreditsOpening({ sequelize }): opening credits, refunds and holds (Release 3): plan, apply, verify.
+// - createCreditLimitSwitch({ sequelize }): the switch "Credit limit decides what is due" (Release 5.5 Part B):
+//   describe, set, runAll (the nightly run), afterFacilityChange.
 
 const { createLedgerService } = require("./ledgerService");
 const { createLedgerQueries, projectLegacy } = require("./queries");
@@ -22,6 +24,7 @@ const { createControlRuns } = require("./controlRuns");
 const { createNightlyAlert } = require("./controlAlerts");
 const { createAuthorityRegistry } = require("../flags/authorityRegistry");
 const { todayNY } = require("./dates");
+const creditLimitSwitch = require("./creditLimitSwitch");
 
 const createLedger = ({ sequelize, authority = null, today, faults = null, clock = null }) => {
   const service = createLedgerService({ sequelize, authority, faults, ...(today ? { today } : {}), ...(clock ? { clock } : {}) });
@@ -77,4 +80,8 @@ const createPaymentMove = ({ sequelize, today = () => todayNY(), clock = null } 
   };
 };
 
-module.exports = { createLedger, PurchasingQuery, projectLegacy, buildLegacyReport, validateTerms, describeTerms, createPaymentMove, createCreditsOpening, createControlRuns, createNightlyAlert };
+/** The credit-limit switch on the given database, with its own ledger (the nightly job and Settings use it). */
+const createCreditLimitSwitch = ({ sequelize, today = () => todayNY(), log = console, ledger = null } = {}) =>
+  creditLimitSwitch.createCreditLimitSwitch({ sequelize, ledger: ledger || createLedger({ sequelize, authority: createAuthorityRegistry({ sequelize }), today }), today, log });
+
+module.exports = { createLedger, PurchasingQuery, projectLegacy, buildLegacyReport, validateTerms, describeTerms, createPaymentMove, createCreditsOpening, createControlRuns, createNightlyAlert, createCreditLimitSwitch };

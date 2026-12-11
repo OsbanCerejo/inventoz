@@ -14,7 +14,7 @@ const { ADDRESS_TYPES } = require("./addressService");
 const { KINDS } = require("./agreementService");
 const { TERM_TYPES, BASES } = require("./terms");
 
-const createVendorsRouter = ({ featureFlags, sequelize, oldData = null }) => {
+const createVendorsRouter = ({ featureFlags, sequelize, oldData = null, onCreditFacilityChanged = null }) => {
   const router = express.Router();
   const s = createVendorServices({ sequelize, oldData });
 
@@ -110,11 +110,21 @@ const createVendorsRouter = ({ featureFlags, sequelize, oldData = null }) => {
 
   // ---- agreements and credit ----
   router.get("/:id/agreements", read(), handle((req) => s.agreements.list(vid(req), { kind: req.query.kind })));
-  router.post("/:id/agreements", write(), handle((req) => s.agreements.create(vid(req), req.body || {}, req.user), 201));
+  // A credit limit added, changed or cancelled: the credit-limit rule reworks that vendor's dates now (plan rule 10).
+  const afterCredit = async (vendorId, out, actor) => {
+    const kind = out?.agreement?.kind ?? out?.kind;
+    if (kind === "credit_facility" && onCreditFacilityChanged) await onCreditFacilityChanged(vendorId, actor);
+    return out;
+  };
+  router.post(
+    "/:id/agreements",
+    write(),
+    handle(async (req) => afterCredit(vid(req), await s.agreements.create(vid(req), req.body || {}, req.user), req.user), 201)
+  );
   router.post(
     "/:id/agreements/:agreementId/cancel",
     write(),
-    handle((req) => s.agreements.cancel(vid(req), v.id(req.params.agreementId, "Agreement"), req.body || {}, req.user))
+    handle(async (req) => afterCredit(vid(req), await s.agreements.cancel(vid(req), v.id(req.params.agreementId, "Agreement"), req.body || {}, req.user), req.user))
   );
   router.get(
     "/:id/effective",

@@ -11,6 +11,7 @@ import { useOpenReset } from "../../shared/useOpenReset";
 import { ledgerApi } from "../ledgerApi";
 import { useWrite } from "../useWrite";
 import { useOpenInvoices } from "../allocations";
+import { useCreditRule } from "../creditRule";
 import { NotMovedBanner, ReadOnlyWhen, WriteError } from "../LedgerNotice";
 import { writeTypeOf } from "../authority";
 import type { TransactionType } from "../types";
@@ -40,6 +41,8 @@ export function MoveDrawer({ open, source, isAdmin, onClose, onSaved }: { open: 
     setReason("");
   });
   const openInv = useOpenInvoices(open && source ? source.vendorId : null);
+  // Release 5.5 Part B (plan rule 8): for a vendor with a credit limit, moved money stays on the invoice it is moved to.
+  const rule = useCreditRule(open, source ? source.vendorId : null);
   if (!source) return null;
   const targets = (openInv.data ?? []).filter((i) => i.invoiceId !== source.fromInvoiceId);
   const target = targets.find((i) => String(i.invoiceId) === to) ?? null;
@@ -98,7 +101,11 @@ export function MoveDrawer({ open, source, isAdmin, onClose, onSaved }: { open: 
           <MoneyInput label="Amount" required value={amount} onChange={setAmount} helperText={`Up to ${formatCents(source.appliedCents)}, all of it on ${source.fromInvoiceNumber}`} />
           {isAdmin ? <DateInput label="Moved on" value={date} onChange={setDate} helperText="Earlier than today only for the owner." /> : <Box />}
           <Box className="span">
-            <TextInput label="Reason" required value={reason} onChange={setReason} multiline minRows={2} helperText="At least 3 characters. Kept in the history." />
+            <TextInput label="Reason" required value={reason} onChange={setReason} multiline minRows={2} helperText={
+              rule.active
+                ? "At least 3 characters. Kept in the history. This vendor has a credit limit: the moved money stays on the new invoice, and the reason is kept as why."
+                : "At least 3 characters. Kept in the history."
+            } />
           </Box>
         </FormGrid>
       </ReadOnlyWhen>

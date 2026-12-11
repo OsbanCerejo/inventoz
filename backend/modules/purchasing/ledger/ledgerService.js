@@ -29,8 +29,8 @@ const {
   holdAllocation,
   invoiceTotals,
   keptTotals,
-  lockVendor,
-  lockInvoices,
+  lockVendor: lockVendorRow,
+  lockInvoices: lockInvoicesRow,
   loadObligations,
   loadActiveHolds,
   loadTransactions,
@@ -40,6 +40,37 @@ const {
   HOLD_COLUMNS,
   shapeHold,
 } = require("./core");
+const { planVendor } = require("./creditBucket");
+const { loadCreditLimitData, countedInvoiceIds } = require("./creditLimitData");
+
+// The credit limit decides what is due (docs/purchasing/build/CREDIT-BUCKET-PLAN.md, Part B). Every command remembers
+// the vendors it locked; before it commits, the rule runs for each of them (settleCreditLimit), so dates and oldest-first
+// money always follow the last change. Keyed by transaction: commands sharing one (within) share the list.
+const vendorsTouched = new WeakMap();
+const markVendor = (transaction, vendorId) => {
+  if (!transaction) return;
+  if (!vendorsTouched.has(transaction)) vendorsTouched.set(transaction, new Set());
+  vendorsTouched.get(transaction).add(Number(vendorId));
+};
+const drainVendors = (transaction) => {
+  const set = vendorsTouched.get(transaction);
+  vendorsTouched.delete(transaction);
+  return set ? [...set].sort((a, b) => a - b) : [];
+};
+/** Locks the vendor row (core's lock protocol) and remembers it for the credit-limit rule. */
+const lockVendor = async (sequelize, transaction, vendorId) => {
+  const vendor = await lockVendorRow(sequelize, transaction, vendorId);
+  markVendor(transaction, vendor.id);
+  return vendor;
+};
+/** Locks invoices (core's lock protocol) and remembers their vendors: a new invoice, a schedule, hold or total change moves the bucket too. */
+const lockInvoices = async (sequelize, transaction, ids) => {
+  const invoices = await lockInvoicesRow(sequelize, transaction, ids);
+  invoices.forEach((inv) => markVendor(transaction, inv.vendorId));
+  return invoices;
+};
+const RULE_KEY = "credit_limit_rule";
+const PIN_MARKED_PAID = "Marked paid";
 
 // bank_transfer: added Dec 10 (migration 140 widens the vt_method check to match).
 const METHODS = ["ach", "wire", "check", "card", "zelle", "cash", "other", "bank_transfer"];
@@ -124,8 +155,13 @@ const createLedgerService = (options) => {
     const { requestId, ...payload } = input || {};
     const userId = actor?.id || null;
     return runCommand(sequelize, { requestId, command: `ledger.${name}`, payload, userId, transaction: bound }, async (transaction) => {
-      const ctx = { requestId, userId, actor: actor || null };
+      const ctx = { requestId, userId, actor: actor || null, settled: new Set() };
       const result = await fn(transaction, ctx);
+      // The credit limit decides what is due: worked out again for every vendor this command touched (Part B).
+      for (const vendorId of drainVendors(transaction)) {
+        // eslint-disable-next-line no-await-in-loop
+        if (!ctx.settled.has(vendorId)) await settleCreditLimit(transaction, ctx, vendorId);
+      }
       // After the payment move the Invoice Tracker's payment fields follow the ledger, in the same transaction.
       // Before it, nothing is written (projection.js).
       const projected = await projectTouched(sequelize, transaction, { now: clock });
@@ -292,7 +328,7 @@ const createLedgerService = (options) => {
     return out;
   };
 
-  const applyAllocations = async (transaction, ctx, txn, expanded, rows, date, { replacesId = null } = {}) => {
+  const applyAllocations = async (transaction, ctx, txn, expanded, rows, date, { replacesId = null, pinReason = null } = {}) => {
     if (!expanded.length) return [];
     if (txn.status !== "posted") throw httpError(409, `${txn.number} is ${txn.status} and can't be applied.`, "not_posted");
     if (txn.type === "refund") throw httpError(409, "A refund can't be applied to invoices.", "refund_not_applicable");
@@ -311,11 +347,13 @@ const createLedgerService = (options) => {
         throw httpError(409, `Allocation of ${money(x.amountCents)} exceeds the open ${money(o.openCents)} on that line.`, "exceeds_open");
       }
       // eslint-disable-next-line no-await-in-loop
+      // pinReason (CB-7) is only ever given while the credit-limit rule is on, so after migration 150.
       const id = await insert(
-        `INSERT INTO vendorApplications (transactionId, obligationId, invoiceId, vendorId, amount, appliedOn, status, replacesId, requestId, createdBy)
-         VALUES (:txn, :obl, :inv, :vendor, :amount, :date, 'active', :replacesId, :requestId, :userId)`,
+        `INSERT INTO vendorApplications (transactionId, obligationId, invoiceId, vendorId, amount, appliedOn, status, replacesId, ${pinReason ? "pinReason, " : ""}requestId, createdBy)
+         VALUES (:txn, :obl, :inv, :vendor, :amount, :date, 'active', :replacesId, ${pinReason ? ":pinReason, " : ""}:requestId, :userId)`,
         {
           replacesId,
+          pinReason,
           txn: txn.id,
           obl: o.id,
           inv: o.invoiceId,
@@ -328,7 +366,16 @@ const createLedgerService = (options) => {
         transaction
       );
       o.openCents -= x.amountCents;
-      created.push({ id, transactionId: txn.id, obligationId: o.id, invoiceId: o.invoiceId, amountCents: x.amountCents, appliedOn: date, ...(replacesId ? { replacesId } : {}) });
+      created.push({
+        id,
+        transactionId: txn.id,
+        obligationId: o.id,
+        invoiceId: o.invoiceId,
+        amountCents: x.amountCents,
+        appliedOn: date,
+        ...(replacesId ? { replacesId } : {}),
+        ...(pinReason ? { pinReason } : {}),
+      });
     }
     return created;
   };
@@ -367,17 +414,196 @@ const createLedgerService = (options) => {
 
   const reloadTransaction = async (transaction, id) => (await loadTransactions(sequelize, transaction, [id])).get(id);
 
+  // ---------- the credit limit decides what is due (CREDIT-BUCKET-PLAN.md, Part B) ----------
+
+  /** The switch in Purchasing Settings, read inside the transaction (so switching on sees itself). */
+  const ruleIsOn = async (transaction) => {
+    try {
+      const [row] = await q("SELECT valueJson FROM purchasingSettings WHERE settingKey = :key", { key: RULE_KEY }, transaction);
+      return Boolean(row && json(row.valueJson) && json(row.valueJson).on === true);
+    } catch (error) {
+      if ((error?.parent?.code || error?.original?.code) === "ER_NO_SUCH_TABLE") return false;
+      throw error;
+    }
+  };
+
+  /** The vendor's credit limit in force today, or null (none, or expired). */
+  const limitFor = async (transaction, vendorId) => {
+    const f = await vendorTerms.getCreditFacility(sequelize, vendorId, today(), { transaction });
+    return f && f.creditLimitCents !== null && f.creditLimitCents !== undefined ? f.creditLimitCents : null;
+  };
+
+  /** CB-2: the rule covers a vendor while the switch is on and it has a credit limit in force. */
+  const ruleActiveFor = async (transaction, vendorId) => (await ruleIsOn(transaction)) && (await limitFor(transaction, vendorId)) !== null;
+
+  /**
+   * CB-1: for a vendor the rule covers, money goes oldest first, so what staff put on an invoice entered from Dec 1
+   * (CB-8) is left free here and settleCreditLimit puts it on the oldest invoices. CB-7: with a reason ("this invoice
+   * only", "Marked paid", an Invoice Tracker payment) it stays where it was put. Invoices entered before Dec 1 aren't
+   * covered: money put on them stays there, as before. Returns { list, pinReason, oldestFirst }.
+   */
+  const routeAllocations = async (transaction, vendorId, list, pinReason) => {
+    if (!list.length || !(await ruleActiveFor(transaction, vendorId))) return { list, pinReason: null, oldestFirst: false };
+    if (pinReason) return { list, pinReason, oldestFirst: false };
+    const oblIds = list.filter((a) => a.obligationId).map((a) => a.obligationId);
+    const oblInvoice = new Map(
+      oblIds.length ? (await q("SELECT id, invoiceId FROM invoiceObligations WHERE id IN (:ids)", { ids: oblIds }, transaction)).map((r) => [r.id, r.invoiceId]) : []
+    );
+    const invoiceOf = (a) => a.invoiceId || oblInvoice.get(a.obligationId) || null;
+    const counted = await countedInvoiceIds(sequelize, transaction, [...new Set(list.map(invoiceOf).filter(Boolean))]);
+    const kept = list.filter((a) => !counted.has(invoiceOf(a)));
+    return { list: kept, pinReason: null, oldestFirst: kept.length !== list.length };
+  };
+
+  /** A reason given for "this invoice only" (CB-7), or null. */
+  const pinReasonOf = (input) => {
+    if (!input.thisInvoiceOnly) return null;
+    return textOf(input.pinReason, 500, "Reason", { required: true, min: 3 });
+  };
+
+  const activeApplicationsOf = async (transaction, transactionId) =>
+    (
+      await q(
+        `SELECT id, transactionId, obligationId, invoiceId, amount, DATE_FORMAT(appliedOn, '%Y-%m-%d') AS appliedOn
+           FROM vendorApplications WHERE transactionId = :id AND status = 'active' ORDER BY id`,
+        { id: transactionId },
+        transaction
+      )
+    ).map((a) => ({ id: a.id, transactionId: a.transactionId, obligationId: a.obligationId, invoiceId: a.invoiceId, amountCents: cents(a.amount), appliedOn: a.appliedOn }));
+
+  /**
+   * The rule for one vendor, inside the command's transaction (the vendor is locked first). With the switch off,
+   * nothing. With a credit limit in force: money not yet on an invoice goes onto the oldest invoices (CB-3), then each
+   * counted invoice whose dates the bucket changes gets a new schedule (cause "credit_limit", reason given, history
+   * kept: rule 11). Without one (none, or it expired: rule 10), invoices the rule moved before go back to their terms
+   * dates and nothing else changes. Returns { vendorId, limitCents, applied, changed } or null.
+   */
+  const settleCreditLimit = async (transaction, ctx, vendorId) => {
+    if (ctx.settled) ctx.settled.add(Number(vendorId));
+    if (!(await ruleIsOn(transaction))) return null;
+    const limitCents = await limitFor(transaction, vendorId);
+    if (limitCents === null) {
+      // No credit limit (none, or it expired): only invoices the rule moved before need anything (back to terms).
+      const [moved] = await q(
+        "SELECT 1 AS x FROM invoiceObligations WHERE vendorId = :vendorId AND status = 'active' AND dueDateSource = 'credit_limit' LIMIT 1",
+        { vendorId: Number(vendorId) },
+        transaction
+      );
+      if (!moved) return null;
+    }
+    await lockVendorRow(sequelize, transaction, vendorId);
+    const data = (await loadCreditLimitData(sequelize, transaction, [Number(vendorId)])).get(Number(vendorId));
+    if (limitCents === null && !data.counted.some((i) => i.schedule)) return null;
+    const plan = planVendor({ limitCents: limitCents === null ? Infinity : limitCents, invoices: data.counted, free: limitCents === null ? [] : data.free });
+    const moneyApps = plan.applications.filter((a) => a.to.length);
+    const changed = plan.placed.filter((p) => p.changes && p.openCents > 0 && (p.status === "over" || p.status === "inside"));
+    const result = { vendorId: Number(vendorId), limitCents, applied: [], changed: [] };
+    if (!moneyApps.length && !changed.length) return result;
+    const date = today();
+    const invoices = await lockInvoicesRow(sequelize, transaction, [...moneyApps.flatMap((a) => a.to.map((t) => t.invoiceId)), ...changed.map((p) => p.invoiceId)]);
+
+    for (const a of moneyApps) {
+      // eslint-disable-next-line no-await-in-loop
+      const txn = (await loadTransactions(sequelize, transaction, [a.transactionId], { lock: true })).get(a.transactionId);
+      // eslint-disable-next-line no-await-in-loop
+      const rows = await loadObligations(sequelize, transaction, a.to.map((t) => t.invoiceId), { lock: true });
+      const expanded = a.to.flatMap((t) => t.lines.map((l) => ({ obligationId: l.lineId, amountCents: l.amountCents })));
+      // eslint-disable-next-line no-await-in-loop
+      const created = await applyAllocations(transaction, ctx, txn, expanded, rows, date);
+      // eslint-disable-next-line no-await-in-loop
+      await recalcObligations(sequelize, transaction, created.map((c) => c.obligationId));
+      // eslint-disable-next-line no-await-in-loop
+      await recalcTransactions(sequelize, transaction, [txn.id]);
+      // eslint-disable-next-line no-await-in-loop
+      const after = await reloadTransaction(transaction, txn.id);
+      const to = a.to.map((t) => ({ invoiceId: t.invoiceId, invoiceNumber: t.invoiceNumber, amountCents: t.amountCents }));
+      // eslint-disable-next-line no-await-in-loop
+      await event(transaction, ctx, {
+        action: "transaction.allocated",
+        entityType: "vendorTransaction",
+        entityId: txn.id,
+        vendorId: Number(vendorId),
+        after: { cause: "credit_limit", applications: created, to, unappliedCents: after.unappliedCents },
+        reason: "Credit limit: money not yet on an invoice goes onto the oldest invoices first",
+      });
+      result.applied.push({ transactionId: txn.id, number: txn.number, to });
+    }
+
+    for (const p of changed) {
+      // eslint-disable-next-line no-await-in-loop
+      const rows = await loadObligations(sequelize, transaction, [p.invoiceId], { lock: true });
+      const open = rows.filter((r) => r.openCents > 0);
+      if (sum(open, (r) => r.openCents) !== p.openCents) {
+        throw httpError(409, `Invoice ${p.invoiceNumber} changed while the credit limit was worked out. Try again.`, "credit_limit_changed");
+      }
+      const newRows = p.after
+        .filter((l) => l.amountCents > 0)
+        .map((l) => ({ kind: l.kind || "single", amountCents: l.amountCents, dueDate: l.dueDate, dueDateSource: l.over ? "credit_limit" : l.source === "credit_limit" ? "terms" : l.source || "terms" }));
+      const reason =
+        p.overCents > 0
+          ? `Credit limit: ${money(p.overCents)} doesn't fit in the ${money(limitCents)} limit, so it is due on the order date`
+          : "Credit limit: it fits inside the limit again, so it is due on its terms dates";
+      // eslint-disable-next-line no-await-in-loop
+      const change = await replaceLines(transaction, ctx, {
+        invoice: invoices.get(p.invoiceId),
+        affected: open,
+        newRows,
+        cause: "credit_limit",
+        effectiveOn: date,
+        reason,
+        totalCents: sum(rows, (r) => r.amountCents),
+        extra: { limitCents, overCents: p.overCents },
+      });
+      result.changed.push({ invoiceId: p.invoiceId, invoiceNumber: p.invoiceNumber, overCents: p.overCents, version: change.version });
+    }
+    return result;
+  };
+
+  /**
+   * Where a new payment or credit of amountCents would go, oldest first (the "Where this money goes" list). Read only.
+   * { active: false } when the rule doesn't cover the vendor. countedInvoiceIds: the open invoices the rule covers
+   * (entered from Dec 1, CB-8); money put on any other invoice stays where it is put, as before.
+   */
+  const whereMoneyGoes = async ({ vendorId, amountCents }) => {
+    const id = idOf(vendorId, "vendorId");
+    const amount = amountCents === undefined || amountCents === null || String(amountCents).trim() === "" || Number(amountCents) === 0 ? 0 : positiveCents(amountCents);
+    const limitCents = (await ruleIsOn(null)) ? await limitFor(null, id) : null;
+    if (limitCents === null) return { active: false };
+    const data = (await loadCreditLimitData(sequelize, null, [id])).get(id);
+    const NEW = Number.MAX_SAFE_INTEGER;
+    const free = amount > 0 ? [...data.free, { transactionId: NEW, number: "new", type: "payment", date: "9999-12-31", freeCents: amount }] : data.free;
+    const plan = planVendor({ limitCents, invoices: data.counted, free });
+    const mine = plan.applications.find((a) => a.transactionId === NEW) || { to: [], leftCents: 0 };
+    const left = new Map(plan.placed.map((p) => [p.invoiceId, p.openCents]));
+    return {
+      active: true,
+      limitCents,
+      countedInvoiceIds: data.counted.map((i) => i.invoiceId),
+      to: mine.to.map((t) => ({ invoiceId: t.invoiceId, invoiceNumber: t.invoiceNumber, amountCents: t.amountCents, paidInFull: (left.get(t.invoiceId) || 0) === 0 })),
+      leftCents: mine.leftCents,
+    };
+  };
+
+  /** Runs the rule for one vendor now (switching on, a credit limit added or changed, the nightly run). */
+  const applyCreditRule = (input, actor) =>
+    command("applyCreditRule", input, actor, async (transaction, ctx) => {
+      const vendorId = idOf(input.vendorId, "vendorId");
+      await lockVendorRow(sequelize, transaction, vendorId);
+      return (await settleCreditLimit(transaction, ctx, vendorId)) || { vendorId, limitCents: null, applied: [], changed: [], off: true };
+    });
+
   // ---------- money commands ----------
 
   /** Posts a payment and its allocations inside a command (recordPayment, markInvoicePaid). */
-  const postPayment = async (transaction, ctx, { vendorId, amountCents, date, method, reference, note, list, markedPaid = false }) => {
+  const postPayment = async (transaction, ctx, { vendorId, amountCents, date, method, reference, note, list, markedPaid = false, pinReason = null }) => {
     const vendor = await lockVendor(sequelize, transaction, vendorId);
     await vendorTerms.assertVendorUsable(sequelize, vendor.id, { transaction });
-    const prep = await prepareAllocations(transaction, vendor.id, list);
-    const expanded = expandAllocations(list, prep);
+    const route = await routeAllocations(transaction, vendor.id, list, pinReason);
+    const prep = await prepareAllocations(transaction, vendor.id, route.list);
+    const expanded = expandAllocations(route.list, prep);
     const txn = await insertTransaction(transaction, ctx, { vendorId, type: "payment", amountCents, date, method, reference, reason: note });
     await fault("recordPayment.afterTransaction");
-    const applications = await applyAllocations(transaction, ctx, txn, expanded, prep.rows, date);
+    const applications = await applyAllocations(transaction, ctx, txn, expanded, prep.rows, date, { pinReason: route.pinReason });
     await fault("recordPayment.afterApplications");
     await recalcObligations(sequelize, transaction, applications.map((a) => a.obligationId));
     await recalcTransactions(sequelize, transaction, [txn.id]);
@@ -388,11 +614,25 @@ const createLedgerService = (options) => {
       entityType: "vendorTransaction",
       entityId: txn.id,
       vendorId,
-      after: { number: after.number, amountCents, date, method, reference, applications, unappliedCents: after.unappliedCents, ...(markedPaid ? { markedPaid: true } : {}) },
+      after: {
+        number: after.number,
+        amountCents,
+        date,
+        method,
+        reference,
+        applications,
+        unappliedCents: after.unappliedCents,
+        ...(markedPaid ? { markedPaid: true } : {}),
+        ...(route.oldestFirst ? { oldestFirst: true } : {}),
+        ...(route.pinReason ? { pinReason: route.pinReason } : {}),
+      },
     });
     await markFirstRecord("payments.record", transaction);
+    // CB-1, CB-3: what was left free goes onto the oldest invoices now, and the dates follow.
+    const creditLimit = await settleCreditLimit(transaction, ctx, vendor.id);
     await fault("recordPayment.beforeCommit");
-    return { transaction: after, applications };
+    if (!creditLimit) return { transaction: after, applications };
+    return { transaction: await reloadTransaction(transaction, txn.id), applications: await activeApplicationsOf(transaction, txn.id), creditLimit };
   };
 
   /** Payment with optional allocations; any remainder stays unapplied as an advance. */
@@ -406,6 +646,7 @@ const createLedgerService = (options) => {
         reference: textOf(input.reference, 120, "Reference"),
         note: textOf(input.note, 500, "Note"),
         list: allocationList(input.allocations),
+        pinReason: pinReasonOf(input),
       })
     );
 
@@ -448,6 +689,8 @@ const createLedgerService = (options) => {
         note: "Marked paid in Purchasing",
         list: [{ invoiceId, amountCents: openCents }],
         markedPaid: true,
+        // Plan rule 3: "Mark paid" means this invoice is paid, so it is "this invoice only".
+        pinReason: PIN_MARKED_PAID,
       });
     });
 
@@ -483,8 +726,9 @@ const createLedgerService = (options) => {
         );
         if (dup) throw httpError(409, `Credit memo ${memoNumber} is already recorded for this vendor (${dup.number}).`, "duplicate_memo");
       }
-      const prep = await prepareAllocations(transaction, vendor.id, list);
-      const expanded = expandAllocations(list, prep);
+      const route = await routeAllocations(transaction, vendor.id, list, pinReasonOf(input));
+      const prep = await prepareAllocations(transaction, vendor.id, route.list);
+      const expanded = expandAllocations(route.list, prep);
       const txn = await insertTransaction(transaction, ctx, {
         vendorId,
         type: "credit_memo",
@@ -504,7 +748,7 @@ const createLedgerService = (options) => {
           transaction
         );
       }
-      const applications = await applyAllocations(transaction, ctx, txn, expanded, prep.rows, date);
+      const applications = await applyAllocations(transaction, ctx, txn, expanded, prep.rows, date, { pinReason: route.pinReason });
       await recalcObligations(sequelize, transaction, applications.map((a) => a.obligationId));
       await recalcTransactions(sequelize, transaction, [txn.id]);
       const after = await reloadTransaction(transaction, txn.id);
@@ -513,10 +757,24 @@ const createLedgerService = (options) => {
         entityType: "vendorTransaction",
         entityId: txn.id,
         vendorId,
-        after: { number: after.number, amountCents, date, categoryCode, memoNumber, links: cleanLinks, applications, unappliedCents: after.unappliedCents },
+        after: {
+          number: after.number,
+          amountCents,
+          date,
+          categoryCode,
+          memoNumber,
+          links: cleanLinks,
+          applications,
+          unappliedCents: after.unappliedCents,
+          ...(route.oldestFirst ? { oldestFirst: true } : {}),
+          ...(route.pinReason ? { pinReason: route.pinReason } : {}),
+        },
       });
       await markFirstRecord("credits.refunds_holds", transaction);
-      return { transaction: after, applications, links: cleanLinks };
+      // CB-3: a credit goes onto the oldest invoices, unless it is for this invoice only (CB-7).
+      const creditLimit = await settleCreditLimit(transaction, ctx, vendor.id);
+      if (!creditLimit) return { transaction: after, applications, links: cleanLinks };
+      return { transaction: await reloadTransaction(transaction, txn.id), applications: await activeApplicationsOf(transaction, txn.id), links: cleanLinks, creditLimit };
     });
 
   /** Applies an existing payment, credit or legacy settlement's free amount. */
@@ -528,11 +786,17 @@ const createLedgerService = (options) => {
       const [head] = await q("SELECT id, vendorId FROM vendorTransactions WHERE id = :id", { id: transactionId }, transaction);
       if (!head) throw httpError(404, "Transaction not found.", "transaction_not_found");
       const vendor = await lockVendor(sequelize, transaction, head.vendorId);
-      const prep = await prepareAllocations(transaction, vendor.id, list);
-      const expanded = expandAllocations(list, prep);
+      const route = await routeAllocations(transaction, vendor.id, list, pinReasonOf(input));
+      if (route.oldestFirst && !route.list.length) {
+        // CB-1: for this vendor the money goes onto the oldest invoices, not the one chosen; the rule does it now.
+        const creditLimit = await settleCreditLimit(transaction, ctx, vendor.id);
+        return { transaction: await reloadTransaction(transaction, transactionId), applications: [], oldestFirst: true, creditLimit };
+      }
+      const prep = await prepareAllocations(transaction, vendor.id, route.list);
+      const expanded = expandAllocations(route.list, prep);
       const txn = (await loadTransactions(sequelize, transaction, [transactionId], { lock: true })).get(transactionId);
       if (!expanded.length) throw httpError(400, "Nothing to allocate.", "nothing_to_allocate");
-      const applications = await applyAllocations(transaction, ctx, txn, expanded, prep.rows, date);
+      const applications = await applyAllocations(transaction, ctx, txn, expanded, prep.rows, date, { pinReason: route.pinReason });
       await fault("allocate.afterApplications");
       await recalcObligations(sequelize, transaction, applications.map((a) => a.obligationId));
       await recalcTransactions(sequelize, transaction, [txn.id]);
@@ -542,10 +806,12 @@ const createLedgerService = (options) => {
         entityType: "vendorTransaction",
         entityId: txn.id,
         vendorId: vendor.id,
-        after: { applications, unappliedCents: after.unappliedCents },
+        after: { applications, unappliedCents: after.unappliedCents, ...(route.pinReason ? { pinReason: route.pinReason } : {}) },
         reason: textOf(input.note, 500, "Note"),
       });
-      return { transaction: after, applications };
+      const creditLimit = await settleCreditLimit(transaction, ctx, vendor.id);
+      if (!creditLimit) return { transaction: after, applications };
+      return { transaction: await reloadTransaction(transaction, transactionId), applications, creditLimit };
     });
 
   /**
@@ -603,9 +869,12 @@ const createLedgerService = (options) => {
         after: { status: "reversed", reversedOn, mode },
         reason,
       });
+      // Plan rule 8: for a vendor the rule covers, money taken off an invoice goes straight back onto the oldest one.
+      const creditLimit = await settleCreditLimit(transaction, ctx, vendor.id);
       return {
         application: { id: applicationId, transactionId: head.transactionId, obligationId: head.obligationId, invoiceId: head.invoiceId, amountCents: cents(app.amount), status: "reversed", reversedOn, mode },
         transaction: await reloadTransaction(transaction, head.transactionId),
+        ...(creditLimit ? { creditLimit } : {}),
       };
     });
 
@@ -688,18 +957,29 @@ const createLedgerService = (options) => {
       await recalcTransactions(sequelize, transaction, [transactionId]);
       const rows = await loadObligations(sequelize, transaction, [fromInvoiceId, toInvoiceId], { lock: true });
       const fresh = (await loadTransactions(sequelize, transaction, [transactionId], { lock: true })).get(transactionId);
+      // Plan rule 8 and CB-7: for a vendor the credit-limit rule covers, moved money stays on the invoice it was moved
+      // to (the move's reason is its "this invoice only" reason); what stays behind keeps the reason it had.
+      const ruleOn = await ruleActiveFor(transaction, vendor.id);
+      const pinOf = new Map(
+        ruleOn ? (await q("SELECT id, pinReason FROM vendorApplications WHERE id IN (:ids)", { ids: portions.map((p) => p.app.id) }, transaction)).map((a) => [a.id, a.pinReason]) : []
+      );
       const created = [];
       for (const p of portions) {
         if (p.rest > 0) {
-          // eslint-disable-next-line no-await-in-loop
-          created.push(...(await applyAllocations(transaction, ctx, fresh, [{ obligationId: p.app.obligationId, amountCents: p.rest }], rows, date, { replacesId: p.app.id })));
+          created.push(
+            // eslint-disable-next-line no-await-in-loop
+            ...(await applyAllocations(transaction, ctx, fresh, [{ obligationId: p.app.obligationId, amountCents: p.rest }], rows, date, {
+              replacesId: p.app.id,
+              pinReason: pinOf.get(p.app.id) || null,
+            }))
+          );
         }
       }
       const toApps = [];
       for (const p of portions) {
         const expanded = expandAllocations([{ invoiceId: toInvoiceId, amountCents: p.take }], { invoices: prep.invoices, rows, holds: prep.holds });
         // eslint-disable-next-line no-await-in-loop
-        toApps.push(...(await applyAllocations(transaction, ctx, fresh, expanded, rows, date, { replacesId: p.app.id })));
+        toApps.push(...(await applyAllocations(transaction, ctx, fresh, expanded, rows, date, { replacesId: p.app.id, pinReason: ruleOn ? reason : null })));
       }
       await fault("moveToInvoice.afterApply");
       await recalcObligations(sequelize, transaction, [...touched, ...created.map((a) => a.obligationId), ...toApps.map((a) => a.obligationId)]);
@@ -1407,6 +1687,8 @@ const createLedgerService = (options) => {
 
   return {
     recordPayment,
+    applyCreditRule,
+    whereMoneyGoes,
     recordCredit,
     allocate,
     unallocate,
@@ -1432,4 +1714,4 @@ const createLedgerService = (options) => {
   };
 };
 
-module.exports = { createLedgerService, METHODS, HOLD_REASONS, money };
+module.exports = { createLedgerService, METHODS, HOLD_REASONS, money, RULE_KEY };

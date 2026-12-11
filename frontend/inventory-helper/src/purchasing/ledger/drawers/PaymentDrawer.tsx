@@ -1,7 +1,7 @@
 // Record a payment sent to a vendor, applied to one or more of its open invoices. What isn't applied stays with
 // the vendor as an advance. There is no "mark paid": paying an invoice is a payment applied to it.
 import { useState } from "react";
-import { Alert, Box, Button, Divider } from "@mui/material";
+import { Alert, Box, Button, Divider, Typography } from "@mui/material";
 import { SideDrawer, formatCents } from "../../ui";
 import { DateInput, FormGrid, MoneyInput, SelectField, TextInput } from "../../shared/fields";
 import { centsOf, centsToInput } from "../../shared/parse";
@@ -12,6 +12,8 @@ import { METHODS } from "../format";
 import { useWrite } from "../useWrite";
 import { checkAllocations, useOpenInvoices, type AllocationInputs } from "../allocations";
 import { AllocationEditor } from "../AllocationEditor";
+import { CreditRuleBox } from "../CreditRuleRouting";
+import { editableInputs, editableInvoices, useCreditRule } from "../creditRule";
 import { NotMovedBanner, ReadOnlyWhen, WriteError } from "../LedgerNotice";
 import { VendorPicker, type VendorOption } from "../VendorPicker";
 import type { Transaction } from "../types";
@@ -44,9 +46,12 @@ export function PaymentDrawer({ open, preset, onClose, onSaved }: { open: boolea
     setInitial({ amount: startAmount, inputs: startInputs });
   });
   const openInv = useOpenInvoices(open ? vendor?.id ?? null : null);
-  const invoices = openInv.data ?? [];
+  // Release 5.5 Part B: for a vendor with a credit limit, money goes onto the oldest invoices unless "this invoice only".
+  const rule = useCreditRule(open, vendor?.id ?? null);
+  const invoices = editableInvoices(rule, openInv.data ?? []);
   const cents = centsOf(amount);
-  const check = checkAllocations(inputs, invoices, typeof cents === "number" ? cents : null);
+  const check = checkAllocations(editableInputs(rule, inputs), invoices, typeof cents === "number" ? cents : null);
+  const restCents = typeof cents === "number" ? cents - check.appliedCents : null;
   const dirty =
     (vendor?.id ?? null) !== (preset?.vendor.id ?? null) ||
     amount !== initial.amount ||
@@ -59,7 +64,7 @@ export function PaymentDrawer({ open, preset, onClose, onSaved }: { open: boolea
     ? "Choose the vendor."
     : typeof cents !== "number" || cents <= 0
       ? "Enter the amount paid."
-      : check.problem;
+      : check.problem ?? rule.problem;
 
   const save = async () => {
     if (!vendor || typeof cents !== "number") return;
@@ -73,6 +78,7 @@ export function PaymentDrawer({ open, preset, onClose, onSaved }: { open: boolea
         ...(reference.trim() ? { reference: reference.trim() } : {}),
         ...(note.trim() ? { note: note.trim() } : {}),
         ...(check.allocations.length ? { allocations: check.allocations } : {}),
+        ...rule.pin,
       });
       saved = res.transaction;
     });
@@ -120,7 +126,13 @@ export function PaymentDrawer({ open, preset, onClose, onSaved }: { open: boolea
           </Box>
         </FormGrid>
         <Divider sx={{ my: 2 }} />
-        {vendor ? (
+        {vendor && <CreditRuleBox rule={rule} vendorId={vendor.id} restCents={restCents} what="payment" />}
+        {vendor && rule.oldestFirst && invoices.length > 0 && (
+          <Typography variant="body2" sx={{ mb: 1 }}>
+            Invoices entered before Dec 1 aren&apos;t part of the credit limit: what you put on them stays there.
+          </Typography>
+        )}
+        {vendor && rule.oldestFirst && invoices.length === 0 ? null : vendor ? (
           <AllocationEditor
             invoices={invoices}
             loading={openInv.loading}
@@ -129,7 +141,7 @@ export function PaymentDrawer({ open, preset, onClose, onSaved }: { open: boolea
             inputs={inputs}
             onChange={setInputs}
             amountCents={typeof cents === "number" ? cents : null}
-            leftoverLabel="Kept as an advance"
+            leftoverLabel={rule.active ? "Goes onto the oldest invoices" : "Kept as an advance"}
           />
         ) : (
           <Alert severity="info">Choose the vendor to see its open invoices.</Alert>

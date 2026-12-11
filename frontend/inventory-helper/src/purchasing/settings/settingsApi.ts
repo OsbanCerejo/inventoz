@@ -37,6 +37,24 @@ export interface OldDataSetting {
   lastChange: { reason: string | null; userId: number | null; at: string | null } | null;
 }
 
+/** Release 5.5 Part B: "Credit limit decides what is due". installed is false before migration 150. */
+export interface CreditLimitRule {
+  installed: boolean;
+  on: boolean;
+  lastChange: { reason: string | null; userId: number | null; at: string | null } | null;
+}
+
+/** What switching on did, per vendor: money put onto the oldest invoices, and invoices given new dates. */
+export interface CreditLimitRuleChange {
+  before: { on: boolean };
+  after: { on: boolean };
+  vendors: {
+    vendorId: number;
+    applied: { transactionId: number; number: string; to: { invoiceId: number; invoiceNumber: string; amountCents: number }[] }[];
+    changed: { invoiceId: number; invoiceNumber: string; overCents: number }[];
+  }[];
+}
+
 export interface SettingsFlags {
   flags: Record<string, Flag>;
   writeAuthority: Record<string, AuthorityRow>;
@@ -140,6 +158,9 @@ export const settingsApi = {
     put<{ before: { show: boolean; before: string }; after: { show: boolean; before: string } }>("/settings/old-data", change),
   users: async (): Promise<AppUser[]> => (await axios.get<AppUser[]>(getApiUrl("/api/users"))).data,
   creditLimitPreview: () => get<CreditLimitPreview>("/settings/credit-limit-preview"),
+  /** Release 5.5 Part B: the switch "Credit limit decides what is due". */
+  creditLimitRule: () => get<CreditLimitRule>("/settings/credit-limit-rule"),
+  setCreditLimitRule: (change: { on: boolean; reason: string }) => put<CreditLimitRuleChange>("/settings/credit-limit-rule", change),
   /**
    * The server only says the key is missing when a bank-details request is made (503 encryption_unavailable), and
    * only while Vendors and bank details are on for this user. Reads one vendor's masked list; nothing is revealed

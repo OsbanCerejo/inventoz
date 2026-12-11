@@ -15,6 +15,7 @@ const { createCorrectionsRouter } = require("../corrections/router");
 const fieldCipher = require("../../../core/crypto/fieldCipher");
 const { createOldDataSetting, describeScope } = require("../flags/oldDataSetting");
 const { createCreditBucketPreview } = require("../ledger/creditBucketPreview");
+const { createLedger, createCreditLimitSwitch } = require("../ledger/public");
 
 const createRouter = ({ featureFlags, authority, sequelize, invoices = null, oldData = createOldDataSetting({ sequelize }) }) => {
   const router = express.Router();
@@ -100,8 +101,37 @@ const createRouter = ({ featureFlags, authority, sequelize, invoices = null, old
     }
   });
 
+  // The switch "Credit limit decides what is due" (CREDIT-BUCKET-PLAN.md, Part B): admin only, with a reason, in the
+  // settings history. Switching on runs the rule for every vendor with a credit limit, in the same transaction.
+  const creditSwitch = createCreditLimitSwitch({ sequelize, ledger: createLedger({ sequelize, authority }) });
+  router.get("/settings/credit-limit-rule", adminAuth, async (req, res, next) => {
+    try {
+      res.json(await creditSwitch.describe());
+    } catch (error) {
+      next(error);
+    }
+  });
+  router.put("/settings/credit-limit-rule", adminAuth, async (req, res, next) => {
+    try {
+      const { on, reason } = req.body || {};
+      res.json(await creditSwitch.set({ on, reason }, req.user));
+    } catch (error) {
+      next(error);
+    }
+  });
+  // Plan rule 10: a credit limit added, changed or cancelled reworks that vendor's dates the same day. The agreement
+  // is already saved; if the rule can't run now, the nightly run does it.
+  const onCreditFacilityChanged = async (vendorId, actor) => {
+    try {
+      return await creditSwitch.afterFacilityChange(vendorId, actor);
+    } catch (error) {
+      console.error(`Credit-limit rule after a credit limit change (vendor ${vendorId}) failed:`, error.message);
+      return null;
+    }
+  };
+
   // Work-package routers. Each checks its own flag area and permissions on every route (shared/access.js).
-  const deps = { featureFlags, authority, sequelize, oldData };
+  const deps = { featureFlags, authority, sequelize, oldData, onCreditFacilityChanged };
   router.use("/vendors", createVendorsRouter(deps));
   router.use("/documents", createDocumentsRouter(deps));
   router.use("/receiving", createReceivingRouter(deps));

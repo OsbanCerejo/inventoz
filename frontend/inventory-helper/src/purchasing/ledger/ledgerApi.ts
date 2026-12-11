@@ -20,6 +20,25 @@ import type {
 } from "./types";
 import type { Terms } from "../vendors/types";
 
+/** CB-7: "this invoice only (vendor asked)", with the reason. Only sent when ticked. */
+export interface PinChoice {
+  thisInvoiceOnly?: true;
+  pinReason?: string;
+}
+
+/** Where new money would go for a vendor the credit-limit rule covers (Release 5.5 Part B). */
+export type WhereMoneyGoes =
+  | { active: false }
+  | {
+      active: true;
+      limitCents: number;
+      /** Open invoices the rule covers (entered from Dec 1). Money put on any other stays where it is put. */
+      countedInvoiceIds: number[];
+      to: { invoiceId: number; invoiceNumber: string; amountCents: number; paidInFull: boolean }[];
+      /** What is left after every covered invoice is paid: kept as an advance or credit. */
+      leftCents: number;
+    };
+
 export interface InvoiceQuery {
   vendorId?: number | string;
   status?: string;
@@ -73,9 +92,13 @@ export const ledgerApi = {
 
   payments: (query: PaymentQuery) => get<TransactionList>(`/payments${qs({ ...query })}`),
   payment: (id: number) => get<TransactionDetail>(`/payments/${id}`),
-  recordPayment: (key: string, body: { vendorId: number; amountCents: number; date?: string; method: string; reference?: string; note?: string; allocations?: Allocation[] }) =>
-    post<{ transaction: Transaction; applications: unknown[] }>("/payments", body, withKey(key)),
-  allocate: (id: number, key: string, body: { date?: string; allocations: Allocation[] }) => post<Body>(`/payments/${id}/allocations`, body, withKey(key)),
+  recordPayment: (
+    key: string,
+    body: { vendorId: number; amountCents: number; date?: string; method: string; reference?: string; note?: string; allocations?: Allocation[] } & PinChoice
+  ) => post<{ transaction: Transaction; applications: unknown[] }>("/payments", body, withKey(key)),
+  allocate: (id: number, key: string, body: { date?: string; allocations: Allocation[] } & PinChoice) => post<Body>(`/payments/${id}/allocations`, body, withKey(key)),
+  /** For a vendor the credit-limit rule covers: where a payment or credit of this amount would go, oldest first. */
+  whereMoneyGoes: (vendorId: number, amountCents: number) => get<WhereMoneyGoes>(`/credit-limit/vendors/${vendorId}/where${qs({ amountCents })}`),
   reverse: (id: number, key: string, body: { mode: "failed" | "reversed"; reason: string; date?: string }) =>
     post<{ transaction: Transaction }>(`/payments/${id}/reverse`, body, withKey(key)),
   unapply: (applicationId: number, key: string, body: { mode: "effective_today" | "correct_history"; reason: string }) =>
@@ -88,7 +111,7 @@ export const ledgerApi = {
     post<{ transaction: Transaction; moved: { fromInvoiceNumber: string; toInvoiceNumber: string; amountCents: number; date: string } }>(`/payments/${id}/move`, body, withKey(key)),
   recordCredit: (
     key: string,
-    body: { vendorId: number; amountCents: number; date?: string; categoryCode: string; memoNumber?: string; reference?: string; note?: string; allocations?: Allocation[] }
+    body: { vendorId: number; amountCents: number; date?: string; categoryCode: string; memoNumber?: string; reference?: string; note?: string; allocations?: Allocation[] } & PinChoice
   ) => post<{ transaction: Transaction }>("/credits", body, withKey(key)),
   recordRefund: (key: string, body: { refundOfId: number; amountCents: number; date?: string; method: string; reference?: string; note?: string }) =>
     post<{ transaction: Transaction }>("/refunds", body, withKey(key)),

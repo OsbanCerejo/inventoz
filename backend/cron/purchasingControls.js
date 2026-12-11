@@ -17,8 +17,16 @@ const runOnce = async ({ sequelize, log = console, schema = () => require("../co
       return { skipped: "schema_not_current" };
     }
     // Loaded when the job runs, not when the server starts.
-    const { createControlRuns, createNightlyAlert } = require("../modules/purchasing").ledger;
+    const { createControlRuns, createNightlyAlert, createCreditLimitSwitch } = require("../modules/purchasing").ledger;
     const db = sequelize || require("../models").sequelize;
+    // The credit limit decides what is due (Release 5.5 Part B): first catch up what only the calendar changes (a
+    // credit limit that starts or expires today) and edits outside the ledger. Nothing while the switch is off; a
+    // vendor it can't do is logged and the checks still run.
+    try {
+      await createCreditLimitSwitch({ sequelize: db, log }).runAll();
+    } catch (error) {
+      log.error("Purchasing credit-limit nightly run error:", error.message);
+    }
     // A night that fails or can't run is emailed to PURCHASING_ALERT_EMAILS (nothing is sent when it is not set).
     return await createControlRuns({ sequelize: db, log, alert: alert || createNightlyAlert({ log }) }).runNightly();
   } catch (error) {

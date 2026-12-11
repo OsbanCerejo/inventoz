@@ -120,6 +120,12 @@ const createLedgerRouter = ({ featureFlags, authority, sequelize, oldData = null
   router.post("/invoices/:id/basis-date", g("invoices", "write", "payments", "record"), wrap((req) => ledger.syncBasisDate(input(req, { invoiceId: idParam(req) }), req.user)));
 
   // ---------- payments, credits, refunds, holds ----------
+  // For a vendor the credit-limit rule covers: where a payment or credit of this amount would go, oldest first (CB-1).
+  router.get(
+    "/credit-limit/vendors/:id/where",
+    g("payments", "read", "payments", "view"),
+    wrap((req) => ledger.whereMoneyGoes({ vendorId: idParam(req), amountCents: req.query.amountCents }))
+  );
   router.get("/payments", g("payments", "read", "payments", "view"), scoped((req, scope) => q.listTransactions(req.query, { scope })));
   router.get("/payments/:id", g("payments", "read", "payments", "view"), scoped((req, scope) => q.transactionDetail(idParam(req), { scope })));
   router.post(

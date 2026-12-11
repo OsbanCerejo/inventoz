@@ -124,7 +124,9 @@ const createInvoiceTrackerAdapter = ({ sequelize, authority, today = () => today
 
   const totalCentsOf = async (invoiceId, transaction) => (await invoiceTotals(sequelize, [invoiceId], transaction)).get(Number(invoiceId)) || 0;
 
-  const pay = async (l, { invoiceId, vendorId, amountCents, date, note, requestId }, actor) =>
+  // Credit-limit plan rule 4: a payment entered in the Invoice Tracker is for that invoice by nature, so it stays there
+  // even for a vendor whose money otherwise goes oldest first (the ledger keeps the reason only while that rule is on).
+  const pay = async (l, { invoiceId, vendorId, amountCents, date, note, requestId, markedPaid = false }, actor) =>
     l.recordPayment(
       {
         requestId,
@@ -134,6 +136,8 @@ const createInvoiceTrackerAdapter = ({ sequelize, authority, today = () => today
         reference: "Invoice Tracker",
         ...(note ? { note } : {}),
         allocations: [{ invoiceId, amountCents }],
+        thisInvoiceOnly: true,
+        pinReason: markedPaid ? "Marked paid in the Invoice Tracker" : "Entered in the Invoice Tracker",
       },
       actor
     );
@@ -178,7 +182,7 @@ const createInvoiceTrackerAdapter = ({ sequelize, authority, today = () => today
     const s = await summaryOf(invoiceId, transaction);
     const open = s ? s.openCents : 0;
     if (open <= 0) throw httpError(409, "Nothing is open on this invoice.", "nothing_open");
-    return pay(l, { invoiceId, vendorId: inv.vendorId, amountCents: open, date: paymentDate, note: "Marked paid in the Invoice Tracker", requestId: id }, actor);
+    return pay(l, { invoiceId, vendorId: inv.vendorId, amountCents: open, date: paymentDate, note: "Marked paid in the Invoice Tracker", requestId: id, markedPaid: true }, actor);
   };
 
   /** The four fields for an invoice with no balance, as the Invoice Tracker set them before the move. */
