@@ -25,7 +25,7 @@ const { mountInvoiceTracker, baseInvoice, setupWorld } = require("../../invoiceT
 const { createPaymentMove } = require("../../../modules/purchasing/ledger/public");
 const { createInvoiceEntryOpening } = require("../../../modules/purchasing/invoices/public");
 const openScript = require("../../../scripts/purchasing/open-invoice-entry");
-const { one, count, addTermsAgreement } = require("../ledger/support/fixtures");
+const { one, count, addTermsAgreement, createVendor } = require("../ledger/support/fixtures");
 
 let db;
 let sequelize;
@@ -273,6 +273,46 @@ test("archive and restore in Purchasing: refused with money on it (R4-3); withou
   assert.equal(restored.status, 200, JSON.stringify(restored.body));
   assert.equal(restored.body.invoice.isArchived, false);
   assert.equal((await call(world.admin, "POST", `/invoices/${inv.id}/restore`, { expectedUpdatedAt: restored.body.invoice.updatedAt })).status, 404);
+});
+
+test("Dec 12: the vendor gave no invoice number: one is made from the order date, the next free one for that vendor", async () => {
+  const add = (overrides) => call(world.admin, "POST", "/invoices", newInvoice({ invoiceNumber: undefined, noInvoiceNumber: true, orderDate: "2026-12-05", ...overrides }));
+  const first = await add({ invoiceNumber: "typed but not used" });
+  assert.equal(first.status, 201, JSON.stringify(first.body));
+  assert.equal(first.body.invoice.invoiceNumber, "NONUM-2026-12-05");
+  const ev = await one(sequelize, "SELECT afterJson FROM purchasingEvents WHERE action = 'invoice.created' AND invoiceId = :id", { id: first.body.invoice.id });
+  assert.equal(jsonOf(ev.afterJson).noVendorInvoiceNumber, true);
+  assert.equal(jsonOf(ev.afterJson).invoiceNumber, "NONUM-2026-12-05");
+
+  // The vendor's next one with that order date gets -2; an archived invoice's number still counts as taken.
+  const second = (await add()).body.invoice;
+  assert.equal(second.invoiceNumber, "NONUM-2026-12-05-2");
+  const archived = await call(world.admin, "POST", `/invoices/${second.id}/archive`, { expectedUpdatedAt: second.updatedAt, reason: "entered twice" });
+  assert.equal(archived.status, 200, JSON.stringify(archived.body));
+  assert.equal((await add()).body.invoice.invoiceNumber, "NONUM-2026-12-05-3");
+  // A number typed by hand that looks the same counts as well.
+  assert.equal((await call(world.admin, "POST", "/invoices", newInvoice({ invoiceNumber: "nonum-2026-12-05-4", orderDate: "2026-12-05" }))).status, 201);
+  assert.equal((await add()).body.invoice.invoiceNumber, "NONUM-2026-12-05-5");
+
+  // Another vendor, or another order date, starts again.
+  const other = await createVendor(sequelize, { name: "Harbor Glass Trading" });
+  assert.equal((await add({ vendorId: other })).body.invoice.invoiceNumber, "NONUM-2026-12-05");
+  assert.equal((await add({ orderDate: "2026-12-04" })).body.invoice.invoiceNumber, "NONUM-2026-12-04");
+
+  // Two people saving at the same moment get different numbers.
+  const both = await Promise.all([add({ orderDate: "2026-12-06" }), add({ orderDate: "2026-12-06" })]);
+  assert.deepEqual(both.map((r) => r.status), [201, 201], JSON.stringify(both.map((r) => r.body)));
+  assert.deepEqual(both.map((r) => r.body.invoice.invoiceNumber).sort(), ["NONUM-2026-12-06", "NONUM-2026-12-06-2"]);
+
+  // Without an order date there is nothing to make it from: the usual "required" answer.
+  const noDate = await add({ orderDate: "" });
+  assert.equal(noDate.status, 400);
+  assert.match(noDate.body.error, /Invoice Number, and Order Date are required/);
+  // Editing never makes a number: the flag is ignored and the number stays as it is.
+  const firstNow = (await call(world.admin, "GET", `/invoices/${first.body.invoice.id}/entry`)).body;
+  const edited = await call(world.admin, "PUT", `/invoices/${firstNow.id}`, { expectedUpdatedAt: firstNow.updatedAt, noInvoiceNumber: true, notes: "vendor sends no numbers" });
+  assert.equal(edited.status, 200, JSON.stringify(edited.body));
+  assert.equal(edited.body.invoice.invoiceNumber, "NONUM-2026-12-05");
 });
 
 test("Dec 11: changing the received date moves the due date of 'Net 15 from received date'; saving catches up an invoice changed before", async () => {

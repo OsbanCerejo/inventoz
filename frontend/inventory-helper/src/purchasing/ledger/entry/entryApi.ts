@@ -60,6 +60,8 @@ export interface EntryInvoice {
 export interface EntryBody {
   vendorId?: number;
   invoiceNumber?: string;
+  /** Adding only (Dec 12): the vendor gave no invoice number; the server makes NONUM-<order date>, -2, -3… */
+  noInvoiceNumber?: boolean;
   orderDate?: string;
   dueDate?: string | null;
   shipmentStatus?: string;

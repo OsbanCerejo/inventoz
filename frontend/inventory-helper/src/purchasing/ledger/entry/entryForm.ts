@@ -17,6 +17,8 @@ export interface LineDraft {
 export interface Draft {
   vendorId: number | null;
   invoiceNumber: string;
+  /** Only when adding (Dec 12): the vendor gave no invoice number, so the server makes one from the order date. */
+  noNumber: boolean;
   orderDate: string;
   /** Only when adding: the due date typed on the invoice, if any (after that, due dates are the schedule's). */
   dueDate: string;
@@ -52,6 +54,7 @@ const centsText = (cents: number): string => `${Math.floor(cents / 100)}.${Strin
 export const emptyDraft = (today: string): Draft => ({
   vendorId: null,
   invoiceNumber: "",
+  noNumber: false,
   orderDate: today,
   dueDate: "",
   shipmentStatus: "order_placed",
@@ -69,6 +72,7 @@ export const emptyDraft = (today: string): Draft => ({
 export const draftOf = (inv: EntryInvoice): Draft => ({
   vendorId: inv.vendorId,
   invoiceNumber: inv.invoiceNumber,
+  noNumber: false,
   orderDate: inv.orderDate ?? "",
   dueDate: inv.typedDueDate ?? "",
   shipmentStatus: inv.shipmentStatus,
@@ -105,6 +109,9 @@ export interface Checked {
   body: EntryBody | null;
 }
 
+/** Dec 12: the number the server makes for an invoice with no number (or the same ending in -2, -3… when taken). */
+export const madeUpNumber = (orderDate: string): string | null => (DATE.test(orderDate) ? `NONUM-${orderDate}` : null);
+
 /**
  * Checks the form and builds the whole body. Blank lines are left out. `billBefore` is the bill's total as loaded
  * (an edit; null when the invoice has none): changing it needs a reason, removing it isn't possible.
@@ -121,7 +128,8 @@ export const check = (d: Draft, { isNew, billBefore = null }: { isNew: boolean; 
     problems.billReason = `Say why the bill's total ${billBefore === null ? "is added" : "changed"} (${REASON_MIN} to ${REASON_MAX} characters).`;
   }
   if (!d.vendorId) problems.vendor = "Choose the vendor.";
-  if (!d.invoiceNumber.trim()) problems.invoiceNumber = "Enter the invoice number.";
+  const noNumber = isNew && d.noNumber;
+  if (!noNumber && !d.invoiceNumber.trim()) problems.invoiceNumber = "Enter the invoice number, or tick \"The vendor gave no invoice number\".";
   if (!DATE.test(d.orderDate)) problems.orderDate = "Enter the order date.";
   if (isNew && d.dueDate && !DATE.test(d.dueDate)) problems.dueDate = "Enter a full date, or leave it empty.";
   if (d.shipmentStatus === "received" && !DATE.test(d.receivedDate)) problems.receivedDate = "A received shipment needs the date it arrived.";
@@ -142,7 +150,7 @@ export const check = (d: Draft, { isNew, billBefore = null }: { isNew: boolean; 
   if (Object.keys(problems).length) return { problems, body: null };
   const body: EntryBody = {
     vendorId: d.vendorId as number,
-    invoiceNumber: d.invoiceNumber.trim(),
+    ...(noNumber ? { noInvoiceNumber: true } : { invoiceNumber: d.invoiceNumber.trim() }),
     orderDate: d.orderDate,
     shipmentStatus: d.shipmentStatus,
     itemCheckStatus: d.itemCheckStatus,

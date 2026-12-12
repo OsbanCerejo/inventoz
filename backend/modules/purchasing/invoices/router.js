@@ -139,7 +139,10 @@ const createInvoiceEntryRouter = ({ featureFlags, invoices, oldData = null }) =>
     "/invoices",
     g("write", "invoices", "create"),
     wrap(async (req, res) => {
-      const { invoiceId } = await invoices.create(toServiceBody(bodyOf(req)), req.user, SOURCE);
+      const body = bodyOf(req);
+      // Dec 12: "The vendor gave no invoice number": the number is made from the order date (new invoices only).
+      const noNumber = body.noInvoiceNumber === true ? { noInvoiceNumber: true } : {};
+      const { invoiceId } = await invoices.create({ ...toServiceBody(body), ...noNumber }, req.user, SOURCE);
       res.status(201);
       return { invoice: await invoices.view(invoiceId) };
     })

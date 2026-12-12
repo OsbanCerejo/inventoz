@@ -6,7 +6,7 @@
 // When the due date typed on a new invoice and the vendor's terms give different dates, the server refuses the first
 // save with both dates (decision R2-4); the form then asks which one the schedule uses and sends the answer.
 import { useCallback, useEffect, useRef, useState } from "react";
-import { Alert, Box, Button, FormControlLabel, IconButton, Radio, RadioGroup, TextField, Typography } from "@mui/material";
+import { Alert, Box, Button, Checkbox, FormControlLabel, IconButton, Radio, RadioGroup, TextField, Typography } from "@mui/material";
 import AddIcon from "@mui/icons-material/Add";
 import DeleteOutlineIcon from "@mui/icons-material/DeleteOutline";
 import { SideDrawer, formatCents, tokens } from "../../ui";
@@ -26,6 +26,7 @@ import {
   emptyDraft,
   lineTotalCents,
   listWords,
+  madeUpNumber,
   newLine,
   totals,
   type Draft,
@@ -224,7 +225,28 @@ export function InvoiceFormDrawer({
               helperText={problem("vendor") ?? (loaded?.vendorStatus === "inactive" ? "This vendor is inactive. Choose an active vendor to save." : undefined)}
             />
           </Box>
-          <TextInput label="Invoice number" required value={draft.invoiceNumber} onChange={(v) => set({ invoiceNumber: v })} error={Boolean(problem("invoiceNumber"))} helperText={problem("invoiceNumber")} inputProps={{ maxLength: 255 }} />
+          <Box>
+            {isNew && draft.noNumber ? (
+              // Dec 12: the server makes the number; what was typed is kept in case the box is unticked.
+              <TextInput
+                label="Invoice number"
+                value={madeUpNumber(draft.orderDate) ?? "From the order date"}
+                onChange={() => undefined}
+                disabled
+                helperText="Made when you save. If this vendor already has one with this order date, it ends in -2, -3 and so on."
+                inputProps={{ "data-testid": "made-up-number" }}
+              />
+            ) : (
+              <TextInput label="Invoice number" required value={draft.invoiceNumber} onChange={(v) => set({ invoiceNumber: v })} error={Boolean(problem("invoiceNumber"))} helperText={problem("invoiceNumber")} inputProps={{ maxLength: 255 }} />
+            )}
+            {isNew && (
+              <FormControlLabel
+                sx={{ mt: 0.5 }}
+                control={<Checkbox size="small" checked={draft.noNumber} onChange={(e) => set({ noNumber: e.target.checked })} />}
+                label={<Typography variant="body2">The vendor gave no invoice number</Typography>}
+              />
+            )}
+          </Box>
           <DateInput label="Order date" required value={draft.orderDate} onChange={(v) => set({ orderDate: v })} error={Boolean(problem("orderDate"))} helperText={problem("orderDate")} />
           {isNew ? (
             <DateInput

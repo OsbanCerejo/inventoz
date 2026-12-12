@@ -342,3 +342,48 @@ test("R2-4 in Purchasing's form: a typed due date that differs from the vendor's
   assert.deepEqual(detail.obligations.filter((o) => o.status !== "superseded").map((o) => [o.dueDate, o.amountCents]), [["2027-01-20", 3000]]);
   assert.equal(detail.dueDateChoice ?? null, null, "nothing left to choose");
 });
+
+test("Dec 12: the vendor gave no invoice number: ticking the box shows the number that will be made, and saving makes it", async () => {
+  await page.goto(`${stack.appUrl}/purchasing/invoices`);
+  await page.waitForText("LPS-1001");
+  await page.clickText("New invoice", { exact: true });
+  await page.waitFor(`!!document.querySelector(${js(P.DRAWER)}) && document.querySelector(${js(P.DRAWER)}).innerText.includes("Add invoice")`, { label: "the form" });
+  await P.pickVendorIn(page, P.DRAWER, "Vendor", VENDOR);
+  await P.fillIn(page, P.DRAWER, "Invoice number", "typed first");
+  await P.fillIn(page, P.DRAWER, "Order date", "2026-12-11");
+  await page.clickText("The vendor gave no invoice number", { exact: true });
+  await page.waitFor("(document.querySelector('[data-testid=made-up-number]') || {}).value === 'NONUM-2026-12-11'", { label: "the number that will be made" });
+  await page.waitForText("Made when you save. If this vendor already has one with this order date, it ends in -2, -3 and so on.");
+  await P.fillIn(page, LINE(1), "Line 1 SKU", "E2E-ROSE-100");
+  await P.fillIn(page, LINE(1), "Unit price", "30");
+  await P.fillIn(page, P.DRAWER, "Invoice total (from the bill)", "30");
+  assert.ok((await page.horizontalOverflow()) <= 1, "no sideways scroll");
+  await shot("no-invoice-number-form");
+  await P.clickIn(page, P.DRAWER, "Add invoice");
+  await page.waitFor("/^\\/purchasing\\/invoices\\/\\d+$/.test(location.pathname)", { label: "the new invoice's page" });
+  await page.waitForText("Invoice NONUM-2026-12-11");
+  const id = Number(await page.evaluate("location.pathname.split('/').pop()"));
+  assert.equal((await entry(id)).invoiceNumber, "NONUM-2026-12-11");
+  assert.equal((await admin.app("GET", `/invoice-tracker/${id}`)).invoiceNumber, "NONUM-2026-12-11", "the same number in the Invoice Tracker");
+
+  // The vendor's next one with that order date: -2. Unticking gives the typed number back, and it is needed again.
+  await page.goto(`${stack.appUrl}/purchasing/invoices`);
+  await page.waitForText("NONUM-2026-12-11");
+  await page.clickText("New invoice", { exact: true });
+  await page.waitFor(`!!document.querySelector(${js(P.DRAWER)}) && document.querySelector(${js(P.DRAWER)}).innerText.includes("Add invoice")`, { label: "the form" });
+  await P.pickVendorIn(page, P.DRAWER, "Vendor", VENDOR);
+  await P.fillIn(page, P.DRAWER, "Order date", "2026-12-11");
+  await page.clickText("The vendor gave no invoice number", { exact: true });
+  await page.waitFor("!!document.querySelector('[data-testid=made-up-number]')", { label: "ticked" });
+  await page.clickText("The vendor gave no invoice number", { exact: true });
+  await page.waitFor("!document.querySelector('[data-testid=made-up-number]')", { label: "unticked" });
+  await P.fillIn(page, LINE(1), "Line 1 SKU", "E2E-ROSE-100");
+  await P.fillIn(page, LINE(1), "Unit price", "30");
+  await P.fillIn(page, P.DRAWER, "Invoice total (from the bill)", "30");
+  await P.clickIn(page, P.DRAWER, "Add invoice");
+  await page.waitForText('Enter the invoice number, or tick "The vendor gave no invoice number".');
+  await page.clickText("The vendor gave no invoice number", { exact: true });
+  await P.clickIn(page, P.DRAWER, "Add invoice");
+  await page.waitFor("/^\\/purchasing\\/invoices\\/\\d+$/.test(location.pathname)", { label: "the second invoice's page" });
+  await page.waitForText("Invoice NONUM-2026-12-11-2");
+});

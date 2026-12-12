@@ -4,7 +4,7 @@
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { billComparison, changesFrom, check, draftOf, emptyDraft, listWords, lockedChanges, newLine, totals, type Draft } from "../../src/purchasing/ledger/entry/entryForm.ts";
+import { billComparison, changesFrom, check, draftOf, emptyDraft, listWords, lockedChanges, madeUpNumber, newLine, totals, type Draft } from "../../src/purchasing/ledger/entry/entryForm.ts";
 import type { EntryInvoice } from "../../src/purchasing/ledger/entry/entryApi.ts";
 
 const loaded: EntryInvoice = {
@@ -86,6 +86,22 @@ test("what must be fixed: vendor, number, date, a received date, amounts, and ea
   assert.deepEqual(Object.keys(problems).filter((k) => !k.startsWith("line:")).sort(), ["billTotal", "invoiceNumber", "orderDate", "receivedDate", "shipping", "vendor"]);
   const lineProblems = Object.entries(problems).filter(([k]) => k.startsWith("line:")).map(([k]) => k.split(":")[2]).sort();
   assert.deepEqual(lineProblems, ["price", "quantity", "sku"]);
+});
+
+test("Dec 12: the vendor gave no invoice number: no number needed, the server is asked to make one (adding only)", () => {
+  const ticked = check({ ...filled(), invoiceNumber: "", noNumber: true }, { isNew: true });
+  assert.deepEqual(ticked.problems, {});
+  assert.equal(ticked.body?.noInvoiceNumber, true);
+  assert.equal("invoiceNumber" in (ticked.body ?? {}), false, "a number typed before ticking is not sent");
+  assert.equal(check({ ...filled(), noNumber: true }, { isNew: true }).body?.invoiceNumber, undefined);
+  const missing = check({ ...filled(), invoiceNumber: " " }, { isNew: true });
+  assert.equal(missing.problems.invoiceNumber, 'Enter the invoice number, or tick "The vendor gave no invoice number".');
+  // An edit never asks for a made-up number.
+  const edit = check({ ...draftOf(loaded), noNumber: true }, { isNew: false, billBefore: loaded.billTotalCents });
+  assert.equal(edit.body?.noInvoiceNumber, undefined);
+  assert.equal(edit.body?.invoiceNumber, loaded.invoiceNumber);
+  assert.equal(madeUpNumber("2026-12-11"), "NONUM-2026-12-11");
+  assert.equal(madeUpNumber(""), null);
 });
 
 test("an edit sends only what changed, with the save stamp; nothing changed sends nothing", () => {

@@ -29,6 +29,8 @@ const OPEN_WRITE_TYPE = "invoice.header_lines";
 const SOURCES = ["invoice_tracker", "purchasing"];
 const PAYMENT_KEYS = ["paymentStatus", "paymentDueBy", "paymentDate", "partialPaymentAmount"];
 const DATE = /^\d{4}-\d{2}-\d{2}$/;
+/** Dec 12: the start of a number made for an invoice the vendor gave no number for (madeUpNumber). */
+const NO_NUMBER_PREFIX = "NONUM-";
 
 const LOCKED_LABELS = {
   vendor: "vendor",
@@ -296,6 +298,32 @@ const createInvoiceService = ({ sequelize, models, adapter, vendorService }) => 
 
   // ---------------------------------------------------------------- create
 
+  /**
+   * Dec 12: "The vendor gave no invoice number" (Purchasing's form, new invoices only). The number is made from the
+   * order date: NONUM-2026-12-11, then NONUM-2026-12-11-2, -3… for the vendor's next ones with that order date.
+   * Numbers on archived invoices count as taken too, so restoring one never clashes. The vendor's row is locked first
+   * (the ledger's lock order, ADR 003), so two people saving at once get different numbers: the second waits, then
+   * sees the first one's number (READ COMMITTED, the level once payments are in the ledger).
+   */
+  const madeUpNumber = async ({ vendorId, vendorName, orderDate, transaction }) => {
+    const base = `${NO_NUMBER_PREFIX}${orderDate}`;
+    if (vendorId) await q("SELECT id FROM invoiceTrackerVendors WHERE id = :vendorId FOR UPDATE", { vendorId }, transaction);
+    const rows = await q(
+      `SELECT invoiceNumber FROM invoiceTrackerInvoices
+        WHERE ${vendorId ? "vendorId = :vendorId" : "vendorName = :vendorName"} AND (invoiceNumber = :base OR invoiceNumber LIKE :like)`,
+      { vendorId, vendorName, base, like: `${base}-%` },
+      transaction
+    );
+    const taken = new Set(rows.map((r) => String(r.invoiceNumber).trim().toUpperCase()));
+    let n = 1;
+    let number = base;
+    while (taken.has(number)) {
+      n += 1;
+      number = `${base}-${n}`;
+    }
+    return number;
+  };
+
   const create = async (body, actor, options = {}) => {
     const source = sourceOf(options);
     return inTransaction(async (transaction, moved) => {
@@ -329,6 +357,12 @@ const createInvoiceService = ({ sequelize, models, adapter, vendorService }) => 
         transaction,
       });
       if (opened) await vendorService.assertVendorUsable(vendor.vendorId, { transaction });
+
+      // Dec 12: the vendor gave no invoice number, so one is made from the order date (a typed one is not used).
+      const noNumber = source === "purchasing" && input.noInvoiceNumber === true;
+      if (noNumber && DATE.test(h.orderDate || "")) {
+        h.invoiceNumber = await madeUpNumber({ vendorId: vendor.vendorId, vendorName: vendor.vendorName, orderDate: h.orderDate, transaction });
+      }
 
       const validationError = R.validateHeaderFields({
         vendorId: vendor.vendorId,
@@ -437,7 +471,12 @@ const createInvoiceService = ({ sequelize, models, adapter, vendorService }) => 
           action: "invoice.created",
           invoiceId: invoice.id,
           vendorId: vendor.vendorId,
-          after: { ...snapshotOf(invoice, items), ...(billCents !== null ? { billTotal: (billCents / 100).toFixed(2) } : {}), source },
+          after: {
+            ...snapshotOf(invoice, items),
+            ...(billCents !== null ? { billTotal: (billCents / 100).toFixed(2) } : {}),
+            ...(noNumber ? { noVendorInvoiceNumber: true } : {}),
+            source,
+          },
         });
       }
       return { invoiceId: invoice.id };
