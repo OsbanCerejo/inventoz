@@ -1,7 +1,11 @@
 const express = require('express');
 const router = express.Router();
 const { User, UserSession, Logs } = require('../models');
-const { auth } = require('../middleware/auth');
+const { auth, requireRecentMfa } = require('../middleware/auth');
+const { securityStore } = require('../core/security/store');
+const { mfaService } = require('../core/security/mfaService');
+const { securityAudit } = require('../core/security/audit');
+const { getClientIp } = require('../utils/requestContext');
 const { checkPermission } = require('../middleware/permissions');
 const PermissionService = require('../Services/PermissionService');
 const UserSessionService = require('../Services/UserSessionService');
@@ -18,6 +22,10 @@ const ACTIVE_SESSION_WINDOW_MINUTES = Number(process.env.ACTIVE_SESSION_WINDOW_M
 // - the last active admin can't be demoted, deactivated or deleted;
 // - a new password or a deactivation ends every session of that person at once;
 // - every change is written to Logs (never a password).
+// Checkpoint 1 (design sections 4c, 6 and 9):
+// - nobody but the owner changes the owner's account, ends the owner's sessions or resets anyone's two-step sign-in;
+// - people who use two-step sign-in confirm it within the last 10 minutes before changing anyone's access;
+// - every change is also written to the security history.
 // ---------------------------------------------------------------------------------------------------------------
 const VALID_ROLES = ['admin', 'listing', 'packing', 'warehouse_l1', 'warehouse_l2', 'accounts'];
 const isAdmin = (user) => user?.role === 'admin';
@@ -30,8 +38,15 @@ const isLastActiveAdmin = async (target) => {
   return activeAdmins <= 1;
 };
 
-const writeUserLog = (req, action, target, metaData = {}) =>
-  Logs.create({
+const writeUserLog = (req, action, target, metaData = {}) => {
+  securityAudit().note({
+    event: `user_${action}`,
+    actor: { userId: req.user?.id, sessionId: req.sessionId },
+    target: { type: 'user', id: target.id },
+    details: { targetUser: { id: target.id, username: target.username, role: target.role }, ...metaData },
+    ip: getClientIp(req),
+  });
+  return Logs.create({
     timestamp: new Date().toISOString(),
     type: 'User',
     action,
@@ -44,6 +59,17 @@ const writeUserLog = (req, action, target, metaData = {}) =>
       ...metaData,
     },
   }).catch((error) => console.error('User change log failed:', error.message));
+};
+
+/** Refuses (and returns false) when the target is the owner and the person acting isn't. */
+const ownerGuard = async (req, res, target) => {
+  const targetSecurity = await securityStore().securityOf(target.id);
+  if (targetSecurity.isOwner && !(req.security && req.security.isOwner)) {
+    refuse(res, "Only the owner can change the owner's account.");
+    return false;
+  }
+  return true;
+};
 
 /** Ends every session of a user now: raises tokenVersion (old tokens stop working) and closes the session rows. */
 const endAllSessions = async (userId) => {
@@ -88,7 +114,19 @@ router.get('/', auth, checkPermission('users', 'view'), async (req, res) => {
       order: [['createdAt', 'DESC']]
     });
 
-    res.json(users);
+    const security = await securityStore().securityOfMany(users.map((u) => u.id));
+    const out = [];
+    for (const u of users) {
+      const sec = security.get(Number(u.id)) || { isOwner: false, mfaEnabled: false };
+      out.push({
+        ...u.toJSON(),
+        isOwner: sec.isOwner,
+        mfaEnabled: sec.mfaEnabled,
+        // eslint-disable-next-line no-await-in-loop
+        mfaRequired: u.isActive ? await mfaService().isRequired(u, sec) : false,
+      });
+    }
+    res.json(out);
   } catch (error) {
     console.error('Get users error:', error);
     res.status(500).json({ 
@@ -138,7 +176,7 @@ router.get('/:id/permissions', auth, checkPermission('users', 'view'), async (re
   }
 });
 
-router.put('/:id/permissions', auth, checkPermission('users', 'edit'), async (req, res) => {
+router.put('/:id/permissions', auth, checkPermission('users', 'edit'), requireRecentMfa, async (req, res) => {
   try {
     const userId = Number(req.params.id);
     if (!Number.isInteger(userId) || userId <= 0) {
@@ -311,7 +349,7 @@ router.get('/sessions/user/:id', auth, checkPermission('users', 'view'), async (
 });
 
 // End one session now (users edit). Its access token stops working on the next request.
-router.post('/sessions/:sessionId/end', auth, checkPermission('users', 'edit'), async (req, res) => {
+router.post('/sessions/:sessionId/end', auth, checkPermission('users', 'edit'), requireRecentMfa, async (req, res) => {
   try {
     const session = await UserSession.findOne({ where: { sessionId: String(req.params.sessionId || '') } });
     if (!session) return res.status(404).json({ error: 'Session not found' });
@@ -319,6 +357,7 @@ router.post('/sessions/:sessionId/end', auth, checkPermission('users', 'edit'), 
     if (owner && isAdmin(owner) && !isAdmin(req.user) && !sameUser(owner, req.user)) {
       return refuse(res, "Only an admin can end an admin's session.");
     }
+    if (owner && !sameUser(owner, req.user) && !(await ownerGuard(req, res, owner))) return undefined;
     const ended = await UserSessionService.closeSession(session.sessionId);
     if (owner) await writeUserLog(req, 'session_end', owner, { endedSessionId: session.sessionId, ended });
     return res.json({ ended: ended > 0 });
@@ -329,7 +368,7 @@ router.post('/sessions/:sessionId/end', auth, checkPermission('users', 'edit'), 
 });
 
 // End every session of one person now (users edit), on every device.
-router.post('/:id/sessions/end-all', auth, checkPermission('users', 'edit'), async (req, res) => {
+router.post('/:id/sessions/end-all', auth, checkPermission('users', 'edit'), requireRecentMfa, async (req, res) => {
   try {
     const userId = Number(req.params.id);
     if (!Number.isInteger(userId) || userId <= 0) return res.status(400).json({ error: 'Invalid user id' });
@@ -338,6 +377,7 @@ router.post('/:id/sessions/end-all', auth, checkPermission('users', 'edit'), asy
     if (isAdmin(user) && !isAdmin(req.user) && !sameUser(user, req.user)) {
       return refuse(res, "Only an admin can end an admin's sessions.");
     }
+    if (!sameUser(user, req.user) && !(await ownerGuard(req, res, user))) return undefined;
     const ended = await endAllSessions(user.id);
     await writeUserLog(req, 'sessions_end_all', user, { ended });
     return res.json({ ended });
@@ -370,7 +410,7 @@ router.get('/:id', auth, checkPermission('users', 'view'), async (req, res) => {
 });
 
 // Create new user (users permission required)
-router.post('/', auth, checkPermission('users', 'create'), async (req, res) => {
+router.post('/', auth, checkPermission('users', 'create'), requireRecentMfa, async (req, res) => {
   try {
     const { name, username, email, password, role } = req.body;
 
@@ -439,7 +479,7 @@ router.post('/', auth, checkPermission('users', 'create'), async (req, res) => {
 });
 
 // Update user (users permission required)
-router.put('/:id', auth, checkPermission('users', 'edit'), async (req, res) => {
+router.put('/:id', auth, checkPermission('users', 'edit'), requireRecentMfa, async (req, res) => {
   try {
     const { name, username, email, password, role, isActive } = req.body;
     const userId = req.params.id;
@@ -463,6 +503,7 @@ router.put('/:id', auth, checkPermission('users', 'edit'), async (req, res) => {
     if (isAdmin(user) && !isAdmin(req.user)) {
       return refuse(res, "Only an admin can change an admin's account.");
     }
+    if (!sameUser(user, req.user) && !(await ownerGuard(req, res, user))) return undefined;
     if (roleChanges && sameUser(user, req.user)) {
       return refuse(res, "You can't change your own role. Ask an admin.");
     }
@@ -546,7 +587,7 @@ router.put('/:id', auth, checkPermission('users', 'edit'), async (req, res) => {
 });
 
 // Delete user (users permission required)
-router.delete('/:id', auth, checkPermission('users', 'delete'), async (req, res) => {
+router.delete('/:id', auth, checkPermission('users', 'delete'), requireRecentMfa, async (req, res) => {
   try {
     const userId = req.params.id;
 
@@ -566,6 +607,7 @@ router.delete('/:id', auth, checkPermission('users', 'delete'), async (req, res)
     if (isAdmin(user) && !isAdmin(req.user)) {
       return refuse(res, 'Only an admin can delete an admin account.');
     }
+    if (!(await ownerGuard(req, res, user))) return undefined;
     if (await isLastActiveAdmin(user)) {
       return refuse(res, 'This is the last active admin. Make someone else an admin first.', 400);
     }
@@ -587,7 +629,7 @@ router.delete('/:id', auth, checkPermission('users', 'delete'), async (req, res)
 });
 
 // Toggle user active status (users permission required)
-router.patch('/:id/toggle-status', auth, checkPermission('users', 'edit'), async (req, res) => {
+router.patch('/:id/toggle-status', auth, checkPermission('users', 'edit'), requireRecentMfa, async (req, res) => {
   try {
     const userId = req.params.id;
 
@@ -607,6 +649,7 @@ router.patch('/:id/toggle-status', auth, checkPermission('users', 'edit'), async
     if (isAdmin(user) && !isAdmin(req.user)) {
       return refuse(res, "Only an admin can change an admin's account.");
     }
+    if (!(await ownerGuard(req, res, user))) return undefined;
     if (user.isActive && (await isLastActiveAdmin(user))) {
       return refuse(res, 'This is the last active admin. Make someone else an admin first.', 400);
     }
@@ -629,6 +672,29 @@ router.patch('/:id/toggle-status', auth, checkPermission('users', 'edit'), async
     res.status(500).json({ 
       error: 'Failed to toggle user status. Please try again.' 
     });
+  }
+});
+
+// The owner resets someone's two-step sign-in (lost phone and key): their keys, apps and backup codes are removed and
+// all their sessions end; they set it up again at their next sign-in. Only the owner, so nobody can take over an
+// account by resetting both its password and its second step.
+router.post('/:id/mfa/reset', auth, requireRecentMfa, async (req, res) => {
+  try {
+    if (!(req.security && req.security.isOwner)) {
+      return refuse(res, "Only the owner can reset someone's two-step sign-in.");
+    }
+    const userId = Number(req.params.id);
+    if (!Number.isInteger(userId) || userId <= 0) return res.status(400).json({ error: 'Invalid user id' });
+    if (userId === Number(req.user.id)) {
+      return refuse(res, 'Change your own keys and apps on your Security page.', 400);
+    }
+    const target = await User.findByPk(userId, { attributes: ['id', 'username', 'email', 'role'] });
+    if (!target) return res.status(404).json({ error: 'User not found' });
+    await mfaService().resetForUser({ actor: req.user, actorSessionId: req.sessionId, ip: getClientIp(req), target });
+    return res.json({ reset: true });
+  } catch (error) {
+    console.error('Reset two-step sign-in error:', error && error.message);
+    return res.status(500).json({ error: "Failed to reset two-step sign-in. Please try again." });
   }
 });
 

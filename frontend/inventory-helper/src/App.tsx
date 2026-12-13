@@ -36,6 +36,8 @@ import LabelGenerator from "./pages/LabelGenerator";
 import CustomerService from "./pages/CustomerService";
 import InvoiceTracker from "./pages/InvoiceTracker";
 import Login from "./pages/Login";
+import { LoginSetup, LoginVerify } from "./pages/LoginSecondStep";
+import AccountSecurity from "./pages/AccountSecurity";
 import InventoryChecklist from "./pages/InventoryChecklist";
 import DailyChecklist from "./pages/DailyChecklist";
 import Brands from "./pages/Brands";
@@ -148,7 +150,7 @@ function BuildUpdateBanner() {
 }
 
 function AppContent() {
-  const { isAuthenticated, isLoading } = useAuth();
+  const { isAuthenticated, isLoading, mfaPending } = useAuth();
 
   // Show loading spinner while permissions are being fetched
   if (isLoading) {
@@ -167,11 +169,21 @@ function AppContent() {
   return (
     <div className="app-container">
       <Router>
-        {isAuthenticated && <NavBar />}
+        {isAuthenticated && !mfaPending && <NavBar />}
         <BuildUpdateBanner />
         <div className="main-content">
           <Routes>
             <Route path="/login" element={<Login />} />
+            <Route path="/login/verify" element={<LoginVerify />} />
+            <Route path="/login/setup" element={<LoginSetup />} />
+            <Route
+              path="/account/security"
+              element={
+                <ProtectedRoute>
+                  <AccountSecurity />
+                </ProtectedRoute>
+              }
+            />
             <Route
               path="/"
               element={

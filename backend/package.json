@@ -17,6 +17,7 @@
   "author": "",
   "license": "ISC",
   "dependencies": {
+    "@simplewebauthn/server": "13.3.3",
     "axios": "^1.6.8",
     "bcryptjs": "^2.4.3",
     "cors": "^2.8.5",
@@ -29,6 +30,7 @@
     "mysql2": "^3.9.7",
     "node-cron": "^3.0.3",
     "nodemailer": "^7.0.12",
+    "otpauth": "9.6.0",
     "sequelize": "^6.37.3",
     "sequelize-cli": "^6.6.2",
     "xlsx": "^0.18.5"

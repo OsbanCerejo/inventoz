@@ -5,7 +5,8 @@ import {
   Delete as DeleteIcon,
   People as PeopleIcon,
   Security as SecurityIcon,
-  NotificationsOutlined as NotifIcon
+  NotificationsOutlined as NotifIcon,
+  LockReset as LockResetIcon
 } from '@mui/icons-material';
 import {
   Table,
@@ -32,6 +33,9 @@ interface UserListProps {
   onEditPermissions: (user: User) => void;
   onEditNotificationSettings: (user: User) => void;
   currentUserId?: number;
+  /** The person looking is the owner: only they see "Reset two-step sign-in", and only they can change the owner. */
+  currentUserIsOwner?: boolean;
+  onResetMfa?: (user: User) => void;
 }
 
 // UserList component for displaying users in a table format
@@ -41,8 +45,22 @@ const UserList: React.FC<UserListProps> = ({
   onDelete,
   onEditPermissions,
   onEditNotificationSettings,
-  currentUserId
+  currentUserId,
+  currentUserIsOwner = false,
+  onResetMfa
 }) => {
+  const twoStep = (user: User) => {
+    if (user.mfaEnabled) return <Chip label="On" size="small" color="success" variant="outlined" />;
+    if (user.mfaRequired) {
+      return (
+        <Tooltip title="This person's access needs two-step sign-in. They'll be asked to set it up at their next sign-in once it is required.">
+          <Chip label="Off: needed" size="small" color="warning" />
+        </Tooltip>
+      );
+    }
+    return <Chip label="Off" size="small" variant="outlined" />;
+  };
+
   const getRoleDisplayName = (role: User['role']) => {
     switch (role) {
       case 'admin':
@@ -114,6 +132,7 @@ const UserList: React.FC<UserListProps> = ({
                   <TableCell><strong>Username</strong></TableCell>
                   <TableCell><strong>Email</strong></TableCell>
                   <TableCell><strong>Role</strong></TableCell>
+                  <TableCell><strong>Two-step sign-in</strong></TableCell>
                   <TableCell><strong>Created</strong></TableCell>
                   <TableCell><strong>Actions</strong></TableCell>
                 </TableRow>
@@ -134,6 +153,9 @@ const UserList: React.FC<UserListProps> = ({
                         {user.id === currentUserId && (
                           <Chip label="You" size="small" color="info" />
                         )}
+                        {user.isOwner && (
+                          <Chip label="Owner" size="small" color="secondary" />
+                        )}
                       </Box>
                     </TableCell>
                     <TableCell>
@@ -148,6 +170,7 @@ const UserList: React.FC<UserListProps> = ({
                         size="small"
                       />
                     </TableCell>
+                    <TableCell>{twoStep(user)}</TableCell>
                     <TableCell>
                       <Typography variant="body2" color="text.secondary">
                         {user.createdAt ? formatDate(user.createdAt) : 'N/A'}
@@ -155,6 +178,12 @@ const UserList: React.FC<UserListProps> = ({
                     </TableCell>
                     <TableCell>
                       <Box display="flex" gap={0.5}>
+                        {user.isOwner && !currentUserIsOwner ? (
+                          <Typography variant="body2" color="text.secondary">
+                            Only the owner changes this account
+                          </Typography>
+                        ) : (
+                        <>
                         <Tooltip title="Edit User">
                           <IconButton
                             size="small"
@@ -185,6 +214,13 @@ const UserList: React.FC<UserListProps> = ({
                           </IconButton>
                         </Tooltip>
                         
+                        {currentUserIsOwner && onResetMfa && user.id !== currentUserId && user.mfaEnabled && (
+                          <Tooltip title="Reset two-step sign-in (lost key or phone)">
+                            <IconButton size="small" color="warning" onClick={() => onResetMfa(user)}>
+                              <LockResetIcon fontSize="small" />
+                            </IconButton>
+                          </Tooltip>
+                        )}
                         {user.id !== currentUserId && (
                           <>
                             <Tooltip title="Delete User">
@@ -197,6 +233,8 @@ const UserList: React.FC<UserListProps> = ({
                               </IconButton>
                             </Tooltip>
                           </>
+                        )}
+                        </>
                         )}
                       </Box>
                     </TableCell>

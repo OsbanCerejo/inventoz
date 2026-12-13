@@ -7,6 +7,7 @@ import {
   TableHead, TableRow, Tabs, TextField, Typography,
 } from "@mui/material";
 import { getApiUrl } from "../config/api";
+import { useAuth } from "../context/AuthContext";
 
 // ─── Types ───────────────────────────────────────────────────────────────────
 
@@ -211,10 +212,9 @@ export default function TikTokSortingAnalytics() {
     ...(selectedShowId ? { showId: selectedShowId } : {}),
   }), [from, to, selectedSorterId, selectedShowId]);
 
-  const headers = useMemo(() => {
-    const token = localStorage.getItem("token");
-    return token ? { Authorization: `Bearer ${token}` } : {};
-  }, []);
+  // The access token is kept in memory only (checkpoint 1), so it comes from the sign-in state, not the browser storage.
+  const { token } = useAuth();
+  const headers = useMemo(() => (token ? { Authorization: `Bearer ${token}` } : {}), [token]);
 
   useEffect(() => {
     const run = async () => {

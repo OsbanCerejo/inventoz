@@ -15,6 +15,8 @@ const invoiceTrackerPaymentReminderCron = require("./cron/invoiceTrackerPaymentR
 const customerServiceOverdueCron = require("./cron/customerServiceOverdue");
 const tiktokAnalyticsSummaryCron = require("./cron/tiktokAnalyticsSummary");
 const purchasingControlsCron = require("./cron/purchasingControls");
+// Security history: nightly check that no entry was edited or removed (checkpoint 1).
+const securityHistoryCheckCron = require("./cron/securityHistoryCheck");
 const tiktokAnalyticsSummary = require("./Services/TikTokAnalyticsSummary");
 const { aggregateSalesSummary } = require("./cron/salesSummary");
 const path = require("path");
@@ -33,19 +35,8 @@ const validateCriticalEnv = () => {
 validateCriticalEnv();
 
 // CORS configuration for allowed domains
-const envOrigins = String(process.env.CORS_ORIGIN || "")
-  .split(",")
-  .map((origin) => origin.trim())
-  .filter(Boolean);
-
-const allowedOrigins = [
-  'http://localhost:3000',
-  'http://localhost:5173',
-  'https://inventoz-frontend.lprpnx.easypanel.host',
-  'https://inventoz-backend.lprpnx.easypanel.host',
-  'https://orders.hbadeals.com',
-  ...envOrigins,
-];
+// The list lives in utils/allowedOrigins.js (the sign-in routes check the staff-app part of it too).
+const allowedOrigins = require("./utils/allowedOrigins").allowedOrigins();
 
 const allowedOriginSet = new Set(allowedOrigins);
 

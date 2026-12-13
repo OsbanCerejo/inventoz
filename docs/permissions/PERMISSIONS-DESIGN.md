@@ -1,8 +1,9 @@
 # Users and permissions: the revised design
 
 Written Dec 13, 2026, from the owner's review of `PERMISSIONS-PROPOSAL.md` (Dec 12). Phase 0 (the security fixes) is
-built on branch `security/phase0`, see `docs/security/PHASE0-DEPLOY.md`. Nothing below is built yet: each checkpoint
-starts only after the owner confirms its decisions.
+built on branch `security/phase0`, see `docs/security/PHASE0-DEPLOY.md`. Checkpoint 1 (history, two-step sign-in,
+owner, sessions) is built on branch `security/checkpoint1`, see `docs/security/CHECKPOINT1-DEPLOY.md`. The rest is not
+built yet: each checkpoint starts only after the owner confirms its decisions.
 
 The aim: one place that decides who may do what, safe against people giving themselves more access, flexible enough
 for new modules and marketplaces, and small enough to maintain without extra servers or services.
@@ -224,17 +225,23 @@ Where a permission isn't enough on its own, the module adds one rule function, i
 
 - **Methods:** passkeys and security keys such as YubiKey (WebAuthn), and authenticator apps (6-digit codes,
   TOTP). Built with established libraries, no home-made cryptography: `@simplewebauthn/server` and
-  `@simplewebauthn/browser` for WebAuthn, `otpauth` for codes, `bcrypt` (already used) for backup codes. Versions and
-  Node 26 support are checked when checkpoint 1 starts.
+  `@simplewebauthn/browser` for WebAuthn, `otpauth` for codes, `bcrypt` (already used) for backup codes. Checkpoint 1 uses
+  `@simplewebauthn/server` 13.3.3 (Node 20 or later; 14 needs Node 22), `@simplewebauthn/browser` 13.3.0, `otpauth`
+  9.6.0 and `qrcode` 1.5.4; tested on Node 26.
 - **Who must use it:** the owner, and anyone whose effective access includes a permission marked `requiresMfa`
   (every admin-category permission and every money, bank and customer data permission). So giving someone payments
   automatically makes MFA required for them; until they set it up they can only set it up.
+- **Everyone else:** decided Dec 13, not required at the start. Each role has a "requires MFA" switch, off for all
+  roles except those holding `requiresMfa` permissions; the owner can turn it on for a role later (for example
+  Listing Specialist) and its members are asked to set it up at their next sign-in.
 - **Enrollment:** after signing in with the password, the person registers a key or an app, then gets 10 one-time
   backup codes shown once (stored hashed).
 - **Re-confirming:** giving access, resetting MFA, changing bank details and changing security settings need an MFA
   confirmation within the last 10 minutes, even in an open session.
-- **Passkeys are tied to the site's address.** If the frontend address changes later, people register their keys
-  again. The permanent address should be settled before checkpoint 1 (decision list).
+- **Passkeys are tied to the site's address.** Decided Dec 13: the address stays
+  `inventoz-frontend.lprpnx.easypanel.host`, and passkeys are registered for exactly that name. If it ever changes
+  (a new Easypanel project name, or a domain of our own later), everyone registers their keys again; until they do,
+  they sign in with a backup code or an authenticator app, so nobody is locked out.
 
 ### 6b. Sessions (Phase 0 has most of this)
 
@@ -249,6 +256,9 @@ Added in the redesign:
 - "Sign out everywhere" for each person on their own account page.
 
 ### 6c. Recovery
+
+Decided Dec 13 (owner): two security keys, 10 printed backup codes, and the console script as the last resort. The
+Easypanel and AWS accounts get their own two-step sign-in.
 
 | Who lost what | Recovery |
 | --- | --- |
@@ -458,7 +468,7 @@ All in `inventory`, by migrations with working `down` steps.
 | `Permissions` (existing, new columns) | `module`, `feature`, `category`, `sensitive`, `ownerControlled`, `requiresMfa`, `pinApprovable`, `requires`; filled from the catalog |
 | `Users` (new columns) | `ownerSlot` (unique, 1 or empty), `accessVersion`, `mfaEnrolledAt` |
 | `UserSessions` (new column) | `mfaAt` |
-| `accessRoles` | id, name, description, isSystem, createdBy, updatedAt |
+| `accessRoles` | id, name, description, isSystem, requiresMfa, createdBy, updatedAt |
 | `accessRolePermissions` | roleId, permissionId |
 | `accessUserRoles` | userId, roleId, assignedBy, assignedAt, expiresAt, reason |
 | `accessExceptions` | userId, permissionId, effect (allow or deny), reason, startsAt, expiresAt, createdBy, revokedAt, revokedBy |
@@ -479,7 +489,7 @@ acceptance tests run and passing. The order puts the highest protection first.
 | # | What | Acceptance | Visible to staff |
 | --- | --- | --- | --- |
 | 0 | Phase 0 security fixes (built, `security/phase0`) | its tests pass (done); deployed; access review run | see `PHASE0-DEPLOY.md` |
-| 1 | History table, MFA (keys, passkeys, app codes, backup codes, recovery script), sessions (token in memory, Origin check, `mfaAt`) | owner and current admins sign in with a key; recovery rehearsed; session and history tests pass | owner and admins set up MFA |
+| 1 | History table, MFA (keys, passkeys, app codes, backup codes, recovery script), sessions (token in memory, Origin check, `mfaAt`) (built, `security/checkpoint1`) | backend and browser tests pass (done, Dec 13); owner and current admins sign in with a key; recovery rehearsed | owner and admins set up MFA; see `CHECKPOINT1-DEPLOY.md` |
 | 2 | Catalog, engine, new tables, shadow mode, access comparison report | every route mapped; comparison report reviewed by owner; a week of shadow mode reviewed | nothing |
 | 3 | Users, Roles, exceptions, grant authority, previews, sessions and history screens; switch to the new engine | escalation and canary tests pass; switch rehearsed and reversible | the new Users and Roles pages; access as agreed in the review |
 | 4 | Admin-only places in code become permissions; record-level rules | no `role === "admin"` left in server code; tests per module | nothing unless the owner gives new access |
@@ -491,10 +501,10 @@ acceptance tests run and passing. The order puts the highest protection first.
 
 ## 17. Decisions for the owner (asked one at a time before each checkpoint)
 
-1. The frontend's permanent address, since passkeys are tied to it (before checkpoint 1).
-2. Owner recovery as in section 6c: two keys plus backup codes plus the console script (before checkpoint 1).
-3. MFA for everyone else later, or only for the required groups (before checkpoint 1).
-4. Session limits: keep 60 minutes idle on the server, 30 on screens, 16 hours maximum (before checkpoint 1).
+1. ~~The frontend's permanent address~~. Decided Dec 13: it stays `inventoz-frontend.lprpnx.easypanel.host`.
+2. ~~Owner recovery~~. Decided Dec 13: as in section 6c (two keys, backup codes, console script).
+3. ~~MFA for everyone else~~. Decided Dec 13: only the required groups; a per-role switch turns it on later.
+4. ~~Session limits~~. Decided Dec 13: keep 30 minutes idle on screens, 60 on the server, 16 hours maximum.
 5. Each starter role's contents (before checkpoint 3).
 6. Who gets grant authority at the start, and over which roles (before checkpoint 3).
 7. The sensitive list in section 7a: anything to add, remove or merge (before checkpoint 5).

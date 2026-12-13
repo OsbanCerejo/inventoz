@@ -2,7 +2,13 @@ const express = require('express');
 const router = express.Router();
 const { User } = require('../models');
 const bcrypt = require('bcryptjs');
-const { auth, adminAuth } = require('../middleware/auth');
+const { auth, adminAuth, authAllowingPendingMfa, requireRecentMfa } = require('../middleware/auth');
+const { securityStore } = require('../core/security/store');
+const { mfaService } = require('../core/security/mfaService');
+const { securityAudit } = require('../core/security/audit');
+const { staffAppOrigins } = require('../utils/allowedOrigins');
+const { getClientIp } = require('../utils/requestContext');
+const mfaRouter = require('./mfa');
 const { getUserPermissions } = require('../middleware/permissions');
 const UserSessionService = require('../Services/UserSessionService');
 const { ValidationError, Op } = require('sequelize');
@@ -69,6 +75,31 @@ const clearFailedAttempts = (key) => {
   loginAttempts.delete(key);
 };
 
+/**
+ * What the screens must do after the password step: null (nothing), or { needed: true, enroll, methods } where enroll
+ * means "set up a key or app first" and methods lists what this person has (webauthn, totp; backup codes always).
+ */
+const mfaStateFor = async (user, session) => {
+  const security = await securityStore().securityOf(user.id);
+  const blocked = await mfaService().gate(user, security, session);
+  if (!blocked) return null;
+  const methods = [];
+  if (!blocked.enroll) {
+    const types = new Set((await securityStore().activeCredentials(user.id)).map((f) => f.type));
+    if (types.has('webauthn')) methods.push('webauthn');
+    if (types.has('totp')) methods.push('totp');
+    methods.push('backup');
+  }
+  return { needed: true, enroll: blocked.enroll, methods };
+};
+
+// The refresh cookie is sent by the browser with any request to this server, so renewing a sign-in is refused unless
+// the request comes from the staff app's own address (a page on another site can't renew someone's session).
+const fromStaffApp = (req) => {
+  const origin = String(req.headers.origin || '').trim().replace(/\/+$/, '');
+  return Boolean(origin) && staffAppOrigins().has(origin);
+};
+
 const clearRefreshCookie = (res) => {
   const opts = refreshCookieOptions();
   res.clearCookie(refreshCookieName, {
@@ -107,9 +138,24 @@ router.post('/login', async (req, res) => {
     if (!user || !isValidPassword) {
       registerFailedAttempt(rateKey);
       registerFailedAttempt(emailKey);
+      // Only for an existing account, and never the typed text: people sometimes type a password into the email box.
+      if (user) {
+        await securityAudit().note({
+          event: 'sign_in_failed',
+          target: { type: 'user', id: user.id },
+          details: { why: 'wrong_password' },
+          ip: getClientIp(req),
+        });
+      }
       return res.status(401).json({ error: LOGIN_FAILED });
     }
     if (!user.isActive) {
+      await securityAudit().note({
+        event: 'sign_in_refused',
+        target: { type: 'user', id: user.id },
+        details: { why: 'account_inactive' },
+        ip: getClientIp(req),
+      });
       return res.status(403).json({
         error: 'This account is inactive. Contact an administrator.',
       });
@@ -123,6 +169,15 @@ router.post('/login', async (req, res) => {
 
     res.cookie(refreshCookieName, refreshToken, refreshCookieOptions());
 
+    const mfa = await mfaStateFor(user, { mfaAt: null });
+    await securityAudit().note({
+      event: 'sign_in',
+      actor: { userId: user.id, sessionId },
+      target: { type: 'user', id: user.id },
+      details: { secondStep: mfa ? (mfa.enroll ? 'setup_needed' : 'needed') : 'not_used' },
+      ip: getClientIp(req),
+    });
+
     res.json({
       token,
       user: {
@@ -131,7 +186,8 @@ router.post('/login', async (req, res) => {
         username: user.username,
         email: user.email,
         role: user.role
-      }
+      },
+      mfa,
     });
   } catch (error) {
     console.error('Login error:', error);
@@ -150,6 +206,9 @@ router.post('/login', async (req, res) => {
 
 router.post('/refresh', async (req, res) => {
   try {
+    if (!fromStaffApp(req)) {
+      return res.status(403).json({ error: 'This sign-in can only be renewed from the Inventoz app.', code: 'origin_not_allowed' });
+    }
     const cookies = parseCookies(req.headers.cookie);
     const refreshToken = cookies[refreshCookieName];
     if (!refreshToken) {
@@ -202,6 +261,7 @@ router.post('/refresh', async (req, res) => {
         email: user.email,
         role: user.role,
       },
+      mfa: await mfaStateFor(user, session),
     });
   } catch (error) {
     return res.status(401).json({ error: 'Invalid refresh token.' });
@@ -230,19 +290,37 @@ router.post('/logout', async (req, res) => {
     // Ignore a token we didn't sign.
   }
   for (const sid of sessionIds) {
-    await UserSessionService.closeSession(sid).catch(() => {});
+    const closed = await UserSessionService.closeSession(sid).catch(() => 0);
+    if (closed) {
+      const session = await UserSessionService.findSession(sid).catch(() => null);
+      await securityAudit().note({
+        event: 'sign_out',
+        actor: { userId: session ? session.userId : null, sessionId: sid },
+        target: session ? { type: 'user', id: session.userId } : {},
+        ip: getClientIp(req),
+      });
+    }
   }
   clearRefreshCookie(res);
   return res.json({ success: true });
 });
 
+// "Sign out everywhere": works before the second step too (signing out is always allowed).
+// Needs the second step done: with only a password, someone can't sign the real person out of every device.
 router.post('/logout-all', auth, async (req, res) => {
   try {
     await User.update(
       { tokenVersion: Number(req.user.tokenVersion || 0) + 1 },
       { where: { id: req.user.id } }
     );
-    await UserSessionService.closeAllSessionsForUser(req.user.id);
+    const ended = await UserSessionService.closeAllSessionsForUser(req.user.id);
+    await securityAudit().note({
+      event: 'sessions_ended_all',
+      actor: { userId: req.user.id, sessionId: req.sessionId },
+      target: { type: 'user', id: req.user.id },
+      details: { sessionsEnded: ended, by: 'self' },
+      ip: getClientIp(req),
+    });
     clearRefreshCookie(res);
     return res.json({ success: true });
   } catch (error) {
@@ -252,7 +330,7 @@ router.post('/logout-all', auth, async (req, res) => {
 });
 
 // Get current user
-router.get('/me', auth, async (req, res) => {
+router.get('/me', authAllowingPendingMfa, async (req, res) => {
   try {
     res.json({
       id: req.user.id,
@@ -272,8 +350,11 @@ router.get('/me', auth, async (req, res) => {
 // Get user permissions
 router.get('/permissions', auth, getUserPermissions);
 
+// Two-step sign-in (routes/mfa.js)
+router.use('/mfa', mfaRouter);
+
 // Create user (admin only)
-router.post('/users', adminAuth, async (req, res) => {
+router.post('/users', adminAuth, requireRecentMfa, async (req, res) => {
   try {
     const { name, username, email, password, role } = req.body;
 

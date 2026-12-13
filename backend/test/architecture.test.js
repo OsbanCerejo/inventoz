@@ -55,9 +55,12 @@ test("only modules/purchasing/index.js is required from outside the module", () 
 
 test("Purchasing tables are referenced only by the module and its migrations", () => {
   const tableRe = /\bpurchasing(FeatureFlags|Authority|SettingsAudit|Requests|Events|Outbox|Documents)\b/;
+  // The permission keys "purchasingDocuments.financial" and "purchasingDocuments.upload" share the table's name; the
+  // two-step sign-in policy (core/security/mfaPolicy.js) lists one. A quoted permission key is not a table reference.
+  const permissionKeyRe = /["'`]purchasingDocuments\.(financial|upload)["'`]/g;
   const offenders = outsideModule
     .filter((f) => !inside(f, path.join(BACKEND, "migrations")))
-    .filter((f) => tableRe.test(fs.readFileSync(f, "utf8")))
+    .filter((f) => tableRe.test(fs.readFileSync(f, "utf8").replace(permissionKeyRe, "\"\"")))
     .map((f) => path.relative(BACKEND, f));
   assert.deepEqual(offenders, [], `Go through the Purchasing module instead:\n${offenders.join("\n")}`);
 });

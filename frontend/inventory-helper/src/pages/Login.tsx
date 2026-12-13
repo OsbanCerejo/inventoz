@@ -38,10 +38,11 @@ const Login = () => {
   const [error, setError] = useState('');
   const [loading, setLoading] = useState(false);
   const navigate = useNavigate();
-  const { login, isAuthenticated } = useAuth();
+  const { login, isAuthenticated, mfaPending } = useAuth();
 
-  // If already authenticated, redirect to home
+  // Already signed in: on to the second step if it is still owed, otherwise home.
   if (isAuthenticated) {
+    if (mfaPending) return <Navigate to={mfaPending.enroll ? "/login/setup" : "/login/verify"} replace />;
     return <Navigate to="/" replace />;
   }
 
@@ -61,9 +62,13 @@ const Login = () => {
         }
       );
 
-      const { token, user } = response.data;
-      await login(token, user);
-      navigate('/', { replace: true });
+      const { token, user, mfa } = response.data;
+      await login(token, user, mfa);
+      if (mfa && mfa.needed) {
+        navigate(mfa.enroll ? '/login/setup' : '/login/verify', { replace: true });
+      } else {
+        navigate('/', { replace: true });
+      }
     } catch (err: any) {
       setError(err.response?.data?.error || 'An error occurred during login');
     } finally {

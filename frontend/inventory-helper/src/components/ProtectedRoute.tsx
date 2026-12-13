@@ -20,7 +20,7 @@ const ProtectedRoute = ({
   menuItem,
   showError = true
 }: ProtectedRouteProps) => {
-  const { isAuthenticated, user, hasPermission, hasMenuAccess, isLoading } = useAuth();
+  const { isAuthenticated, user, hasPermission, hasMenuAccess, isLoading, mfaPending } = useAuth();
   const location = useLocation();
 
   // If still loading, show loading state
@@ -40,6 +40,11 @@ const ProtectedRoute = ({
   if (!isAuthenticated) {
     // Redirect to login but save the attempted url
     return <Navigate to="/login" state={{ from: location }} replace />;
+  }
+
+  // Password done, second step not yet: nothing else opens until it is.
+  if (mfaPending) {
+    return <Navigate to={mfaPending.enroll ? "/login/setup" : "/login/verify"} replace />;
   }
 
   // Check admin requirement

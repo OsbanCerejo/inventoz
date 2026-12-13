@@ -95,7 +95,7 @@ test("sign in, then log out: the access token stops working at once and the refr
   assert.ok(cookie, "the refresh cookie is set");
   assert.equal((await me(token)).status, 200);
 
-  const renewed = await call(app, "POST", "/auth/refresh", { cookie });
+  const renewed = await call(app, "POST", "/auth/refresh", { cookie, headers: { origin: "http://localhost:5173" } });
   assert.equal(renewed.status, 200, "refresh works while the session is open");
   assert.equal((await me(renewed.body.token)).status, 200);
 
@@ -103,7 +103,7 @@ test("sign in, then log out: the access token stops working at once and the refr
   assert.equal(out.status, 200);
   assert.equal((await me(token)).status, 401, "the old access token is refused");
   assert.equal((await me(renewed.body.token)).status, 401, "so is the renewed one (same session)");
-  assert.equal((await call(app, "POST", "/auth/refresh", { cookie })).status, 401, "the refresh cookie can't renew it");
+  assert.equal((await call(app, "POST", "/auth/refresh", { cookie, headers: { origin: "http://localhost:5173" } })).status, 401, "the refresh cookie can't renew it");
 
   const row = await db.UserSession.findOne({ where: { sessionId: sessionOf(token) } });
   assert.equal(row.isActive, false);

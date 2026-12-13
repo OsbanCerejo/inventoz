@@ -1,8 +1,9 @@
 import { createContext, useContext, useEffect, useRef, useState, ReactNode } from "react";
+import StepUpDialog from "../components/security/StepUpDialog";
 import axios from "axios";
 import { getServerUrl } from "../config/api";
 
-interface User {
+export interface User {
   id: number;
   name?: string;
   username: string;
@@ -17,12 +18,24 @@ interface UserPermissions {
   menu: string[];
 }
 
+/** Set while the password step is done but the second step (security key, app code or backup code) is not. */
+export interface MfaPending {
+  /** True when the person has nothing set up yet and must set up a key or app before going on. */
+  enroll: boolean;
+  methods: string[];
+}
+
 interface AuthContextType {
   user: User | null;
   token: string | null;
   permissions: UserPermissions | null;
-  login: (token: string, user: User) => Promise<void>;
+  login: (token: string, user: User, mfa?: (MfaPending & { needed?: boolean }) | null) => Promise<void>;
   logout: () => void;
+  mfaPending: MfaPending | null;
+  /** Call after the second step succeeded: loads the permissions and lets the person into the app. */
+  completeSecondStep: () => Promise<void>;
+  /** Asks for a security key or code again (sensitive actions); resolves true when confirmed. */
+  requestStepUp: () => Promise<boolean>;
   isAuthenticated: boolean;
   isLoading: boolean;
   hasPermission: (resource: string, action: string) => boolean;
@@ -35,11 +48,22 @@ interface AuthContextType {
 
 const AuthContext = createContext<AuthContextType | undefined>(undefined);
 
-const TOKEN_KEY = "token";
+// The access token lives only in this page's memory (checkpoint 1): a script injected into the page can't read it from
+// the browser's storage, and it is gone when the tab closes. A reload gets a new one from the refresh cookie, which
+// scripts can't read. The browser's storage keeps only who is signed in (so other tabs and a reload know to renew)
+// and the time of the last activity (the idle sign-out works across tabs).
+const LEGACY_TOKEN_KEY = "token";
 const USER_KEY = "user";
 const LAST_ACTIVITY_KEY = "lastActivityAt";
+const SECOND_STEP_DONE_KEY = "secondStepDoneAt";
 const IDLE_TIMEOUT_MINUTES = Number(import.meta.env.VITE_IDLE_TIMEOUT_MINUTES || 30);
 const IDLE_TIMEOUT_MS = Math.max(IDLE_TIMEOUT_MINUTES, 1) * 60 * 1000;
+
+const pendingFrom = (mfa: unknown): MfaPending | null => {
+  const m = mfa as { needed?: boolean; enroll?: boolean; methods?: string[] } | null | undefined;
+  if (!m || !m.needed) return null;
+  return { enroll: Boolean(m.enroll), methods: Array.isArray(m.methods) ? m.methods : [] };
+};
 
 export const AuthProvider = ({ children }: { children: ReactNode }) => {
   const [user, setUser] = useState<User | null>(null);
@@ -47,9 +71,19 @@ export const AuthProvider = ({ children }: { children: ReactNode }) => {
   const [permissions, setPermissions] = useState<UserPermissions | null>(null);
   const [isAuthenticated, setIsAuthenticated] = useState(false);
   const [isLoading, setIsLoading] = useState(true);
+  const [mfaPending, setMfaPendingState] = useState<MfaPending | null>(null);
+  const [stepUpOpen, setStepUpOpen] = useState(false);
 
+  const tokenRef = useRef<string | null>(null);
+  const mfaPendingRef = useRef<MfaPending | null>(null);
   const refreshPromiseRef = useRef<Promise<string | null> | null>(null);
+  const stepUpRef = useRef<{ promise: Promise<boolean>; resolve: (ok: boolean) => void } | null>(null);
   const idleTimerRef = useRef<number | null>(null);
+
+  const setMfaPending = (value: MfaPending | null) => {
+    mfaPendingRef.current = value;
+    setMfaPendingState(value);
+  };
 
   const clearIdleTimer = () => {
     if (idleTimerRef.current) {
@@ -83,9 +117,10 @@ export const AuthProvider = ({ children }: { children: ReactNode }) => {
   };
 
   const applySession = (newToken: string, newUser: User) => {
-    localStorage.setItem(TOKEN_KEY, newToken);
+    localStorage.removeItem(LEGACY_TOKEN_KEY);
     localStorage.setItem(USER_KEY, JSON.stringify(newUser));
     localStorage.setItem(LAST_ACTIVITY_KEY, String(Date.now()));
+    tokenRef.current = newToken;
     setToken(newToken);
     setUser(newUser);
     setIsAuthenticated(true);
@@ -93,15 +128,22 @@ export const AuthProvider = ({ children }: { children: ReactNode }) => {
   };
 
   const clearSession = () => {
-    localStorage.removeItem(TOKEN_KEY);
+    localStorage.removeItem(LEGACY_TOKEN_KEY);
     localStorage.removeItem(USER_KEY);
     localStorage.removeItem(LAST_ACTIVITY_KEY);
+    tokenRef.current = null;
     setToken(null);
     setUser(null);
     setPermissions(null);
+    setMfaPending(null);
     setIsAuthenticated(false);
     clearIdleTimer();
     delete axios.defaults.headers.common["Authorization"];
+    if (stepUpRef.current) {
+      stepUpRef.current.resolve(false);
+      stepUpRef.current = null;
+      setStepUpOpen(false);
+    }
   };
 
   const fetchUserPermissions = async (authToken: string) => {
@@ -122,6 +164,7 @@ export const AuthProvider = ({ children }: { children: ReactNode }) => {
     }
   };
 
+  // Gets a new access token from the refresh cookie. Also tells whether this session still owes the second step.
   const refreshAccessToken = async () => {
     if (refreshPromiseRef.current) return refreshPromiseRef.current;
 
@@ -132,13 +175,19 @@ export const AuthProvider = ({ children }: { children: ReactNode }) => {
           {},
           { withCredentials: true }
         );
-        const { token: refreshedToken, user: refreshedUser } = response.data || {};
+        const { token: refreshedToken, user: refreshedUser, mfa } = response.data || {};
         if (!refreshedToken || !refreshedUser) {
           clearSession();
           return null;
         }
         applySession(refreshedToken, refreshedUser);
-        await fetchUserPermissions(refreshedToken);
+        const pending = pendingFrom(mfa);
+        setMfaPending(pending);
+        if (pending) {
+          setPermissions(null);
+        } else {
+          await fetchUserPermissions(refreshedToken);
+        }
         return refreshedToken;
       } catch {
         clearSession();
@@ -151,31 +200,38 @@ export const AuthProvider = ({ children }: { children: ReactNode }) => {
     return refreshPromiseRef.current;
   };
 
+  // Opens the "confirm it's you" box; every request that needs it waits for the same answer.
+  const requestStepUp = () => {
+    if (stepUpRef.current) return stepUpRef.current.promise;
+    let resolve: (ok: boolean) => void = () => {};
+    const promise = new Promise<boolean>((r) => {
+      resolve = r;
+    });
+    stepUpRef.current = { promise, resolve };
+    setStepUpOpen(true);
+    return promise;
+  };
+
+  const finishStepUp = (ok: boolean) => {
+    setStepUpOpen(false);
+    const pending = stepUpRef.current;
+    stepUpRef.current = null;
+    if (pending) pending.resolve(ok);
+  };
+
   useEffect(() => {
     let mounted = true;
 
     const initializeAuth = async () => {
-      const storedToken = localStorage.getItem(TOKEN_KEY);
-      const storedUser = localStorage.getItem(USER_KEY);
-
-      if (!storedToken || !storedUser) {
+      // A token saved by the version before checkpoint 1 is removed, never used.
+      localStorage.removeItem(LEGACY_TOKEN_KEY);
+      // Nobody signed in on this browser: no need to ask the server.
+      if (!localStorage.getItem(USER_KEY)) {
         if (mounted) setIsLoading(false);
         return;
       }
-
       try {
-        const parsedUser = JSON.parse(storedUser);
-        applySession(storedToken, parsedUser);
-
-        await axios.get(`${getServerUrl()}/auth/me`, {
-          headers: { Authorization: `Bearer ${storedToken}` },
-        });
-        await fetchUserPermissions(storedToken);
-      } catch {
-        const refreshed = await refreshAccessToken();
-        if (!refreshed) {
-          clearSession();
-        }
+        await refreshAccessToken();
       } finally {
         if (mounted) setIsLoading(false);
       }
@@ -193,8 +249,24 @@ export const AuthProvider = ({ children }: { children: ReactNode }) => {
       (response) => response,
       async (error) => {
         const status = error?.response?.status;
+        const code = error?.response?.data?.code;
         const originalRequest = error?.config || {};
         const url = String(originalRequest?.url || "");
+
+        // The server wants the second step for this session (for example, two-step sign-in was just made required).
+        if (status === 403 && code === "mfa_required") {
+          setPermissions(null);
+          setMfaPending({ enroll: Boolean(error?.response?.data?.enroll), methods: [] });
+          return Promise.reject(error);
+        }
+
+        // A sensitive action: confirm with a key or code from the last 10 minutes, then the same request is sent again.
+        if (status === 403 && code === "mfa_recent_required" && !originalRequest._stepUp) {
+          const confirmed = await requestStepUp();
+          if (!confirmed) return Promise.reject(error);
+          originalRequest._stepUp = true;
+          return axios(originalRequest);
+        }
 
         if (status !== 401) {
           return Promise.reject(error);
@@ -241,32 +313,45 @@ export const AuthProvider = ({ children }: { children: ReactNode }) => {
     };
   }, [isAuthenticated, user?.role]);
 
+  // Other tabs of this browser: a sign-out there signs out here; the second step done there lets this tab in too.
   useEffect(() => {
     const onStorage = (event: StorageEvent) => {
       if (event.key === LAST_ACTIVITY_KEY && isAuthenticated) {
         scheduleIdleLogout(getLastActivityAt());
         return;
       }
-      if (event.key === TOKEN_KEY || event.key === USER_KEY) {
-        const hasToken = !!localStorage.getItem(TOKEN_KEY);
-        const hasUser = !!localStorage.getItem(USER_KEY);
-
-        // Only force clear when both keys are removed (explicit logout/clear).
-        // During login, token/user are written sequentially and there is a brief
-        // intermediate state where one key exists without the other.
-        if (!hasToken && !hasUser) {
-          clearSession();
-        }
+      if ((event.key === USER_KEY || event.key === null) && !localStorage.getItem(USER_KEY)) {
+        if (tokenRef.current) clearSession();
+        return;
+      }
+      if (event.key === SECOND_STEP_DONE_KEY && mfaPendingRef.current) {
+        refreshAccessToken();
       }
     };
     window.addEventListener("storage", onStorage);
     return () => window.removeEventListener("storage", onStorage);
   }, [isAuthenticated]);
 
-  const login = async (newToken: string, newUser: User) => {
+  const login = async (newToken: string, newUser: User, mfa?: (MfaPending & { needed?: boolean }) | null) => {
     setIsLoading(true);
     applySession(newToken, newUser);
-    await fetchUserPermissions(newToken);
+    const pending = pendingFrom(mfa);
+    setMfaPending(pending);
+    if (pending) {
+      setPermissions(null);
+    } else {
+      await fetchUserPermissions(newToken);
+    }
+    setIsLoading(false);
+  };
+
+  const completeSecondStep = async () => {
+    const current = tokenRef.current;
+    if (!current) return;
+    setIsLoading(true);
+    setMfaPending(null);
+    localStorage.setItem(SECOND_STEP_DONE_KEY, String(Date.now()));
+    await fetchUserPermissions(current);
     setIsLoading(false);
   };
 
@@ -385,6 +470,9 @@ export const AuthProvider = ({ children }: { children: ReactNode }) => {
         permissions,
         login,
         logout,
+        mfaPending,
+        completeSecondStep,
+        requestStepUp,
         isAuthenticated,
         isLoading,
         hasPermission,
@@ -396,6 +484,7 @@ export const AuthProvider = ({ children }: { children: ReactNode }) => {
       }}
     >
       {children}
+      <StepUpDialog open={stepUpOpen} onClose={finishStepUp} />
     </AuthContext.Provider>
   );
 };

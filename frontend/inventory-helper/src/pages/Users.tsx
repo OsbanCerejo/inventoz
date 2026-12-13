@@ -467,7 +467,7 @@ const Users: React.FC = () => {
           'Authorization': `Bearer ${token}`
         }
       });
-      setUsers(users.map(user => user.id === userId ? response.data : user));
+      setUsers(users.map(user => user.id === userId ? { ...user, ...response.data } : user));
       setEditingUser(null);
       toast.success('User updated successfully');
     } catch (error: any) {
@@ -492,6 +492,26 @@ const Users: React.FC = () => {
     } catch (error: any) {
       console.error('Error deleting user:', error);
       toast.error(error.response?.data?.error || 'Failed to delete user');
+    }
+  };
+
+  // Owner only (checkpoint 1): for someone who lost their key or phone. Their keys, app and backup codes stop working,
+  // and every session of theirs ends at once; they sign in with the password and set it up again.
+  const handleResetMfa = async (target: User) => {
+    if (!window.confirm(`Reset two-step sign-in for ${target.name || target.username}? Their keys, app and backup codes stop working and they are signed out everywhere. They set it up again at their next sign-in.`)) {
+      return;
+    }
+    try {
+      await axios.post(getApiUrl(`api/users/${target.id}/mfa/reset`), {}, {
+        headers: {
+          'Authorization': `Bearer ${token}`
+        }
+      });
+      setUsers(users.map(user => user.id === target.id ? { ...user, mfaEnabled: false } : user));
+      toast.success('Two-step sign-in reset');
+    } catch (error) {
+      const e = error as { response?: { data?: { error?: string } } };
+      toast.error(e.response?.data?.error || 'Failed to reset two-step sign-in');
     }
   };
 
@@ -845,6 +865,8 @@ const Users: React.FC = () => {
             onEditPermissions={handleEditPermissions}
             onEditNotificationSettings={handleEditNotificationSettings}
             currentUserId={currentUser?.id}
+            currentUserIsOwner={Boolean(users.find(u => u.id === currentUser?.id)?.isOwner)}
+            onResetMfa={handleResetMfa}
           />
 
           <Box mt={4}>

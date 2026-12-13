@@ -1,5 +1,6 @@
 const crypto = require("crypto");
-const { UserSession } = require("../models");
+const { UserSession, sequelize } = require("../models");
+const { securityTablesReady } = require("../core/security/ready");
 const GeoIpService = require("./GeoIpService");
 const { getClientIp, getDeviceNameFromUserAgent } = require("../utils/requestContext");
 
@@ -62,13 +63,30 @@ class UserSessionService {
     return sessionId;
   }
 
+  /**
+   * The session row as a plain object: id, sessionId, userId, loginAt, lastSeenAt, logoutAt, isActive, mfaAt (when this
+   * session last confirmed its second step; null before the checkpoint 1 migration) and mfaAgeMs (how long ago, by the
+   * database clock). Null when there is none.
+   */
   static async findSession(sessionId) {
     const sid = String(sessionId || "").trim();
     if (!sid) return null;
-    return UserSession.findOne({
-      where: { sessionId: sid },
-      attributes: ["id", "sessionId", "userId", "loginAt", "lastSeenAt", "logoutAt", "isActive"],
-    });
+    const withMfa = await securityTablesReady(sequelize);
+    const [rows] = await sequelize.query(
+      `SELECT id, sessionId, userId, loginAt, lastSeenAt, logoutAt, isActive${
+        withMfa ? ", mfaAt, TIMESTAMPDIFF(MICROSECOND, mfaAt, NOW(3)) DIV 1000 AS mfaAgeMs" : ""
+      }
+         FROM UserSessions WHERE sessionId = :sid LIMIT 1`,
+      { replacements: { sid } }
+    );
+    if (!rows.length) return null;
+    const row = rows[0];
+    return {
+      ...row,
+      isActive: Boolean(Number(row.isActive)),
+      mfaAt: withMfa ? row.mfaAt || null : null,
+      mfaAgeMs: withMfa && row.mfaAgeMs !== null && row.mfaAgeMs !== undefined ? Number(row.mfaAgeMs) : null,
+    };
   }
 
   /**

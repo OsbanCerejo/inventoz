@@ -70,18 +70,21 @@ const serveStatic = (dir, port) =>
   });
 
 /**
- * start({ seed }) → { apiUrl, appUrl, db, stop }. `seed(db)` runs after the database is reset and before
- * the backend starts.
+ * start({ seed, host, backendEnv }) → { apiUrl, appUrl, db, stop }. `seed(db)` runs after the database is reset and
+ * before the backend starts. `host` is the name the browser uses for both servers (default 127.0.0.1; "localhost" for
+ * security keys, which need a site name, not an address); they always listen on 127.0.0.1. `backendEnv` adds variables
+ * for the backend (for example MFA_ENFORCEMENT).
  */
-const start = async ({ seed } = {}) => {
+const start = async ({ seed, host = "127.0.0.1", backendEnv: extraEnv = {} } = {}) => {
   await prepareDatabase();
   const db = loadModels();
   if (seed) await seed(db);
 
   const apiPort = await freePort();
   const appPort = await freePort();
-  const apiUrl = `http://127.0.0.1:${apiPort}`;
-  const appUrl = `http://127.0.0.1:${appPort}`;
+  const apiUrl = `http://${host}:${apiPort}`;
+  const appUrl = `http://${host}:${appPort}`;
+  const apiLocal = `http://127.0.0.1:${apiPort}`;
 
   const outDir = path.join(ROOT, "e2e", ".build", "dist");
   buildFrontend(apiUrl, outDir);
@@ -107,17 +110,21 @@ const start = async ({ seed } = {}) => {
     PURCHASING_FLAG_CACHE_MS: "0",
     PURCHASING_AUTHORITY_CACHE_MS: "0",
     PURCHASING_DOCUMENT_ROOT: docsRoot,
+    // Security keys answer only for the page's own site (checkpoint 1).
+    WEBAUTHN_ORIGINS: appUrl,
+    WEBAUTHN_RP_ID: host,
     ...(process.env.PURCHASING_ENCRYPTION_KEY ? { PURCHASING_ENCRYPTION_KEY: process.env.PURCHASING_ENCRYPTION_KEY } : {}),
+    ...extraEnv,
   };
   const logs = [];
   const backend = spawn(process.execPath, ["index.js"], { cwd: BACKEND, env: backendEnv, stdio: ["ignore", "pipe", "pipe"] });
   backend.stdout.on("data", (d) => logs.push(d.toString()));
   backend.stderr.on("data", (d) => logs.push(d.toString()));
-  await waitForHttp(`${apiUrl}/health`);
+  await waitForHttp(`${apiLocal}/health`);
   // The schema guard runs after the database connects; wait until Purchasing answers (401 without login).
   for (let i = 0; i < 100; i += 1) {
     // eslint-disable-next-line no-await-in-loop
-    const r = await fetch(`${apiUrl}/api/purchasing/features`).catch(() => null);
+    const r = await fetch(`${apiLocal}/api/purchasing/features`).catch(() => null);
     if (r && r.status === 401) break;
     // eslint-disable-next-line no-await-in-loop
     await new Promise((res) => setTimeout(res, 200));

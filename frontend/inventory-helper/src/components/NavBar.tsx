@@ -1,7 +1,7 @@
 import { useEffect, useState, type CSSProperties } from "react";
 import { useNavigate, Link, useLocation } from "react-router-dom";
 import { useAuth } from "../context/AuthContext";
-import { People as PeopleIcon } from '@mui/icons-material';
+import { People as PeopleIcon, Lock as LockIcon } from '@mui/icons-material';
 import { usePurchasingMenu } from "../purchasing/menu";
 import { useOpexMenu } from "../opex/menu";
 
@@ -396,6 +396,31 @@ function NavBar() {
                       </div>
                     </div>
                   </div>
+                  <div className="dropdown-divider" style={{ margin: "0" }}></div>
+                  <Link
+                    className="dropdown-item"
+                    to="/account/security"
+                    onClick={() => setActiveDropdown(null)}
+                    style={{
+                      background: "none",
+                      border: "none",
+                      width: "100%",
+                      textAlign: "left",
+                      padding: "12px 16px",
+                      textDecoration: "none",
+                      color: "#212529",
+                      display: "flex",
+                      alignItems: "center",
+                      gap: "8px",
+                      fontSize: "14px",
+                      transition: "background-color 0.15s ease-in-out"
+                    }}
+                    onMouseEnter={(e) => e.currentTarget.style.backgroundColor = "#f8fafc"}
+                    onMouseLeave={(e) => e.currentTarget.style.backgroundColor = "transparent"}
+                  >
+                    <LockIcon sx={{ fontSize: 16 }} />
+                    Security
+                  </Link>
                   <div className="dropdown-divider" style={{ margin: "0" }}></div>
                   {hasMenuAccess('users') && (
                     <>

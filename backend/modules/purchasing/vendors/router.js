@@ -7,6 +7,7 @@
 
 const express = require("express");
 const { guard } = require("../shared/access");
+const { requireRecentMfa } = require("../../../middleware/auth");
 const v = require("./validate");
 const { requestIdOf } = require("./common");
 const { createVendorServices } = require("./services");
@@ -20,10 +21,12 @@ const createVendorsRouter = ({ featureFlags, sequelize, oldData = null, onCredit
 
   const read = (resource = "vendors", action = "view") => guard(featureFlags, { area: "vendors", need: "read", resource, action });
   const write = (resource = "vendors", action = "edit") => guard(featureFlags, { area: "vendors", need: "write", resource, action });
-  // Banking: the vendors area, then the capability together with the banking permission.
+  // Banking: the vendors area, then the capability together with the banking permission. Changing bank details also
+  // needs a recent second step from anyone who uses two-step sign-in (checkpoint 1, design section 6a).
   const banking = (need, resource, action) => [
     featureFlags.requireArea("vendors", need),
     guard(featureFlags, { area: "vendor_banking", need, resource, action }),
+    ...(need === "write" ? [requireRecentMfa] : []),
   ];
 
   const handle = (fn, status = 200) => async (req, res, next) => {

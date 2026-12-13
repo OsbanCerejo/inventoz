@@ -22,7 +22,7 @@ permissions.checkPermission = (resource, action) => {
   fn.permissionKey = `${resource}.${action}`;
   return fn;
 };
-const { auth, adminAuth } = require("../../middleware/auth");
+const { auth, adminAuth, authAllowingPendingMfa } = require("../../middleware/auth");
 
 const BACKEND = path.join(__dirname, "..", "..");
 
@@ -41,7 +41,7 @@ const mountedRouters = () => {
   return mounts;
 };
 
-const isLogin = (fn) => fn === auth || fn === adminAuth;
+const isLogin = (fn) => fn === auth || fn === adminAuth || fn === authAllowingPendingMfa;
 
 /** Every route under a router: { method, path, signedIn, permissionKeys }. Router-level auth applies to what follows. */
 const walk = (router, prefix, inheritedLogin, out) => {
