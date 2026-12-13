@@ -4,8 +4,52 @@ const { User, UserSession, Logs } = require('../models');
 const { auth } = require('../middleware/auth');
 const { checkPermission } = require('../middleware/permissions');
 const PermissionService = require('../Services/PermissionService');
+const UserSessionService = require('../Services/UserSessionService');
 const { ValidationError, Op } = require('sequelize');
 const ACTIVE_SESSION_WINDOW_MINUTES = Number(process.env.ACTIVE_SESSION_WINDOW_MINUTES || 30);
+
+// ---------------------------------------------------------------------------------------------------------------
+// Who may change whom (Phase 0 security). Until the new roles arrive these rules stop anyone from raising their own
+// access or taking over an admin account through this page:
+// - nobody changes their own role, permissions or active status, or deletes themselves;
+// - only an admin creates an admin, gives or removes the admin role, or changes, resets, deactivates or deletes an
+//   admin account, or ends an admin's sessions;
+// - someone who isn't an admin can only give permissions they have themselves;
+// - the last active admin can't be demoted, deactivated or deleted;
+// - a new password or a deactivation ends every session of that person at once;
+// - every change is written to Logs (never a password).
+// ---------------------------------------------------------------------------------------------------------------
+const VALID_ROLES = ['admin', 'listing', 'packing', 'warehouse_l1', 'warehouse_l2', 'accounts'];
+const isAdmin = (user) => user?.role === 'admin';
+const sameUser = (a, b) => Number(a?.id) === Number(b?.id);
+const refuse = (res, error, status = 403) => res.status(status).json({ error, code: 'not_allowed' });
+
+const isLastActiveAdmin = async (target) => {
+  if (!isAdmin(target) || !target.isActive) return false;
+  const activeAdmins = await User.count({ where: { role: 'admin', isActive: true } });
+  return activeAdmins <= 1;
+};
+
+const writeUserLog = (req, action, target, metaData = {}) =>
+  Logs.create({
+    timestamp: new Date().toISOString(),
+    type: 'User',
+    action,
+    entityType: 'user',
+    entityId: String(target.id),
+    userId: req.user?.id?.toString(),
+    metaData: {
+      targetUser: { id: target.id, username: target.username, role: target.role },
+      sessionId: req.sessionId || null,
+      ...metaData,
+    },
+  }).catch((error) => console.error('User change log failed:', error.message));
+
+/** Ends every session of a user now: raises tokenVersion (old tokens stop working) and closes the session rows. */
+const endAllSessions = async (userId) => {
+  await User.increment('tokenVersion', { by: 1, where: { id: userId } });
+  return UserSessionService.closeAllSessionsForUser(userId);
+};
 
 const mapSessionPayload = (session) => ({
   id: session.id,
@@ -111,10 +155,39 @@ router.put('/:id/permissions', auth, checkPermission('users', 'edit'), async (re
     if (targetUser.role === 'admin') {
       return res.status(400).json({ error: 'Admin permissions cannot be edited.' });
     }
+    if (sameUser(targetUser, req.user)) {
+      return refuse(res, "You can't change your own permissions. Ask an admin.");
+    }
 
     const { permissions = [] } = req.body || {};
     if (!Array.isArray(permissions)) {
       return res.status(400).json({ error: 'permissions must be an array' });
+    }
+
+    // What changes: compare with what the person has now, by permission key.
+    const before = await PermissionService.getUserPermissionMatrix(userId);
+    const keyById = new Map(before.map((p) => [Number(p.id), p.key]));
+    const hadKeys = new Set(before.filter((p) => p.allowed).map((p) => p.key));
+    const wantedKeys = new Set(
+      permissions
+        .filter((item) => item && !!item.allowed)
+        .map((item) => keyById.get(Number(item.permissionId)))
+        .filter(Boolean)
+    );
+    const added = [...wantedKeys].filter((key) => !hadKeys.has(key)).sort();
+    const removed = [...hadKeys].filter((key) => !wantedKeys.has(key)).sort();
+
+    // Nobody gives more than they have: someone who isn't an admin can only add permissions they hold.
+    if (!isAdmin(req.user) && added.length > 0) {
+      const mine = (await PermissionService.resolveForUser(req.user)).allowedKeys;
+      const notMine = added.filter((key) => !mine.has(key));
+      if (notMine.length > 0) {
+        return res.status(403).json({
+          error: `You can only give permissions you have yourself. Not yours: ${notMine.join(', ')}`,
+          code: 'not_allowed',
+          permissions: notMine,
+        });
+      }
     }
 
     await PermissionService.saveUserPermissionMatrix(userId, permissions);
@@ -134,6 +207,9 @@ router.put('/:id/permissions', auth, checkPermission('users', 'edit'), async (re
           role: targetUser.role,
         },
         changedCount: permissions.length,
+        added,
+        removed,
+        sessionId: req.sessionId || null,
       },
     }).catch(() => {});
 
@@ -234,6 +310,43 @@ router.get('/sessions/user/:id', auth, checkPermission('users', 'view'), async (
   }
 });
 
+// End one session now (users edit). Its access token stops working on the next request.
+router.post('/sessions/:sessionId/end', auth, checkPermission('users', 'edit'), async (req, res) => {
+  try {
+    const session = await UserSession.findOne({ where: { sessionId: String(req.params.sessionId || '') } });
+    if (!session) return res.status(404).json({ error: 'Session not found' });
+    const owner = await User.findByPk(session.userId, { attributes: ['id', 'username', 'role'] });
+    if (owner && isAdmin(owner) && !isAdmin(req.user) && !sameUser(owner, req.user)) {
+      return refuse(res, "Only an admin can end an admin's session.");
+    }
+    const ended = await UserSessionService.closeSession(session.sessionId);
+    if (owner) await writeUserLog(req, 'session_end', owner, { endedSessionId: session.sessionId, ended });
+    return res.json({ ended: ended > 0 });
+  } catch (error) {
+    console.error('End session error:', error);
+    return res.status(500).json({ error: 'Failed to end the session. Please try again.' });
+  }
+});
+
+// End every session of one person now (users edit), on every device.
+router.post('/:id/sessions/end-all', auth, checkPermission('users', 'edit'), async (req, res) => {
+  try {
+    const userId = Number(req.params.id);
+    if (!Number.isInteger(userId) || userId <= 0) return res.status(400).json({ error: 'Invalid user id' });
+    const user = await User.findByPk(userId, { attributes: ['id', 'username', 'role'] });
+    if (!user) return res.status(404).json({ error: 'User not found' });
+    if (isAdmin(user) && !isAdmin(req.user) && !sameUser(user, req.user)) {
+      return refuse(res, "Only an admin can end an admin's sessions.");
+    }
+    const ended = await endAllSessions(user.id);
+    await writeUserLog(req, 'sessions_end_all', user, { ended });
+    return res.json({ ended });
+  } catch (error) {
+    console.error('End all sessions error:', error);
+    return res.status(500).json({ error: 'Failed to end the sessions. Please try again.' });
+  }
+});
+
 // Get user by ID (users permission required)
 router.get('/:id', auth, checkPermission('users', 'view'), async (req, res) => {
   try {
@@ -269,11 +382,13 @@ router.post('/', auth, checkPermission('users', 'create'), async (req, res) => {
     }
 
     // Validate role
-    const validRoles = ['admin', 'listing', 'packing', 'warehouse_l1', 'warehouse_l2', 'accounts'];
-    if (role && !validRoles.includes(role)) {
+    if (role && !VALID_ROLES.includes(role)) {
       return res.status(400).json({ 
-        error: 'Invalid role. Must be one of: ' + validRoles.join(', ') 
+        error: 'Invalid role. Must be one of: ' + VALID_ROLES.join(', ') 
       });
+    }
+    if (role === 'admin' && !isAdmin(req.user)) {
+      return refuse(res, 'Only an admin can create an admin account.');
     }
 
     // Check if user already exists
@@ -297,6 +412,8 @@ router.post('/', auth, checkPermission('users', 'create'), async (req, res) => {
       role: role || 'listing',
       isActive: true
     });
+
+    await writeUserLog(req, 'create', user, { role: user.role });
 
     res.status(201).json({
       id: user.id,
@@ -335,11 +452,28 @@ router.put('/:id', auth, checkPermission('users', 'edit'), async (req, res) => {
     }
 
     // Validate role if provided
-    const validRoles = ['admin', 'listing', 'packing', 'warehouse_l1', 'warehouse_l2', 'accounts'];
-    if (role && !validRoles.includes(role)) {
+    if (role && !VALID_ROLES.includes(role)) {
       return res.status(400).json({ 
-        error: 'Invalid role. Must be one of: ' + validRoles.join(', ') 
+        error: 'Invalid role. Must be one of: ' + VALID_ROLES.join(', ') 
       });
+    }
+
+    const roleChanges = !!role && role !== user.role;
+    const statusChanges = typeof isActive === 'boolean' && isActive !== !!user.isActive;
+    if (isAdmin(user) && !isAdmin(req.user)) {
+      return refuse(res, "Only an admin can change an admin's account.");
+    }
+    if (roleChanges && sameUser(user, req.user)) {
+      return refuse(res, "You can't change your own role. Ask an admin.");
+    }
+    if (roleChanges && role === 'admin' && !isAdmin(req.user)) {
+      return refuse(res, 'Only an admin can give the admin role.');
+    }
+    if (statusChanges && sameUser(user, req.user)) {
+      return refuse(res, "You can't deactivate your own account.", 400);
+    }
+    if (((roleChanges && role !== 'admin') || (statusChanges && !isActive)) && (await isLastActiveAdmin(user))) {
+      return refuse(res, 'This is the last active admin. Make someone else an admin first.', 400);
     }
 
     // Check if email or username already exists (excluding current user)
@@ -370,7 +504,23 @@ router.put('/:id', auth, checkPermission('users', 'edit'), async (req, res) => {
     if (role) updateData.role = role;
     if (typeof isActive === 'boolean') updateData.isActive = isActive;
 
+    const beforeRow = { name: user.name, username: user.username, email: user.email, role: user.role, isActive: !!user.isActive };
     await user.update(updateData);
+
+    // A new password or a deactivation ends every session of this person now.
+    let sessionsEnded = 0;
+    if (password || (statusChanges && !isActive)) {
+      sessionsEnded = await endAllSessions(user.id);
+    }
+    if (roleChanges) PermissionService.clearUserCache(user.id);
+
+    const changed = {};
+    ['name', 'username', 'email', 'role', 'isActive'].forEach((field) => {
+      if (updateData[field] !== undefined && updateData[field] !== beforeRow[field]) {
+        changed[field] = { from: beforeRow[field], to: updateData[field] };
+      }
+    });
+    await writeUserLog(req, 'update', user, { changed, passwordChanged: !!password, sessionsEnded });
 
     res.json({
       id: user.id,
@@ -413,8 +563,17 @@ router.delete('/:id', auth, checkPermission('users', 'delete'), async (req, res)
         error: 'User not found' 
       });
     }
+    if (isAdmin(user) && !isAdmin(req.user)) {
+      return refuse(res, 'Only an admin can delete an admin account.');
+    }
+    if (await isLastActiveAdmin(user)) {
+      return refuse(res, 'This is the last active admin. Make someone else an admin first.', 400);
+    }
 
+    await UserSessionService.closeAllSessionsForUser(user.id);
     await user.destroy();
+    PermissionService.clearUserCache(user.id);
+    await writeUserLog(req, 'delete', user, { email: user.email });
 
     res.json({ 
       message: 'User deleted successfully' 
@@ -445,9 +604,17 @@ router.patch('/:id/toggle-status', auth, checkPermission('users', 'edit'), async
         error: 'User not found' 
       });
     }
+    if (isAdmin(user) && !isAdmin(req.user)) {
+      return refuse(res, "Only an admin can change an admin's account.");
+    }
+    if (user.isActive && (await isLastActiveAdmin(user))) {
+      return refuse(res, 'This is the last active admin. Make someone else an admin first.', 400);
+    }
 
     user.isActive = !user.isActive;
     await user.save();
+    const sessionsEnded = user.isActive ? 0 : await endAllSessions(user.id);
+    await writeUserLog(req, 'status', user, { changed: { isActive: { from: !user.isActive, to: user.isActive } }, sessionsEnded });
 
     res.json({
       id: user.id,

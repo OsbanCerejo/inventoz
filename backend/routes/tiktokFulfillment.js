@@ -1814,7 +1814,7 @@ router.post(
   }
 );
 
-router.post('/shipment', auth, checkPermission('tiktokFulfillment', 'view'), async (req, res) => {
+router.post('/shipment', auth, checkPermission('tiktokFulfillment', 'edit'), async (req, res) => {
   try {
     const showId = Number(req.body.showId);
     const tracking = normalizeTracking(req.body.tracking);
@@ -1935,7 +1935,7 @@ router.post('/shipment', auth, checkPermission('tiktokFulfillment', 'view'), asy
   }
 });
 
-router.post('/scan-item', auth, checkPermission('tiktokFulfillment', 'view'), async (req, res) => {
+router.post('/scan-item', auth, checkPermission('tiktokFulfillment', 'edit'), async (req, res) => {
   const transaction = await sequelize.transaction();
   try {
     const showId = Number(req.body.showId);
@@ -2184,7 +2184,7 @@ router.post('/scan-item', auth, checkPermission('tiktokFulfillment', 'view'), as
   }
 });
 
-router.post('/scan-product', auth, checkPermission('tiktokFulfillment', 'view'), async (req, res) => {
+router.post('/scan-product', auth, checkPermission('tiktokFulfillment', 'edit'), async (req, res) => {
   try {
     const showId = Number(req.body.showId);
     const tracking = normalizeTracking(req.body.tracking);
@@ -2459,7 +2459,7 @@ router.post('/scan-product', auth, checkPermission('tiktokFulfillment', 'view'),
   }
 });
 
-router.post('/close-shipment', auth, checkPermission('tiktokFulfillment', 'view'), async (req, res) => {
+router.post('/close-shipment', auth, checkPermission('tiktokFulfillment', 'edit'), async (req, res) => {
   const transaction = await sequelize.transaction();
   try {
     const showId = Number(req.body.showId);
@@ -2647,7 +2647,7 @@ router.post('/close-shipment', auth, checkPermission('tiktokFulfillment', 'view'
   }
 });
 
-router.post('/delete-link', auth, checkPermission('tiktokFulfillment', 'view'), async (req, res) => {
+router.post('/delete-link', auth, checkPermission('tiktokFulfillment', 'edit'), async (req, res) => {
   const transaction = await sequelize.transaction();
   try {
     const showId = Number(req.body.showId);
@@ -2904,7 +2904,7 @@ router.post('/delete-link', auth, checkPermission('tiktokFulfillment', 'view'), 
   }
 });
 
-router.post('/reset-unlinked-auction-scans', auth, checkPermission('tiktokFulfillment', 'view'), async (req, res) => {
+router.post('/reset-unlinked-auction-scans', auth, checkPermission('tiktokFulfillment', 'edit'), async (req, res) => {
   const transaction = await sequelize.transaction();
   try {
     const showId = Number(req.body.showId);

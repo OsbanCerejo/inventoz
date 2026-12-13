@@ -6,8 +6,13 @@ const fs = require("fs");
 const { parse } = require("csv-parse");
 const path = require("path");
 const { Products } = require("../models");
+const { adminAuth } = require("../middleware/auth");
 
-router.get("/getItem", async (req, res) => {
+// Phase 0 security: these routes had no login check. They are for admins only: the product page shows its eBay buttons
+// only to admins, and the eBay page needs an "ebay" permission that no one but an admin can hold (it isn't in the
+// permission list).
+
+router.get("/getItem", adminAuth, async (req, res) => {
   const { sku } = req.query;
   if (!sku) {
     return res.status(400).json({ message: "SKU is required" });
@@ -53,7 +58,7 @@ router.get("/getItem", async (req, res) => {
   }
 });
 
-router.post("/updateQuantity", async (req, res) => {
+router.post("/updateQuantity", adminAuth, async (req, res) => {
   const { sku, quantity } = req.body;
   if (!sku || quantity === undefined) {
     return res.status(400).json({ message: "SKU and quantity are required." });
@@ -111,7 +116,7 @@ router.post("/updateQuantity", async (req, res) => {
   }
 });
 
-router.post("/updatePrice", async (req, res) => {
+router.post("/updatePrice", adminAuth, async (req, res) => {
   const { sku, price } = req.body;
   if (!sku || price === undefined) {
     return res.status(400).json({ message: "SKU and price are required." });
@@ -188,7 +193,7 @@ router.post("/updatePrice", async (req, res) => {
   }
 });
 
-router.get("/testebay", async (req, res) => {
+router.get("/testebay", adminAuth, async (req, res) => {
   const TOKEN = await service.getAccessToken();
 
   const EBAY_API_URL =
@@ -223,7 +228,7 @@ router.get("/testebay", async (req, res) => {
   }
 });
 
-router.get("/bulk-migrate", async (req, res) => {
+router.get("/bulk-migrate", adminAuth, async (req, res) => {
     try {
         const csvFilePath = './uploads/active listings oll.csv';
         const items = [];

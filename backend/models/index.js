@@ -12,7 +12,7 @@ const db = {};
 const config = {
   database: process.env.DB_NAME || "inventoz",
   username: process.env.DB_USERNAME || "root",
-  password: process.env.DB_PASSWORD || "09shakil1998",
+  password: process.env.DB_PASSWORD,
   host: process.env.DB_HOST || "127.0.0.1",
   dialect: process.env.DB_DIALECT || "mysql",
   timezone: process.env.DB_TIMEZONE || "-04:00",

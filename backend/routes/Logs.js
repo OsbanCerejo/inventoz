@@ -9,10 +9,21 @@ const adminOnly = (req, res, next) => {
   next();
 };
 
-router.post("/addLog", async (req, res) => {
-  const logData = req.body;
+// Screens record what they did here (Add Product, Edit Product). Phase 0 security: it had no login check and saved the
+// whole body, so anyone could add entries in anyone's name at any date. Now it needs a login, the entry is always in the
+// signed-in person's name, dated now, and only these fields are kept.
+const LOG_FIELDS = ["type", "action", "entityType", "entityId", "changes", "previousState", "newState", "metaData"];
+
+router.post("/addLog", auth, async (req, res) => {
+  const body = req.body && typeof req.body === "object" && !Array.isArray(req.body) ? req.body : {};
+  const logData = {};
+  LOG_FIELDS.forEach((field) => {
+    if (body[field] !== undefined) logData[field] = body[field];
+  });
+  logData.userId = String(req.user.id);
+  logData.timestamp = new Date().toISOString();
   try {
-    const newLog = await Logs.create(logData);
+    await Logs.create(logData);
     res.status(200).send({ success: true });
   } catch (error) {
     console.error("Error saving log data:", error);

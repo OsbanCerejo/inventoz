@@ -418,6 +418,8 @@ function InvoiceTracker() {
   const canCreate = hasPermission("invoiceTracker", "create");
   const canEdit = hasPermission("invoiceTracker", "edit");
   const canDelete = hasPermission("invoiceTracker", "delete");
+  // Add Payment, Mark Paid and removing a payment also need Purchasing's "record payments" permission (the server checks it).
+  const canRecordPayments = hasPermission("payments", "record");
   const isReadOnly = dialogMode === "view";
   const isPaymentOnlyEdit = dialogMode === "edit" && form.inboundStatus !== "pending";
   // Release 4 (decision R4-4): once invoice entry follows Purchasing's rules, after receiving starts only the vendor,
@@ -2334,7 +2336,7 @@ function InvoiceTracker() {
                                 Open in Purchasing
                               </Button>
                             )}
-                            {!isReadOnly && form.paymentsInPurchasing && form.remainingBalance > 0 && (
+                            {!isReadOnly && canRecordPayments && form.paymentsInPurchasing && form.remainingBalance > 0 && (
                               <Button
                                 size="small"
                                 variant="outlined"
@@ -2348,7 +2350,7 @@ function InvoiceTracker() {
                                 {markPaidOpen ? "Cancel" : "Mark Paid"}
                               </Button>
                             )}
-                            {!isReadOnly && (!form.paymentsInPurchasing || form.remainingBalance > 0) && (
+                            {!isReadOnly && canRecordPayments && (!form.paymentsInPurchasing || form.remainingBalance > 0) && (
                               <Button
                                 size="small"
                                 variant="outlined"
@@ -2582,7 +2584,7 @@ function InvoiceTracker() {
                                     </Typography>
                                   )}
                                 </Box>
-                                {!isReadOnly && (
+                                {!isReadOnly && canRecordPayments && (
                                   <IconButton
                                     size="small"
                                     onClick={() => handleDeletePayment(p.id)}

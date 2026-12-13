@@ -4,8 +4,9 @@ const { ProductDetails } = require("../models");
 const { auth } = require('../middleware/auth');
 const { checkPermission } = require('../middleware/permissions');
 
+// Phase 0 security: the two reads had no login check; they now need products view, like the product page.
 // Get all product details
-router.get("/", async (req, res) => {
+router.get("/", auth, checkPermission('products', 'view'), async (req, res) => {
   try {
     const listOfProductDetails = await ProductDetails.findAll();
     res.json(listOfProductDetails);
@@ -16,7 +17,7 @@ router.get("/", async (req, res) => {
 });
 
 // Get product details by SKU
-router.get("/bySku", async (req, res) => {
+router.get("/bySku", auth, checkPermission('products', 'view'), async (req, res) => {
   const { sku } = req.query;
   try {
     const productDetails = await ProductDetails.findByPk(sku);

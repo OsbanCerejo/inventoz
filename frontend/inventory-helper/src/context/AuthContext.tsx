@@ -50,8 +50,6 @@ export const AuthProvider = ({ children }: { children: ReactNode }) => {
 
   const refreshPromiseRef = useRef<Promise<string | null> | null>(null);
   const idleTimerRef = useRef<number | null>(null);
-  const userRoleRef = useRef<string | null>(null);
-  userRoleRef.current = user?.role ?? null;
 
   const clearIdleTimer = () => {
     if (idleTimerRef.current) {
@@ -60,12 +58,14 @@ export const AuthProvider = ({ children }: { children: ReactNode }) => {
     }
   };
 
+  // Everyone, admins included, is signed out after IDLE_TIMEOUT_MINUTES without mouse or keyboard (Phase 0 security).
+  // The server ends the session too, so the token left in this browser stops working.
   const scheduleIdleLogout = (lastActivityAt: number) => {
     clearIdleTimer();
-    if (userRoleRef.current === "admin") return;
     const elapsed = Date.now() - lastActivityAt;
     const remaining = Math.max(IDLE_TIMEOUT_MS - elapsed, 0);
     idleTimerRef.current = window.setTimeout(() => {
+      axios.post(`${getServerUrl()}/auth/logout`, {}, { withCredentials: true }).catch(() => {});
       clearSession();
       window.location.assign("/login");
     }, remaining);
@@ -227,7 +227,7 @@ export const AuthProvider = ({ children }: { children: ReactNode }) => {
   }, []);
 
   useEffect(() => {
-    if (!isAuthenticated || user?.role === "admin") return;
+    if (!isAuthenticated) return;
 
     const events: Array<keyof WindowEventMap> = ["mousemove", "keydown", "click", "scroll", "touchstart"];
     const resetIdleTimer = () => touchLastActivity();
@@ -243,7 +243,7 @@ export const AuthProvider = ({ children }: { children: ReactNode }) => {
 
   useEffect(() => {
     const onStorage = (event: StorageEvent) => {
-      if (event.key === LAST_ACTIVITY_KEY && isAuthenticated && user?.role !== "admin") {
+      if (event.key === LAST_ACTIVITY_KEY && isAuthenticated) {
         scheduleIdleLogout(getLastActivityAt());
         return;
       }

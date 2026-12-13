@@ -5,6 +5,7 @@ const GeoIpService = require("../Services/GeoIpService");
 const { auth } = require("../middleware/auth");
 const { checkPermission } = require("../middleware/permissions");
 const { getClientIp } = require("../utils/requestContext");
+const { createRateLimiter } = require("../utils/rateLimit");
 
 const router = express.Router();
 
@@ -184,7 +185,12 @@ const upsertSession = async ({ body, req, now, eventType }) => {
   return { sessionId, visitorId };
 };
 
-router.post("/track", async (req, res) => {
+// Public website routes (no login by design). Phase 0 security: limited per address and overall, so nobody can flood
+// the tracking tables or the subscriber list. A visitor sends a heartbeat every 30 seconds plus a few events.
+const trackLimit = createRateLimiter({ windowMs: 60 * 1000, perKey: 120, overall: 3000 });
+const subscribeLimit = createRateLimiter({ windowMs: 15 * 60 * 1000, perKey: 5, overall: 200 });
+
+router.post("/track", trackLimit.middleware(getClientIp), async (req, res) => {
   try {
     const now = new Date();
     const eventType = toStringValue(req.body?.eventType, 80);
@@ -247,7 +253,7 @@ router.post("/track", async (req, res) => {
   }
 });
 
-router.post("/new-arrival-subscribe", async (req, res) => {
+router.post("/new-arrival-subscribe", subscribeLimit.middleware(getClientIp), async (req, res) => {
   try {
     const email = toStringValue(req.body?.email, 255).toLowerCase();
     if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {

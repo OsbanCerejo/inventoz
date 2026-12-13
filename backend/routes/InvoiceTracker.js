@@ -1383,7 +1383,9 @@ router.post("/:id/items/retroactive", auth, checkPermission("invoiceTracker", "e
   }
 });
 
-router.post("/:id/partial-payments", auth, checkPermission("invoiceTracker", "edit"), async (req, res) => {
+// Phase 0 security: recording, marking paid and removing a payment also need Purchasing's "record payments" permission
+// (payments.record), the same as Purchasing's own payment screen. Before, invoice tracker edit alone was enough.
+router.post("/:id/partial-payments", auth, checkPermission("invoiceTracker", "edit"), checkPermission("payments", "record"), async (req, res) => {
   const { transaction, moved } = await beginTransaction();
   try {
     const id = Number(req.params.id);
@@ -1510,7 +1512,7 @@ router.post("/:id/partial-payments", auth, checkPermission("invoiceTracker", "ed
 
 // "Mark paid" after the move: pays what is open on the invoice, on the date given, through the ledger. Before the
 // move the form's payment status does this, as it always has.
-router.post("/:id/mark-paid", auth, checkPermission("invoiceTracker", "edit"), async (req, res) => {
+router.post("/:id/mark-paid", auth, checkPermission("invoiceTracker", "edit"), checkPermission("payments", "record"), async (req, res) => {
   const { transaction, moved } = await beginTransaction();
   try {
     const id = Number(req.params.id);
@@ -1542,7 +1544,7 @@ router.post("/:id/mark-paid", auth, checkPermission("invoiceTracker", "edit"), a
   }
 });
 
-router.delete("/:id/partial-payments/:paymentId", auth, checkPermission("invoiceTracker", "edit"), async (req, res) => {
+router.delete("/:id/partial-payments/:paymentId", auth, checkPermission("invoiceTracker", "edit"), checkPermission("payments", "record"), async (req, res) => {
   const { transaction, moved } = await beginTransaction();
   try {
     const id = Number(req.params.id);

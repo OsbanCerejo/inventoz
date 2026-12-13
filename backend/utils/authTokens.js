@@ -57,6 +57,8 @@ const createRefreshToken = (user, sessionId = null) =>
 
 const verifyAccessToken = (token) => jwt.verify(token, ACCESS_SECRET());
 const verifyRefreshToken = (token) => jwt.verify(token, REFRESH_SECRET());
+// Logout only: finds the session named by an access token that has already expired. Never use it to let a request in.
+const verifyAccessTokenAllowExpired = (token) => jwt.verify(token, ACCESS_SECRET(), { ignoreExpiration: true });
 
 const decodeExpiryToMs = (expiresInRaw, fallbackMs) => {
   if (!expiresInRaw) return fallbackMs;
@@ -88,6 +90,7 @@ module.exports = {
   createRefreshToken,
   verifyAccessToken,
   verifyRefreshToken,
+  verifyAccessTokenAllowExpired,
   parseCookies,
   refreshCookieName,
   refreshCookieOptions,

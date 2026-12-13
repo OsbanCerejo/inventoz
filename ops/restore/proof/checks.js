@@ -193,7 +193,7 @@ const commands = {
       record("GET /api/purchasing/features", features.status, [200, 503], { body: features.body });
 
       const uploads = await fetch(`${base}/uploads/`);
-      record("GET /uploads/ (public folder, still open until R1.1)", uploads.status, [200, 301, 302, 403, 404]);
+      record("GET /uploads/ (closed since R1.1, Phase 0 security)", uploads.status, [404]);
 
       const ok = steps.every((s) => s.ok);
       write(label, { ok, steps, at: new Date().toISOString() });

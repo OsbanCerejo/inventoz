@@ -1502,7 +1502,7 @@ router.post(
   }
 );
 
-router.post('/shipment', auth, checkPermission('whatnotFulfillment', 'view'), async (req, res) => {
+router.post('/shipment', auth, checkPermission('whatnotFulfillment', 'edit'), async (req, res) => {
   try {
     const showId = Number(req.body.showId);
     const tracking = normalizeTracking(req.body.tracking);
@@ -1623,7 +1623,7 @@ router.post('/shipment', auth, checkPermission('whatnotFulfillment', 'view'), as
   }
 });
 
-router.post('/scan-item', auth, checkPermission('whatnotFulfillment', 'view'), async (req, res) => {
+router.post('/scan-item', auth, checkPermission('whatnotFulfillment', 'edit'), async (req, res) => {
   const transaction = await sequelize.transaction();
   try {
     const showId = Number(req.body.showId);
@@ -1873,7 +1873,7 @@ router.post('/scan-item', auth, checkPermission('whatnotFulfillment', 'view'), a
   }
 });
 
-router.post('/scan-product', auth, checkPermission('whatnotFulfillment', 'view'), async (req, res) => {
+router.post('/scan-product', auth, checkPermission('whatnotFulfillment', 'edit'), async (req, res) => {
   try {
     const showId = Number(req.body.showId);
     const tracking = normalizeTracking(req.body.tracking);
@@ -2148,7 +2148,7 @@ router.post('/scan-product', auth, checkPermission('whatnotFulfillment', 'view')
   }
 });
 
-router.post('/close-shipment', auth, checkPermission('whatnotFulfillment', 'view'), async (req, res) => {
+router.post('/close-shipment', auth, checkPermission('whatnotFulfillment', 'edit'), async (req, res) => {
   const transaction = await sequelize.transaction();
   try {
     const showId = Number(req.body.showId);
@@ -2336,7 +2336,7 @@ router.post('/close-shipment', auth, checkPermission('whatnotFulfillment', 'view
   }
 });
 
-router.post('/delete-link', auth, checkPermission('whatnotFulfillment', 'view'), async (req, res) => {
+router.post('/delete-link', auth, checkPermission('whatnotFulfillment', 'edit'), async (req, res) => {
   const transaction = await sequelize.transaction();
   try {
     const showId = Number(req.body.showId);
@@ -2591,7 +2591,7 @@ router.post('/delete-link', auth, checkPermission('whatnotFulfillment', 'view'),
   }
 });
 
-router.post('/reset-unlinked-auction-scans', auth, checkPermission('whatnotFulfillment', 'view'), async (req, res) => {
+router.post('/reset-unlinked-auction-scans', auth, checkPermission('whatnotFulfillment', 'edit'), async (req, res) => {
   const transaction = await sequelize.transaction();
   try {
     const showId = Number(req.body.showId);

@@ -356,6 +356,33 @@ const Users: React.FC = () => {
     }
   };
 
+  // The session this browser is using (read from the token), so the list can mark it instead of offering to end it.
+  const currentSessionId = (() => {
+    try {
+      const payload = (token || "").split(".")[1] || "";
+      return JSON.parse(atob(payload.replace(/-/g, "+").replace(/_/g, "/")))?.sessionId || null;
+    } catch {
+      return null;
+    }
+  })();
+  const [endingSessionId, setEndingSessionId] = useState<string | null>(null);
+
+  // Ends one session on the server now: that computer is signed out on its next click.
+  const endSession = async (sessionId: string) => {
+    try {
+      setEndingSessionId(sessionId);
+      await axios.post(getApiUrl(`api/users/sessions/${encodeURIComponent(sessionId)}/end`), {});
+      toast.success("Session ended");
+      fetchActiveSessions(true);
+      fetchInactiveSessions(true);
+    } catch (error) {
+      const message = axios.isAxiosError(error) ? error.response?.data?.error : undefined;
+      toast.error(message || "Failed to end the session");
+    } finally {
+      setEndingSessionId(null);
+    }
+  };
+
   const fetchActiveSessions = async (silent = false) => {
     if (!token) {
       setSessionsLoading(false);
@@ -847,6 +874,7 @@ const Users: React.FC = () => {
                           <TableCell><strong>Location</strong></TableCell>
                           <TableCell><strong>Login At</strong></TableCell>
                           <TableCell><strong>Last Seen</strong></TableCell>
+                          <TableCell />
                         </TableRow>
                       </TableHead>
                       <TableBody>
@@ -870,6 +898,21 @@ const Users: React.FC = () => {
                             </TableCell>
                             <TableCell>{formatDateTime(session.loginAt)}</TableCell>
                             <TableCell>{formatDateTime(session.lastSeenAt)}</TableCell>
+                            <TableCell align="right">
+                              {session.sessionId === currentSessionId ? (
+                                <Typography variant="caption" color="text.secondary">This session</Typography>
+                              ) : (
+                                <Button
+                                  size="small"
+                                  color="error"
+                                  variant="outlined"
+                                  disabled={endingSessionId === session.sessionId}
+                                  onClick={() => endSession(session.sessionId)}
+                                >
+                                  End
+                                </Button>
+                              )}
+                            </TableCell>
                           </TableRow>
                         ))}
                       </TableBody>

@@ -2,6 +2,8 @@ const express = require("express");
 const router = express.Router();
 const { Listings, Products } = require("../models");
 const Sequelize = require("sequelize");
+const { auth, adminAuth } = require("../middleware/auth");
+const { checkPermission } = require("../middleware/permissions");
 const Op = Sequelize.Op;
 
 const normalizeListingValue = (value) => {
@@ -17,7 +19,9 @@ const normalizeListingsPayload = (payload) => ({
   walmartOneLifeLuxuries: normalizeListingValue(payload.walmartOneLifeLuxuries),
 });
 
-router.post("/", async (req, res) => {
+// Phase 0 security: these routes had no login check. They now need the same permission as the product screens that
+// call them (Add Product: products create; Edit Product: products edit; the product page: products view).
+router.post("/", auth, checkPermission("products", "create"), async (req, res) => {
   try {
     const listingsObject = normalizeListingsPayload(req.body);
     // console.log("Listings object in backend is : ", listingsObject);
@@ -39,7 +43,7 @@ router.post("/", async (req, res) => {
 });
 
 // Get product listings by SKU
-router.get("/bySku", async (req, res) => {
+router.get("/bySku", auth, checkPermission("products", "view"), async (req, res) => {
   const { sku } = req.query;
   try {
     const productListings = await Listings.findByPk(sku);
@@ -54,7 +58,7 @@ router.get("/bySku", async (req, res) => {
   }
 });
 
-router.put("/", async (req, res) => {
+router.put("/", auth, checkPermission("products", "edit"), async (req, res) => {
   const productListings = normalizeListingsPayload(req.body);
   try {
     const [productListingsResponse, created] = await Listings.findOrCreate({
@@ -75,8 +79,12 @@ router.put("/", async (req, res) => {
   }
 });
 
-router.post("/updateQuantities", async (req, res) => {
+// No screen calls this; admins only.
+router.post("/updateQuantities", adminAuth, async (req, res) => {
   const listingsUpdates = req.body; // An array of updates with sku, quantitySold, and storeId
+  if (!Array.isArray(listingsUpdates)) {
+    return res.status(400).json({ error: "Send a list of updates." });
+  }
   try {
     const updatePromises = listingsUpdates.map(
       async ({ sku, quantitySold, storeId }) => {

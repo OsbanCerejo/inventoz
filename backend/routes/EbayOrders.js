@@ -2,9 +2,10 @@ const express = require('express');
 const router = express.Router();
 const ebayService = require('../Services/ebayService');
 const { Products, EbayOrders } = require('../models');
+const { adminAuth } = require('../middleware/auth');
 
-// Manual sync orders endpoint
-router.get('/sync', async (req, res) => {
+// Manual sync orders endpoint. It changes stock, so admins only (Phase 0 security; it had no login check).
+router.get('/sync', adminAuth, async (req, res) => {
     try {
         // console.log('Starting manual order sync...');
         

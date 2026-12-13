@@ -63,3 +63,6 @@ coverage/
 .gitmodules
 .gitkeep
 
+
+# Uploaded files live on the server's uploads volume, never in git (Phase 0 security: price lists were committed here).
+backend/uploads/

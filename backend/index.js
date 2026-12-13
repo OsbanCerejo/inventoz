@@ -184,10 +184,16 @@ if (process.env.UPLOADS_ACCESS_COUNTS !== 'off') {
   app.use('/uploads', uploadsAccess.middleware);
 }
 
-// Serve uploaded files
-// dotfiles 'ignore' also hides dot-directories (Express's default checks only the last path segment), so
-// Purchasing's private documents under uploads/.purchasing-private are never public. R1.1 closes /uploads.
-app.use('/uploads', express.static(path.join(__dirname, 'uploads'), { dotfiles: 'ignore' }));
+// /uploads is closed (R1.1, Phase 0 security): files are opened only through signed-in routes. Everything here answers
+// 404 except folders named in UPLOADS_PUBLIC_FOLDERS (never the financial ones). See core/uploadsAccess/closedUploads.js.
+{
+  const { mountClosedUploads, publicFoldersFrom } = require("./core/uploadsAccess/closedUploads");
+  const { publicFolders } = mountClosedUploads(app, {
+    uploadsDir: path.join(__dirname, 'uploads'),
+    publicFolders: publicFoldersFrom(process.env.UPLOADS_PUBLIC_FOLDERS),
+  });
+  if (publicFolders.length) console.log(`/uploads: still public folders: ${publicFolders.join(", ")}`);
+}
 app.use(express.static(path.join(__dirname, 'public', 'hba-site')));
 app.get('/', (req, res) => {
   res.sendFile(path.join(__dirname, 'public', 'hba-site', 'index.html'));

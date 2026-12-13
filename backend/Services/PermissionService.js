@@ -138,13 +138,13 @@ class PermissionService {
 
     // Delete all existing rows for this user — we'll re-insert only the allowed ones.
     // Storing allowed=false rows is wasteful; a missing row is treated as false by resolveForUser.
-    await UserPermission.destroy({ where: { userId } });
-
+    // One transaction, so two saves at the same moment can't interleave and nobody is ever left half-saved.
     const toInsert = items
       .filter((item) => {
         const id = Number(item.permissionId);
         return Number.isInteger(id) && id > 0 && !!item.allowed;
       })
+      .filter((item, index, all) => all.findIndex((other) => Number(other.permissionId) === Number(item.permissionId)) === index)
       .map((item) => ({
         userId,
         permissionId: Number(item.permissionId),
@@ -153,11 +153,19 @@ class PermissionService {
         updatedAt: now,
       }));
 
-    if (toInsert.length > 0) {
-      await UserPermission.bulkCreate(toInsert);
+    const transaction = await UserPermission.sequelize.transaction();
+    try {
+      await UserPermission.destroy({ where: { userId }, transaction });
+      if (toInsert.length > 0) {
+        await UserPermission.bulkCreate(toInsert, { transaction });
+      }
+      await transaction.commit();
+    } catch (error) {
+      await transaction.rollback();
+      throw error;
+    } finally {
+      this.clearUserCache(userId);
     }
-
-    this.clearUserCache(userId);
   }
 }
 

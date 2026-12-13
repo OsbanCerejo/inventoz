@@ -1,6 +1,7 @@
 const express = require('express');
 const router = express.Router();
 const { User } = require('../models');
+const bcrypt = require('bcryptjs');
 const { auth, adminAuth } = require('../middleware/auth');
 const { getUserPermissions } = require('../middleware/permissions');
 const UserSessionService = require('../Services/UserSessionService');
@@ -9,6 +10,7 @@ const {
   createAccessToken,
   createRefreshToken,
   verifyRefreshToken,
+  verifyAccessTokenAllowExpired,
   parseCookies,
   refreshCookieName,
   refreshCookieOptions,
@@ -16,23 +18,44 @@ const {
 
 const LOGIN_WINDOW_MS = 15 * 60 * 1000;
 const MAX_LOGIN_ATTEMPTS = 8;
+// Per email, whatever address the request claims (X-Forwarded-For can be made up), so guessing one account's password
+// from many claimed addresses is limited too. Higher than the per-address limit so a coworker's typos can't lock it.
+const MAX_LOGIN_ATTEMPTS_PER_EMAIL = 20;
+const MAX_TRACKED_KEYS = 10000;
 const loginAttempts = new Map();
+const LOGIN_FAILED = 'Invalid email or password';
+// Compared against when the email has no account, so a wrong email takes as long as a wrong password.
+const DUMMY_HASH = bcrypt.hashSync('not-a-real-password', 10);
 
-const getLoginKey = (req, email = '') =>
-  `${(req.ip || '').toLowerCase()}::${String(email || '').trim().toLowerCase()}`;
+const normalizeEmail = (email = '') => String(email || '').trim().toLowerCase();
+const getLoginKey = (req, email = '') => `${(req.ip || '').toLowerCase()}::${normalizeEmail(email)}`;
+const getEmailKey = (email = '') => `email::${normalizeEmail(email)}`;
 
-const isRateLimited = (key) => {
+const isRateLimited = (key, max = MAX_LOGIN_ATTEMPTS) => {
   const record = loginAttempts.get(key);
   if (!record) return false;
   if (Date.now() > record.expiresAt) {
     loginAttempts.delete(key);
     return false;
   }
-  return record.count >= MAX_LOGIN_ATTEMPTS;
+  return record.count >= max;
+};
+
+const sweepAttempts = () => {
+  const now = Date.now();
+  for (const [key, record] of loginAttempts) if (now > record.expiresAt) loginAttempts.delete(key);
+  // Still too many (a flood of made-up addresses): drop the oldest. The per-email counts are kept first.
+  if (loginAttempts.size > MAX_TRACKED_KEYS) {
+    for (const key of loginAttempts.keys()) {
+      if (loginAttempts.size <= MAX_TRACKED_KEYS) break;
+      if (!key.startsWith('email::')) loginAttempts.delete(key);
+    }
+  }
 };
 
 const registerFailedAttempt = (key) => {
   const now = Date.now();
+  if (loginAttempts.size >= MAX_TRACKED_KEYS) sweepAttempts();
   const record = loginAttempts.get(key);
   if (!record || now > record.expiresAt) {
     loginAttempts.set(key, { count: 1, expiresAt: now + LOGIN_WINDOW_MS });
@@ -59,9 +82,10 @@ const clearRefreshCookie = (res) => {
 // Login route
 router.post('/login', async (req, res) => {
   try {
-    const { email, password } = req.body;
+    const { email, password } = req.body || {};
     const rateKey = getLoginKey(req, email);
-    if (isRateLimited(rateKey)) {
+    const emailKey = getEmailKey(email);
+    if (isRateLimited(rateKey) || isRateLimited(emailKey, MAX_LOGIN_ATTEMPTS_PER_EMAIL)) {
       return res.status(429).json({
         error: 'Too many failed login attempts. Please wait and try again.',
       });
@@ -74,30 +98,24 @@ router.post('/login', async (req, res) => {
       });
     }
 
-    // Find user
-    const user = await User.findOne({ where: { email } });
-    if (!user) {
+    // Same answer for an unknown email and a wrong password, so the login page can't be used to find out which
+    // emails have accounts. "Inactive" is said only to someone who typed the right password.
+    const user = await User.findOne({ where: { email: String(email) } });
+    const isValidPassword = user
+      ? await user.validatePassword(String(password))
+      : (await bcrypt.compare(String(password), DUMMY_HASH)) && false;
+    if (!user || !isValidPassword) {
       registerFailedAttempt(rateKey);
-      return res.status(401).json({ 
-        error: 'No account found with this email' 
-      });
+      registerFailedAttempt(emailKey);
+      return res.status(401).json({ error: LOGIN_FAILED });
     }
     if (!user.isActive) {
-      registerFailedAttempt(rateKey);
       return res.status(403).json({
         error: 'This account is inactive. Contact an administrator.',
       });
     }
-
-    // Validate password
-    const isValidPassword = await user.validatePassword(password);
-    if (!isValidPassword) {
-      registerFailedAttempt(rateKey);
-      return res.status(401).json({ 
-        error: 'Invalid password' 
-      });
-    }
     clearFailedAttempts(rateKey);
+    clearFailedAttempts(emailKey);
 
     const sessionId = await UserSessionService.createSession(req, user.id);
     const token = createAccessToken(user, sessionId);
@@ -143,15 +161,32 @@ router.post('/refresh', async (req, res) => {
       return res.status(401).json({ error: 'Invalid refresh token.' });
     }
 
-    const user = await User.findOne({ where: { id: decoded.id } });
+    if (!decoded.sessionId) {
+      clearRefreshCookie(res);
+      return res.status(401).json({ error: 'Invalid refresh token.' });
+    }
+
+    const [user, session] = await Promise.all([
+      User.findOne({ where: { id: decoded.id } }),
+      UserSessionService.findSession(decoded.sessionId),
+    ]);
     if (!user || !user.isActive) {
+      clearRefreshCookie(res);
       return res.status(401).json({ error: 'Invalid refresh token.' });
     }
     if (Number(user.tokenVersion || 0) !== Number(decoded.tokenVersion || 0)) {
+      clearRefreshCookie(res);
       return res.status(401).json({ error: 'Refresh token expired.' });
     }
+    // A logged-out, ended, idle or too-old session can't be renewed.
+    const dead = UserSessionService.deadReason(session, user.id);
+    if (dead) {
+      if (dead === 'idle' || dead === 'expired') await UserSessionService.closeSession(decoded.sessionId);
+      clearRefreshCookie(res);
+      return res.status(401).json({ error: 'Your session has ended. Please sign in again.' });
+    }
 
-    const sessionId = decoded.sessionId || (await UserSessionService.createSession(req, user.id));
+    const sessionId = decoded.sessionId;
     const newAccessToken = createAccessToken(user, sessionId);
     const rotatedRefreshToken = createRefreshToken(user, sessionId);
     res.cookie(refreshCookieName, rotatedRefreshToken, refreshCookieOptions());
@@ -174,17 +209,28 @@ router.post('/refresh', async (req, res) => {
 });
 
 router.post('/logout', async (req, res) => {
+  const sessionIds = new Set();
   try {
     const cookies = parseCookies(req.headers.cookie);
     const refreshToken = cookies[refreshCookieName];
     if (refreshToken) {
       const decoded = verifyRefreshToken(refreshToken);
-      if (decoded?.sessionId) {
-        await UserSessionService.closeSession(decoded.sessionId);
-      }
+      if (decoded?.sessionId) sessionIds.add(decoded.sessionId);
     }
   } catch (error) {
-    // Ignore invalid/expired refresh cookie during logout.
+    // Ignore an invalid or expired refresh cookie during logout.
+  }
+  try {
+    const bearer = req.header('Authorization')?.replace('Bearer ', '');
+    if (bearer) {
+      const decoded = verifyAccessTokenAllowExpired(bearer);
+      if (decoded?.type === 'access' && decoded.sessionId) sessionIds.add(decoded.sessionId);
+    }
+  } catch (error) {
+    // Ignore a token we didn't sign.
+  }
+  for (const sid of sessionIds) {
+    await UserSessionService.closeSession(sid).catch(() => {});
   }
   clearRefreshCookie(res);
   return res.json({ success: true });
@@ -251,12 +297,17 @@ router.post('/users', adminAuth, async (req, res) => {
       });
     }
 
+    const validRoles = ['admin', 'listing', 'packing', 'warehouse_l1', 'warehouse_l2', 'accounts'];
+    if (role && !validRoles.includes(role)) {
+      return res.status(400).json({ error: 'Invalid role. Must be one of: ' + validRoles.join(', ') });
+    }
+
     const user = await User.create({
       name,
       username,
       email,
       password,
-      role: role || 'user'
+      role: role || 'listing'
     });
 
     res.status(201).json({
