@@ -53,7 +53,7 @@ const UserList: React.FC<UserListProps> = ({
     if (user.mfaEnabled) return <Chip label="On" size="small" color="success" variant="outlined" />;
     if (user.mfaRequired) {
       return (
-        <Tooltip title="This person's access needs two-step sign-in. They'll be asked to set it up at their next sign-in once it is required.">
+        <Tooltip title="Two-step sign-in is required for this person's access. They're asked to set it up at their next sign-in.">
           <Chip label="Off: needed" size="small" color="warning" />
         </Tooltip>
       );

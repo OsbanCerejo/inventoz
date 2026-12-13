@@ -4,6 +4,7 @@ const { User, UserSession, Logs } = require('../models');
 const { auth, requireRecentMfa } = require('../middleware/auth');
 const { securityStore } = require('../core/security/store');
 const { mfaService } = require('../core/security/mfaService');
+const mfaPolicy = require('../core/security/mfaPolicy');
 const { securityAudit } = require('../core/security/audit');
 const { getClientIp } = require('../utils/requestContext');
 const { checkPermission } = require('../middleware/permissions');
@@ -115,6 +116,8 @@ router.get('/', auth, checkPermission('users', 'view'), async (req, res) => {
     });
 
     const security = await securityStore().securityOfMany(users.map((u) => u.id));
+    // Two-step sign-in is optional while MFA_ENFORCEMENT is off (owner, Dec 13): then nobody is shown as needing it.
+    const enforced = mfaPolicy.enforcementOn();
     const out = [];
     for (const u of users) {
       const sec = security.get(Number(u.id)) || { isOwner: false, mfaEnabled: false };
@@ -123,7 +126,7 @@ router.get('/', auth, checkPermission('users', 'view'), async (req, res) => {
         isOwner: sec.isOwner,
         mfaEnabled: sec.mfaEnabled,
         // eslint-disable-next-line no-await-in-loop
-        mfaRequired: u.isActive ? await mfaService().isRequired(u, sec) : false,
+        mfaRequired: enforced && u.isActive ? await mfaService().isRequired(u, sec) : false,
       });
     }
     res.json(out);

@@ -139,13 +139,19 @@ const AccountSecurity = () => {
           <Chip size="small" color={status.enabled ? "success" : "default"} label={status.enabled ? "On" : "Off"} />
           {status.isOwner && <Chip size="small" color="secondary" label="Owner" />}
         </Stack>
-        {status.required && !status.enabled && (
+        {/* Optional for everyone while MFA_ENFORCEMENT is off (owner, Dec 13): the warning shows only once it is required. */}
+        {status.enforced && status.required && !status.enabled && (
           <Alert severity="warning" sx={{ mb: 2 }}>
-            Your account can change money, people or customer details, so it {status.enforced ? "needs" : "will soon need"} two-step
-            sign-in. Add a security key or an authenticator app below.
+            Your account can change money, people or customer details, so it needs two-step sign-in. Add a security key
+            or an authenticator app below.
           </Alert>
         )}
-        {status.isOwner && status.factors.filter((f) => f.type === "webauthn").length < 2 && (
+        {!status.enabled && !(status.enforced && status.required) && (
+          <Typography variant="body2" color="text.secondary" mb={2}>
+            Optional. When it's on, signing in asks for your security key or a code after the password.
+          </Typography>
+        )}
+        {status.isOwner && status.enabled && status.factors.filter((f) => f.type === "webauthn").length < 2 && (
           <Alert severity="info" sx={{ mb: 2 }}>
             As the owner, keep two security keys: one you carry and a spare kept somewhere safe.
           </Alert>

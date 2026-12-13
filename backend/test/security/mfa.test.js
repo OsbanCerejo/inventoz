@@ -297,3 +297,23 @@ test("adding a second key needs a recent confirmation, so a stolen half-signed-i
   const setup = await call(app, "POST", "/auth/mfa/totp/setup", { token: pending });
   assert.equal(setup.status, 403);
 });
+
+test("while it is optional, the Users page shows nobody as needing it; once required, the required people", async () => {
+  const admin = await person({ role: "admin" });
+  const payer = await person();
+  await grant(db, payer, ["payments.record"]);
+  const packer = await person({ role: "packing" });
+  const token = (await login(admin)).body.token;
+  assert.equal((await addKey(token, softKey())).status, 200, "the admin looking has it on, so the page opens either way");
+  const needed = async () => {
+    const res = await call(app, "GET", "/api/users", { token });
+    assert.equal(res.status, 200, JSON.stringify(res.body));
+    return res.body.filter((u) => u.mfaRequired).map((u) => u.id).sort((a, b) => a - b);
+  };
+
+  assert.deepEqual(await needed(), [], "optional: nobody is shown as needing it");
+  process.env.MFA_ENFORCEMENT = "on";
+  // Required means the access calls for it; the page shows "On" for the admin (on already) and "Off: needed" for the payer.
+  assert.deepEqual(await needed(), [admin.id, payer.id].sort((a, b) => a - b));
+  assert.ok(!(await needed()).includes(packer.id));
+});

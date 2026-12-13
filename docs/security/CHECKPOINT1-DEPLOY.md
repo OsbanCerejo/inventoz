@@ -118,7 +118,12 @@ SELECT u.id, u.username, u.name, u.role,
  ORDER BY why, u.username;
 ```
 
-The Users page shows the same: the **Two-step sign-in** column says "Off: needed" for these people.
+Once `MFA_ENFORCEMENT` is on, the Users page shows the same: the **Two-step sign-in** column says "Off: needed" for
+these people. While it is off, the column only says "On" or "Off", and the Security page doesn't tell anyone they need
+it.
+
+**Owner decision, Dec 13 (after the deploy):** two-step sign-in stays optional for everyone for now. Leave
+`MFA_ENFORCEMENT` out of the backend's settings. Step 7 below is for later, if that changes.
 
 **Step 7, when everyone on that list has a key or a phone with an authenticator app:** backend environment → add
 `MFA_ENFORCEMENT=on` → deploy/restart the backend. The next time each of them clicks anything, Inventoz asks them to

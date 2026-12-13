@@ -228,9 +228,12 @@ Where a permission isn't enough on its own, the module adds one rule function, i
   `@simplewebauthn/browser` for WebAuthn, `otpauth` for codes, `bcrypt` (already used) for backup codes. Checkpoint 1 uses
   `@simplewebauthn/server` 13.3.3 (Node 20 or later; 14 needs Node 22), `@simplewebauthn/browser` 13.3.0, `otpauth`
   9.6.0 and `qrcode` 1.5.4; tested on Node 26.
-- **Who must use it:** the owner, and anyone whose effective access includes a permission marked `requiresMfa`
-  (every admin-category permission and every money, bank and customer data permission). So giving someone payments
-  automatically makes MFA required for them; until they set it up they can only set it up.
+- **For now, nobody must use it** (owner, Dec 13, after checkpoint 1 went live): two-step sign-in is optional for
+  everyone, the owner included. `MFA_ENFORCEMENT` stays off. Anyone who turns it on is asked at every sign-in.
+- **Who would have to use it, once the owner turns it on:** the owner, and anyone whose effective access includes a
+  permission marked `requiresMfa` (every admin-category permission and every money, bank and customer data
+  permission). So giving someone payments makes MFA required for them; until they set it up they can only set it up.
+  Checkpoint 1 keeps this list in `backend/core/security/mfaPolicy.js`, unused while `MFA_ENFORCEMENT` is off.
 - **Everyone else:** decided Dec 13, not required at the start. Each role has a "requires MFA" switch, off for all
   roles except those holding `requiresMfa` permissions; the owner can turn it on for a role later (for example
   Listing Specialist) and its members are asked to set it up at their next sign-in.
@@ -504,6 +507,7 @@ acceptance tests run and passing. The order puts the highest protection first.
 1. ~~The frontend's permanent address~~. Decided Dec 13: it stays `inventoz-frontend.lprpnx.easypanel.host`.
 2. ~~Owner recovery~~. Decided Dec 13: as in section 6c (two keys, backup codes, console script).
 3. ~~MFA for everyone else~~. Decided Dec 13: only the required groups; a per-role switch turns it on later.
+   Changed Dec 13, after checkpoint 1 went live: optional for everyone for now; nobody is forced.
 4. ~~Session limits~~. Decided Dec 13: keep 30 minutes idle on screens, 60 on the server, 16 hours maximum.
 5. Each starter role's contents (before checkpoint 3).
 6. Who gets grant authority at the start, and over which roles (before checkpoint 3).
