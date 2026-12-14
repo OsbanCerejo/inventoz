@@ -53,8 +53,9 @@ looks wrong, you switch her back and today's ticks decide for her again, at once
   - switch one person, or everyone, back from the page, at once, with no deploy;
   - `ACCESS_ENFORCE=off` in the backend environment forces everyone back to today's checks, whatever the page says
     (needs a restart).
-- **Today's ticks stay untouched** and are no longer changed by the new pages. They are what decides if you switch
-  someone back. They are removed in a later checkpoint, after at least two quiet weeks on "Everyone" and a backup.
+- **Today's ticks stay untouched by the new pages.** Today's tick editor keeps working for people not yet switched
+  (question 3) and is read-only for switched people. The ticks are what decides if you switch someone back. They are
+  removed in a later checkpoint, after at least two quiet weeks on "Everyone" and a backup.
 
 ## 2. Users page (replaces today's)
 
@@ -152,9 +153,14 @@ Today's tables (`Users.role`, `Permissions`, `UserPermissions`, `opexAccess`, Pu
 4. You switch **yourself plus one person** first, then others as their reviews finish, then **Everyone**.
 5. After two quiet weeks on Everyone, a later checkpoint retires today's ticks (after a backup).
 
-## 10. Questions for you before I build (one at a time)
+## 10. Questions for you before I build (all answered Dec 14)
 
-1. Switching **person by person** (this plan) or **everyone at once**.
-2. The **"Administrator"** setting (today's admin role) for switched people: it still matters inside some actions
-   until checkpoint 4. Keep it per person as it is, or turn it off when an admin is switched over.
-3. **Today's Users page** after the switch: keep it available read-only for the two weeks, or hide it.
+1. ~~Switching person by person or everyone at once~~. Decided Dec 14: **person by person**, as planned.
+2. ~~The "Administrator" setting for switched people~~. Decided Dec 14: **kept per person, as it is**. Roles decide
+   which pages a switched person opens; on those pages, the checks inside actions that ask "is this an
+   Administrator?" (dating a payment in the past, the vendor price saved with an inbound, a second checklist, reopening
+   any ticket) still follow the setting until checkpoint 4 replaces them with permissions. The owner takes it off a
+   person on the Users page when wanted; only the owner makes someone an Administrator.
+3. ~~Today's ticks while people are being switched~~. Decided Dec 14: **today's tick editor keeps working for people
+   not yet switched**; it is read-only for switched people, and for everyone once the switch is on Everyone (kept
+   visible for reference and as the fallback when someone is switched back).
