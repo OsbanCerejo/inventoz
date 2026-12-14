@@ -387,6 +387,22 @@ role doesn't include `data.costs.view`.
 
 The exact list per role is reviewed with the owner, role by role, before checkpoint 3.
 
+**Reviewed Dec 14 (decision 5).** The starter roles are seeded by migration `20261213_security_030_access_review` and
+live in the database, so the owner changes them on the Access review page (Roles tab); the seed is not changed. The
+owner went through all 12 editable roles and kept them as seeded, with two additions made on the Roles tab:
+
+- **Purchasing Manager** also gets `data.vendorBalances.view`, `data.payments.view` and `data.financialFiles.view`,
+  so its "payments view only" shows the amounts owed, the payments and the financial files once checkpoint 5 hides
+  them from everyone without these permissions.
+- **Accounts** also gets `data.costs.view`, so someone entering or checking an invoice sees its line prices after
+  checkpoint 5.
+
+Clarified on the way: Live Show Host has no analytics (every analytics screen for shows has money in it); the sorting
+analytics pages show everyone's work (totals and a leaderboard), not only the viewer's; Operations Manager can't
+receive Purchasing invoices into stock (Warehouse Lead, Receiving Employee and Purchasing Manager can). Extra work for
+one person is given as a second role or an exception rather than by widening a role (for example Customer Service
+resending HBA order emails, receivers opening packing slips once receiving opens to staff).
+
 ---
 
 ## 12. Moving everyone over
@@ -547,7 +563,7 @@ The owner approved the checkpoint 2 plan with these adjustments; they replace an
 3. ~~MFA for everyone else~~. Decided Dec 13: only the required groups; a per-role switch turns it on later.
    Changed Dec 13, after checkpoint 1 went live: optional for everyone for now; nobody is forced.
 4. ~~Session limits~~. Decided Dec 13: keep 30 minutes idle on screens, 60 on the server, 16 hours maximum.
-5. Each starter role's contents (before checkpoint 3).
-6. Who gets grant authority at the start, and over which roles (before checkpoint 3).
+5. ~~Each starter role's contents~~. Decided Dec 14: as seeded, plus two additions (section 11).
+6. ~~Who gets grant authority at the start~~. Decided Dec 14: nobody but the owner. Managers with `access.users.manage` can add people (they start with No Access) but give no roles and act on nobody who holds one; the owner can give a person grant authority later, one person at a time, on the Users page (checkpoint 3).
 7. The sensitive list in section 7a: anything to add, remove or merge (before checkpoint 5).
 8. Supervisor PIN length and lockout (before checkpoint 7).
