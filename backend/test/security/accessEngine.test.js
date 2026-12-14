@@ -16,6 +16,7 @@ const routePolicies = require("../../core/access/routePolicies");
 const { effectiveAccess, decideRoute } = require("../../core/access/engine");
 const { passes, parse, formatToday } = require("../../core/access/rules");
 const migration = require("../../migrations/20261213_security_030_access_review");
+const jobsMigration = require("../../migrations/20261214_security_050_permission_jobs");
 
 const T0 = Date.parse("2026-12-14T12:00:00.000Z");
 const HOUR = 60 * 60 * 1000;
@@ -54,16 +55,34 @@ test("the permission list is consistent", () => {
   assert.match(catalog.VERSION, /^[0-9a-f]{12}$/);
 });
 
-test("the starter roles are the 13 of the design and name only real permissions", () => {
+test("permissions are jobs: each old permission sits in exactly one job, and the database change moves to real ones", () => {
+  const parts = catalog.ALL.flatMap((e) => e.includes);
+  assert.deepEqual(parts.filter((k, i) => parts.indexOf(k) !== i), [], "no old permission in two jobs");
+  for (const [old, [label, job]] of Object.entries(catalog.RETIRED)) {
+    assert.ok(!catalog.has(old), `${old} is retired, not in the list`);
+    assert.ok(label, old);
+    assert.ok(catalog.get(job).includes.includes(old), `${old} is listed in ${job}`);
+    assert.equal(jobsMigration.MOVE[old], job, `the database change moves ${old} to ${job}`);
+  }
+  for (const k of Object.keys(jobsMigration.MOVE)) assert.ok(catalog.retired(k), `${k} moved by the database change is retired`);
+  assert.equal(catalog.jobOf("tiktok.shows.view"), "shows.live.run");
+  assert.equal(catalog.jobOf("products.catalog.view"), "products.catalog.view");
+  assert.equal(catalog.jobOf("nonsense.key.here"), null);
+  assert.equal(catalog.labelOf("whatnot.shipments.scan"), `Scan Whatnot shipments (now part of "Scan shipments")`);
+  const labels = catalog.ALL.map((e) => e.label);
+  assert.deepEqual(labels.filter((l, i) => labels.indexOf(l) !== i), [], "no two permissions with the same name");
+});
+
+test("the starter roles are the 13 of the design and, moved to jobs, name only real permissions", () => {
   const names = migration.STARTER_ROLES.map((r) => r.name);
   assert.deepEqual(names, [
     "Owner", "Operations Manager", "Warehouse Lead", "Receiving Employee", "Packer", "Sorter", "Listing Specialist",
     "Purchasing Manager", "Accounts", "Customer Service", "Live Show Host", "Reports Viewer", "No Access",
   ]);
   for (const r of migration.STARTER_ROLES) {
-    const unknown = r.permissions.filter((k) => !catalog.has(k));
+    const unknown = r.permissions.map((k) => jobsMigration.MOVE[k] || k).filter((k) => !catalog.has(k));
     assert.deepEqual(unknown, [], `${r.name} names only real permissions`);
-    const ownerOnly = r.permissions.filter((k) => catalog.get(k).ownerControlled);
+    const ownerOnly = r.permissions.map((k) => jobsMigration.MOVE[k] || k).filter((k) => catalog.get(k).ownerControlled);
     assert.deepEqual(ownerOnly, [], `${r.name} holds no owner-controlled permission (only the owner gives those)`);
   }
   const owner = migration.STARTER_ROLES[0];
@@ -75,12 +94,12 @@ test("the starter roles are the 13 of the design and name only real permissions"
 test("roles add up; never allow beats roles and also allow", () => {
   const access = effectiveAccess(
     {
-      roles: [role("Packer", ["packing.scans.view", "packing.scans.record"]), role("Viewer", ["products.catalog.view"])],
+      roles: [role("Packer", ["fulfillment.shipments.scan", "packing.scans.record"]), role("Viewer", ["products.catalog.view"])],
       exceptions: [ex(1, "products.catalog.edit", "allow"), ex(2, "packing.scans.record", "deny"), ex(3, "products.catalog.edit", "deny")],
     },
     T0
   );
-  assert.ok(access.allowed.has("packing.scans.view"));
+  assert.ok(access.allowed.has("fulfillment.shipments.scan"));
   assert.ok(access.allowed.has("products.catalog.view"));
   assert.ok(!access.allowed.has("packing.scans.record"), "denied even though a role gives it");
   assert.ok(!access.allowed.has("products.catalog.edit"), "denied even though also allowed");
@@ -107,21 +126,21 @@ test("a denied dependency turns off what needs it, and is reported; a dependency
 
 test("temporary roles and exceptions start and stop on time, and the next change time is given", () => {
   const config = {
-    roles: [role("Cover", ["inbound.shipments.view"], { expiresAt: new Date(T0 + 2 * HOUR).toISOString() })],
+    roles: [role("Cover", ["inbound.shipments.receive"], { expiresAt: new Date(T0 + 2 * HOUR).toISOString() })],
     exceptions: [
       ex(1, "products.catalog.view", "allow", { startsAt: new Date(T0 + HOUR).toISOString() }),
-      ex(2, "inbound.shipments.view", "deny", { expiresAt: new Date(T0 + 30 * 60 * 1000).toISOString() }),
-      ex(3, "packing.scans.view", "allow", { revokedAt: new Date(T0 - HOUR).toISOString() }),
+      ex(2, "inbound.shipments.receive", "deny", { expiresAt: new Date(T0 + 30 * 60 * 1000).toISOString() }),
+      ex(3, "packing.scans.record", "allow", { revokedAt: new Date(T0 - HOUR).toISOString() }),
     ],
   };
   const now = effectiveAccess(config, T0);
   assert.deepEqual([...now.allowed].sort(), []);
   assert.equal(now.validUntil, T0 + 30 * 60 * 1000, "the deny ends first");
   const later = effectiveAccess(config, T0 + 45 * 60 * 1000);
-  assert.deepEqual([...later.allowed].sort(), ["inbound.shipments.view"]);
+  assert.deepEqual([...later.allowed].sort(), ["inbound.shipments.receive"]);
   assert.equal(later.validUntil, T0 + HOUR);
   const after = effectiveAccess(config, T0 + 90 * 60 * 1000);
-  assert.deepEqual([...after.allowed].sort(), ["inbound.shipments.view", "products.catalog.view"]);
+  assert.deepEqual([...after.allowed].sort(), ["inbound.shipments.receive", "products.catalog.view"]);
   const end = effectiveAccess(config, T0 + 2 * HOUR);
   assert.deepEqual([...end.allowed].sort(), ["products.catalog.view"], "the role ended exactly at its end time");
   assert.equal(end.validUntil, null);
@@ -161,18 +180,26 @@ test("route decisions: kinds, all-of, any-of, request conditions, switches, reco
   assert.deepEqual(decideRoute(both, who(["invoiceTracker.invoices.edit"])).missing, ["purchasing.payments.record"]);
   assert.equal(decideRoute(both, who(both.need)).allow, true);
 
-  const either = get("PUT /brands/:id/next-number");
+  // Any-of: the brand list opens with seeing products, editing them, or the sales analytics that pick a brand.
+  const either = get("GET /brands/");
   assert.equal(decideRoute(either, who([])).allow, false);
-  assert.equal(decideRoute(either, who(["products.catalog.create"])).allow, true);
-  assert.equal(decideRoute(either, who(["products.brands.edit"])).allow, true);
+  assert.equal(decideRoute(either, who(["products.catalog.edit"])).allow, true);
+  assert.equal(decideRoute(either, who(["reports.sales.view"])).allow, true);
 
-  const status = get("PATCH /customer-service/:id/status");
-  const editor = who(["customerService.tickets.view", "customerService.tickets.edit"]);
-  assert.equal(decideRoute(status, editor, { req: { body: { status: "in_progress" } } }).allow, true);
-  const resolving = decideRoute(status, editor, { req: { body: { status: "resolved" } } });
-  assert.equal(resolving.allow, false, "resolving needs resolve");
-  assert.deepEqual(resolving.missing, ["customerService.tickets.resolve"]);
-  assert.ok(resolving.inAction.includes("customerService.ticketScope") && resolving.inAction.includes("reopen"));
+  // A condition told from the request (made up here: since the jobs, resolving a ticket is part of working it).
+  const status = {
+    kind: "permission", need: ["customerService.tickets.work"], anyOf: [], switches: [], fields: [], resource: { rule: "customerService.ticketScope" },
+    conditions: [
+      { id: "close", need: ["customerService.tickets.supervise"], anyOf: [], when: (req) => req.body.status === "closed" },
+      { id: "reopen", need: ["customerService.tickets.work"], anyOf: [], when: null },
+    ],
+  };
+  const worker = who(["customerService.tickets.work"]);
+  assert.equal(decideRoute(status, worker, { req: { body: { status: "in_progress" } } }).allow, true);
+  const closing = decideRoute(status, worker, { req: { body: { status: "closed" } } });
+  assert.equal(closing.allow, false, "closing needs supervise");
+  assert.deepEqual(closing.missing, ["customerService.tickets.supervise"]);
+  assert.ok(closing.inAction.includes("customerService.ticketScope") && closing.inAction.includes("reopen"));
 
   const vendors = get("GET /api/purchasing/vendors/");
   assert.deepEqual(vendors.switches, [{ area: "vendors", need: "read" }]);

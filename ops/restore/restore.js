@@ -228,6 +228,10 @@ const main = async () => {
   });
   await step("migrated data: ids and values kept, nothing granted or switched on", () => tools("proof/checks.js", "migrated"));
   await step("smoke test after migrations (Purchasing must answer 200)", () => tools("proof/checks.js", "smoke", "smoke-after-migration"));
+  // Before the checkpoint 2 step, which reseeds the starter roles: this one sees the roles as they are in the backup.
+  await step("permissions become jobs (Dec 14): every role and exception moved, nobody loses anything, screens for everyone, undo and redo exact", () =>
+    tools("proof/access-jobs.js")
+  );
   await step("access review (security checkpoint 2): 8 tables, 13 roles, everyone compared, today's access unchanged, undo and redo", () => tools("proof/access.js"));
   await step("the switch (security checkpoint 3): Off after the change, one person switched over gets exactly what the review showed, switched back, undo and redo", () =>
     tools("proof/access-switch.js")

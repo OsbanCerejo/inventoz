@@ -73,10 +73,13 @@ function useAuthorityState(writeAuthority: Record<string, string> | undefined): 
 }
 
 export default function PurchasingSection() {
-  const { permissions, user } = useAuth();
+  const { permissions, user, hasPermission } = useAuth();
   const [result, setResult] = useState<FeaturesResult | null>(null);
   const location = useLocation();
   const isAdmin = user?.role === "admin";
+  // Settings: Administrators, as today. A person switched over to the new access rules gets it with "Purchasing settings
+  // (areas, rules)", like the server (its admins-only check steps aside for them).
+  const canSettings = isAdmin || (!!permissions?.newRules && hasPermission("purchasingSettings", "manage"));
 
   const alive = useRef(true);
   useEffect(() => {
@@ -135,7 +138,7 @@ export default function PurchasingSection() {
       {isAdmin ? " As an admin you can turn areas on in Settings." : ""}
     </Alert>
   );
-  if (visible.length === 0 && !isAdmin) {
+  if (visible.length === 0 && !canSettings) {
     return shell(
       <>
         <PageHeader title="Purchasing" />
@@ -144,8 +147,9 @@ export default function PurchasingSection() {
     );
   }
 
-  // Settings is for admins only, whatever its own flag says; the server refuses everyone else too.
-  const tabs: Area[] = isAdmin ? [...visible, "settings"] : visible;
+  // Settings is for admins (and switched people with its permission) only, whatever its own flag says; the server
+  // refuses everyone else too.
+  const tabs: Area[] = canSettings ? [...visible, "settings"] : visible;
   const segment = location.pathname.replace(/^\/purchasing\/?/, "").split("/")[0];
   const current = tabs.find((a) => LABELS[a].path === segment) ?? false;
 

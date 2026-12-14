@@ -43,6 +43,8 @@ import {
   PersonDetail,
   RoleDef,
   Row,
+  ScreenAccess,
+  ScreenUse,
   SecurityEvent,
   ShadowReport,
 } from "../services/accessApi";
@@ -102,7 +104,112 @@ const OUTCOME: Record<string, string> = {
 };
 
 /** One permission row: today, draft, where the draft comes from, the decision, and the pages behind it. */
-const PermissionRow = ({ row, selected, onSelect }: { row: Row; selected: boolean; onSelect: (on: boolean) => void }) => {
+const SCREEN_STATUS: Record<ScreenAccess["status"], "success" | "warning" | "default"> = {
+  opens: "success",
+  partly: "warning",
+  notInMenu: "default",
+  admin: "default",
+  noAccess: "default",
+};
+
+/** Names and screens per permission, from the catalog (a key it doesn't know is shown as it is). */
+const catalogLookup = (catalog: Catalog | null) => {
+  const byKey = new Map((catalog?.permissions || []).map((e) => [e.key, e]));
+  const labelOf = (key: string) => (key === "owner" ? "being the owner" : byKey.get(key)?.label || key);
+  const usesOf = (key: string) => byKey.get(key)?.screens;
+  return { labelOf, usesOf };
+};
+
+/** "Products (menu), Packing (2 parts)": the screens a permission is used on. */
+const usesText = (uses: ScreenUse[] | undefined) =>
+  !uses || uses.length === 0
+    ? "No screen yet (used in the background, by other tools, or field by field later)"
+    : uses.map((u) => `${u.name}${u.menu ? " (puts it in the menu)" : ` (${u.parts} part${u.parts === 1 ? "" : "s"})`}`).join(", ");
+
+/** Each screen for a role or person: in the menu or not, and the parts that stay closed (with what they need). */
+const ScreensTable = ({ screens, labelOf, testId }: { screens: ScreenAccess[]; labelOf: (key: string) => string; testId: string }) => {
+  const [showAll, setShowAll] = useState(false);
+  const [open, setOpen] = useState<string | null>(null);
+  const shown = showAll ? screens : screens.filter((s) => s.status === "opens" || s.status === "partly");
+  const needsText = (needs: string[]) => needs.map((n) => n.split("|").map(labelOf).join(" or ")).join(" and ");
+  return (
+    <Box data-testid={testId}>
+      <Stack direction="row" spacing={2} alignItems="center" sx={{ mb: 1 }}>
+        <Typography variant="body2">
+          Opens {screens.filter((s) => s.status === "opens" || s.status === "partly").length} of {screens.length} screens
+          {screens.some((s) => s.status === "partly") ? `; ${screens.filter((s) => s.status === "partly").length} with some parts closed` : ""}.
+        </Typography>
+        <FormControlLabel control={<Switch size="small" checked={showAll} onChange={(e) => setShowAll(e.target.checked)} />} label="Show every screen" />
+      </Stack>
+      <Box sx={{ overflowX: "auto" }}>
+        <Table size="small">
+          <TableHead>
+            <TableRow>
+              <TableCell>Screen</TableCell>
+              <TableCell>After switching</TableCell>
+              <TableCell>Why</TableCell>
+              <TableCell padding="checkbox" />
+            </TableRow>
+          </TableHead>
+          <TableBody>
+            {shown.map((s) => (
+              <Fragment key={s.id}>
+                <TableRow hover data-testid={`screen-${s.id}`}>
+                  <TableCell>
+                    <Typography variant="body2">{s.name}</Typography>
+                    <Typography variant="caption" color="text.secondary">
+                      {s.id}
+                    </Typography>
+                  </TableCell>
+                  <TableCell>
+                    <Chip size="small" label={s.statusText} color={SCREEN_STATUS[s.status]} variant={s.status === "opens" || s.status === "partly" ? "filled" : "outlined"} />
+                  </TableCell>
+                  <TableCell>
+                    <Typography variant="caption">
+                      {s.status === "notInMenu" ? `Needs ${needsText(s.menuMissing)}` : ""}
+                      {s.status === "partly" ? `${s.closed.length} of ${s.parts} parts closed` : ""}
+                      {s.menuRule ? `${s.status === "notInMenu" || s.status === "partly" ? " · " : ""}${s.menuRule}` : ""}
+                    </Typography>
+                  </TableCell>
+                  <TableCell padding="checkbox">
+                    {s.closed.length > 0 && (
+                      <IconButton size="small" onClick={() => setOpen(open === s.id ? null : s.id)} aria-label={`Show the closed parts of ${s.name}`}>
+                        {open === s.id ? <KeyboardArrowUpIcon /> : <KeyboardArrowDownIcon />}
+                      </IconButton>
+                    )}
+                  </TableCell>
+                </TableRow>
+                {open === s.id && (
+                  <TableRow>
+                    <TableCell colSpan={4} sx={{ bgcolor: "action.hover" }}>
+                      <Typography variant="caption" display="block" sx={{ mb: 1 }}>
+                        Parts of this screen they can't use. Many screens already hide these buttons and panels from people without the
+                        permission; a part marked &quot;when it opens&quot; may be loaded as soon as the screen or one of its panels opens.
+                      </Typography>
+                      <Table size="small">
+                        <TableBody>
+                          {s.closed.map((c) => (
+                            <TableRow key={c.route}>
+                              <TableCell sx={{ fontFamily: "monospace", fontSize: 12 }}>{c.route}</TableCell>
+                              <TableCell>{c.onOpen ? "when it opens" : "a button"}</TableCell>
+                              <TableCell>Needs {needsText(c.needs)}</TableCell>
+                            </TableRow>
+                          ))}
+                        </TableBody>
+                      </Table>
+                    </TableCell>
+                  </TableRow>
+                )}
+              </Fragment>
+            ))}
+          </TableBody>
+        </Table>
+      </Box>
+    </Box>
+  );
+};
+
+const PermissionRow = ({ row, selected, onSelect, uses }: { row: Row; selected: boolean; onSelect: (on: boolean) => void; uses?: ScreenUse[] }) => {
   const [open, setOpen] = useState(false);
   const s = STATUS[row.status];
   const sources = [
@@ -163,6 +270,9 @@ const PermissionRow = ({ row, selected, onSelect }: { row: Row; selected: boolea
               </Alert>
             ))}
             {row.requires.length > 0 && <Typography variant="caption" display="block">Needs: {row.requires.join(", ")}</Typography>}
+            <Typography variant="caption" display="block" sx={{ mb: 1 }}>
+              Used on: {usesText(uses)}
+            </Typography>
             <Table size="small">
               <TableHead>
                 <TableRow>
@@ -221,6 +331,7 @@ const PersonView = ({ id, catalog, onBack, onSwitched }: { id: number; catalog: 
     if (!detail) return [];
     return onlyDifferences ? detail.rows.filter((r) => r.status === "gain" || r.status === "loss" || r.status === "carriedOver" || r.needsDecision || r.conflicts.length) : detail.rows;
   }, [detail, onlyDifferences]);
+  const { labelOf, usesOf } = useMemo(() => catalogLookup(catalog), [catalog]);
 
   if (error) return <Alert severity="error">{error}</Alert>;
   if (!detail) return <CircularProgress />;
@@ -456,7 +567,7 @@ const PersonView = ({ id, catalog, onBack, onSwitched }: { id: number; catalog: 
             </TableHead>
             <TableBody>
               {rows.map((r) => (
-                <PermissionRow key={r.key} row={r} selected={selected.has(r.key)} onSelect={(on) => toggle(r.key, on)} />
+                <PermissionRow key={r.key} row={r} selected={selected.has(r.key)} onSelect={(on) => toggle(r.key, on)} uses={usesOf(r.key)} />
               ))}
               {rows.length === 0 && (
                 <TableRow>
@@ -467,6 +578,19 @@ const PersonView = ({ id, catalog, onBack, onSwitched }: { id: number; catalog: 
           </Table>
         </Box>
       </Paper>
+
+      {detail.screens && detail.screens.length > 0 && (
+        <Paper sx={{ p: 2 }}>
+          <Typography variant="subtitle1" gutterBottom>
+            Screens after switching
+          </Typography>
+          <Typography variant="caption" display="block" sx={{ mb: 1 }} color="text.secondary">
+            What {p.name || p.username} would open with these roles and exceptions once switched over. Read from the app's code; the browser
+            checks open each screen for real.
+          </Typography>
+          <ScreensTable screens={detail.screens} labelOf={labelOf} testId="person-screens" />
+        </Paper>
+      )}
 
       <Paper sx={{ p: 2 }}>
         <Typography variant="subtitle1" gutterBottom>
@@ -675,6 +799,8 @@ const RolesTab = ({ catalog }: { catalog: Catalog | null }) => {
   const [savingName, setSavingName] = useState(false);
   const [historyOf, setHistoryOf] = useState<RoleDef | null>(null);
   const [history, setHistory] = useState<SecurityEvent[] | null>(null);
+  const [screensOf, setScreensOf] = useState<RoleDef | null>(null);
+  const { labelOf } = useMemo(() => catalogLookup(catalog), [catalog]);
 
   const load = useCallback(async () => {
     try {
@@ -746,7 +872,14 @@ const RolesTab = ({ catalog }: { catalog: Catalog | null }) => {
                   )}
                   {r.unknown.length > 0 && <Alert severity="warning">Names permissions that no longer exist: {r.unknown.join(", ")}</Alert>}
                 </TableCell>
-                <TableCell>{r.isSystem ? "Everything (built in)" : r.permissions.length}</TableCell>
+                <TableCell>
+                  {r.isSystem ? "Everything (built in)" : r.permissions.length}
+                  {!r.isSystem && r.screens && (
+                    <Typography variant="caption" display="block" color="text.secondary">
+                      Opens {r.screens.filter((s) => s.status === "opens" || s.status === "partly").length} screens
+                    </Typography>
+                  )}
+                </TableCell>
                 <TableCell>{r.people}</TableCell>
                 <TableCell>{r.version}</TableCell>
                 <TableCell sx={{ whiteSpace: "nowrap" }}>
@@ -777,6 +910,11 @@ const RolesTab = ({ catalog }: { catalog: Catalog | null }) => {
                       Restore
                     </Button>
                   )}
+                  {!r.isSystem && r.screens && (
+                    <Button size="small" onClick={() => setScreensOf(r)}>
+                      Screens
+                    </Button>
+                  )}
                   <Button
                     size="small"
                     onClick={async () => {
@@ -797,6 +935,20 @@ const RolesTab = ({ catalog }: { catalog: Catalog | null }) => {
           </TableBody>
         </Table>
       </Paper>
+
+      <Dialog open={Boolean(screensOf)} onClose={() => setScreensOf(null)} fullWidth maxWidth="md">
+        <DialogTitle>Screens {screensOf?.name} opens</DialogTitle>
+        <DialogContent>
+          <Typography variant="caption" display="block" sx={{ mb: 1 }} color="text.secondary">
+            This role on its own, for a person switched over. Another role or an exception can add to it; an Administrator also gets the admins-only
+            screens from their role on the Users page.
+          </Typography>
+          {screensOf?.screens && <ScreensTable screens={screensOf.screens} labelOf={labelOf} testId="role-screens" />}
+        </DialogContent>
+        <DialogActions>
+          <Button onClick={() => setScreensOf(null)}>Close</Button>
+        </DialogActions>
+      </Dialog>
 
       <Dialog open={Boolean(editing)} onClose={() => setEditing(null)} fullWidth maxWidth="md">
         <DialogTitle>Change {editing?.name}</DialogTitle>
@@ -830,7 +982,10 @@ const RolesTab = ({ catalog }: { catalog: Catalog | null }) => {
                           <Typography component="span" variant="caption" color="text.secondary">
                             {c.key}
                             {c.ownerControlled ? " · only counts when the owner gives it" : ""}
-                            {c.requires.length ? ` · needs ${c.requires.join(", ")}` : ""}
+                            {c.requires.length ? ` · needs ${c.requires.map(labelOf).join(", ")}` : ""}
+                          </Typography>
+                          <Typography component="span" variant="caption" display="block" color="text.secondary">
+                            Used on: {usesText(c.screens)}
                           </Typography>
                         </span>
                       }

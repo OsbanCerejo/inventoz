@@ -51,7 +51,7 @@ const EbayAPI = () => {
     }
 
     try {
-      const response = await axios.post("/api/ebay/update-price", {
+      const response = await axios.post(getApiUrl("ebayAPI/updatePrice"), {
         sku,
         price,
       });

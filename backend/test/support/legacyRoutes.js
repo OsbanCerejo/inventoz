@@ -36,6 +36,7 @@ const originalGuard = purchasingAccess.guard;
 purchasingAccess.guard = (featureFlags, opts) => {
   const fn = originalGuard(featureFlags, opts);
   fn.legacyPurchasing = { area: opts.area, need: opts.need || "read", tick: opts.resource ? `${opts.resource}.${opts.action}` : null };
+  if (opts.ruleDecides) fn.legacyPurchasing.ruleDecides = true;
   return fn;
 };
 

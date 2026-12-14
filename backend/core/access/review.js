@@ -26,11 +26,11 @@ const POLICIES = [...routePolicies.POLICIES.values()];
 // Routes every signed-in person gets in both systems are left out of the comparison.
 const COMPARED = POLICIES.filter((p) => p.kind === "permission" || p.kind === "owner");
 
-/** Routes per permission key (as need, anyOf or condition). */
+/** Routes per permission key: the ones it counts for (need, condition, main key of an any-of). */
 const ROUTES_BY_KEY = (() => {
   const map = new Map();
   for (const p of COMPARED) {
-    for (const k of routePolicies.keysOf(p)) {
+    for (const k of routePolicies.ownersOf(p)) {
       if (!map.has(k)) map.set(k, []);
       map.get(k).push(p.key);
     }
@@ -38,9 +38,36 @@ const ROUTES_BY_KEY = (() => {
   return map;
 })();
 
+/** Routes a permission also opens as a later key of an any-of (the screen lists of step 1). */
+const ALSO_OPENS = (() => {
+  const map = new Map();
+  for (const p of COMPARED) {
+    const owners = routePolicies.ownersOf(p);
+    for (const k of routePolicies.keysOf(p)) {
+      if (owners.has(k)) continue;
+      if (!map.has(k)) map.set(k, []);
+      map.get(k).push(p.key);
+    }
+  }
+  return map;
+})();
+
+/**
+ * Whether a route opened for this person counts as a gain of `key`: a key it needs, or, for an any-of, the first of its
+ * keys the person holds (so one route opened is one gain, on the permission that opened it).
+ */
+const gainedThrough = (policy, key, allowed) => {
+  if (policy.need.includes(key)) return true;
+  if (policy.conditions.some((c) => c.need.includes(key))) return true;
+  const firstHeld = (list) => list.find((k) => allowed.has(k));
+  if (policy.anyOf.length && firstHeld(policy.anyOf) === key) return true;
+  return policy.conditions.some((c) => c.anyOf.length && firstHeld(c.anyOf) === key);
+};
+
 const hash = (value) => crypto.createHash("sha256").update(JSON.stringify(value)).digest("hex");
 
-const missingHas = (missing, key) => missing.some((m) => m === key || m.split("|").includes(key));
+// A missing any-of ("a|b|c") counts against its main key, the first.
+const missingHas = (missing, key) => missing.some((m) => m === key || m.split("|")[0] === key);
 
 /**
  * Route by route for one person: Map routeKey -> { today: bool, proposed: bool, missing: [...] }.
@@ -97,7 +124,11 @@ const comparePerson = (person, config, decisions, ctx) => {
       const r = routes.get(rk);
       if (r.today) todayCount += 1;
       if (r.today && !r.proposed && missingHas(r.missing, key)) lost.push(rk);
-      if (!r.today && r.proposed && proposed) gained.push(rk);
+      if (!r.today && r.proposed && proposed && gainedThrough(routePolicies.get(rk), key, access.allowed)) gained.push(rk);
+    }
+    for (const rk of ALSO_OPENS.get(key) || []) {
+      const r = routes.get(rk);
+      if (!r.today && r.proposed && proposed && gainedThrough(routePolicies.get(rk), key, access.allowed)) gained.push(rk);
     }
     const today = catalog.isDataPermission(key) ? "later" : routeKeys.length === 0 ? "none" : todayCount === routeKeys.length ? "yes" : todayCount > 0 ? "some" : "no";
     const allowExceptions = src.allow.map((id) => exceptionById.get(id)).filter(Boolean);
@@ -200,4 +231,4 @@ const suggestRole = (person, roles, ctx) => {
   return best;
 };
 
-module.exports = { comparePerson, suggestRole, routeResults, ROUTES_BY_KEY, COMPARED };
+module.exports = { comparePerson, suggestRole, routeResults, ROUTES_BY_KEY, ALSO_OPENS, COMPARED };

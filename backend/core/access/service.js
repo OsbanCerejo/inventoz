@@ -13,7 +13,8 @@
 
 const catalog = require("./catalog");
 const routePolicies = require("./routePolicies");
-const { comparePerson, suggestRole, ROUTES_BY_KEY } = require("./review");
+const { comparePerson, suggestRole, ROUTES_BY_KEY, ALSO_OPENS } = require("./review");
+const screens = require("./screens");
 const { effectiveAccess } = require("./engine");
 const { toDb, iso } = require("./store");
 
@@ -166,7 +167,9 @@ const createAccessService = ({ sequelize, store, today, audit, now = () => Date.
       grants,
       switchHistory,
       person: summary(p, result, suggestion, config, isSwitched(sw, p)),
-      rows: result.rows.map((row) => ({ ...row, routes: routeDetail(ROUTES_BY_KEY.get(row.key) || []) })),
+      rows: result.rows.map((row) => ({ ...row, routes: routeDetail([...new Set([...(ROUTES_BY_KEY.get(row.key) || []), ...row.gained])]) })),
+      // The screens this person would open once switched over, and the parts of them that stay closed.
+      screens: p.active ? screens.screensFor(result.access, { admin: p.admin }) : [],
       assignments: config.assignments,
       exceptions: config.allExceptions,
       decisions: decisions.slice().reverse(),
@@ -174,6 +177,13 @@ const createAccessService = ({ sequelize, store, today, audit, now = () => Date.
       roles: roles.map((r) => ({ id: r.id, name: r.name, assignable: r.assignable && !r.isSystem && !r.retiredAt, version: r.version, retired: !!r.retiredAt, tooPowerful: tooPowerful(r.permissions.map((x) => x.key)).length > 0 })),
     };
   };
+
+  /** What a role gives on its own, as if the owner had given it (owner-only permissions included). */
+  const roleAccess = (r) =>
+    effectiveAccess(
+      { isOwner: false, ownerUserId: -1, roles: [{ id: r.id, assignedBy: -1, permissions: r.permissions.map((x) => ({ key: x.key, addedBy: -1 })) }], exceptions: [] },
+      now()
+    );
 
   const roles = async () => {
     const [list, assignments] = await Promise.all([store.listRoles(), store.query("SELECT roleId, COUNT(*) AS n FROM accessUserRoles WHERE removedAt IS NULL GROUP BY roleId")]);
@@ -187,6 +197,9 @@ const createAccessService = ({ sequelize, store, today, audit, now = () => Date.
         people: used.get(r.id) || 0,
         unknown: r.permissions.filter((p) => !catalog.has(p.key)).map((p) => p.key),
         tooPowerful: tooPowerful(r.permissions.map((p) => p.key)),
+        // The screens this role opens on its own, as if the owner gave it (an Administrator's admins-only screens come
+        // from their role on the Users page, not from this role).
+        screens: screens.screensFor(roleAccess(r)),
       })),
     };
   };
@@ -195,7 +208,8 @@ const createAccessService = ({ sequelize, store, today, audit, now = () => Date.
     version: catalog.VERSION,
     policyVersion: routePolicies.VERSION,
     modules: catalog.MODULES,
-    permissions: catalog.ALL.map((e) => ({ ...e, routes: ROUTES_BY_KEY.get(e.key) || [] })),
+    permissions: catalog.ALL.map((e) => ({ ...e, routes: ROUTES_BY_KEY.get(e.key) || [], alsoOpens: ALSO_OPENS.get(e.key) || [], screens: screens.usedOn(e.key) })),
+    retired: Object.entries(catalog.RETIRED).map(([key, [label, job]]) => ({ key, label, job })),
   });
 
   // Changes ------------------------------------------------------------------------------------------------------------
@@ -469,7 +483,8 @@ const createAccessService = ({ sequelize, store, today, audit, now = () => Date.
   };
   const entryView = (key) => {
     const e = catalog.get(key);
-    return { key, label: e ? e.label : key, module: e ? e.module : null, sensitive: e ? e.sensitive || null : null };
+    // A permission merged into a job on Dec 14 keeps its old name in the history, with the job it is part of now.
+    return { key, label: catalog.labelOf(key), module: e ? e.module : null, sensitive: e ? e.sensitive || null : null };
   };
   const accessOf = (config, ownerUserId, at) =>
     effectiveAccess({ isOwner: false, ownerUserId, roles: config.roles, exceptions: config.exceptions }, at);

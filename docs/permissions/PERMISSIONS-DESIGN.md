@@ -93,6 +93,12 @@ the window gets focus.
 
 ## 3. The permission list (catalog)
 
+> **Dec 14, 2026: jobs.** The everyday permissions below were merged into 40 jobs (87 permissions in all instead of
+> 124): "Scan shipments" instead of six TikTok and Whatnot ticks, and so on. Each job lists the old permissions it
+> `includes`; `catalog.js` keeps the old names in `RETIRED` for the history. Purchasing, Operating Expenses, the money
+> fields and the access permissions are unchanged. Why and how: `SCREENS-AND-PERMISSIONS.md` and
+> `docs/security/JOBS-DEPLOY.md`. The tables below are the design as first written.
+
 ### 3a. Shape
 
 One file in code, `backend/core/access/catalog.js`, is the only definition. A migration copies it into the existing

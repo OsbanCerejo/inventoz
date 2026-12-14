@@ -338,7 +338,12 @@ const Users: React.FC = () => {
   const [csNotifLoading, setCsNotifLoading] = useState(false);
   const [csNotifSaving, setCsNotifSaving] = useState(false);
 
-  const { user: currentUser, token } = useAuth();
+  const { user: currentUser, token, permissions, hasPermission } = useAuth();
+  // Who may open this page: Administrators, as today; a person switched over to the new access rules opens it with
+  // "See people and their access" (the menu shows it the same way). Who is signed in needs "See who is signed in".
+  const switched = !!permissions?.newRules;
+  const canOpen = switched ? hasPermission("users", "view") : currentUser?.role === "admin";
+  const canSeeSessions = switched ? hasPermission("sessions", "view") : currentUser?.role === "admin";
 
   const fetchUsers = async () => {
     if (!token) {
@@ -436,21 +441,25 @@ const Users: React.FC = () => {
   };
 
   useEffect(() => {
-    if (token) {
+    if (token && canOpen) {
       fetchUsers();
-      fetchActiveSessions();
-      fetchInactiveSessions();
+      if (canSeeSessions) {
+        fetchActiveSessions();
+        fetchInactiveSessions();
+      } else {
+        setSessionsLoading(false);
+      }
     }
-  }, [token]);
+  }, [token, canOpen, canSeeSessions]);
 
   useEffect(() => {
-    if (!token) return;
+    if (!token || !canOpen || !canSeeSessions) return;
     const id = window.setInterval(() => {
       fetchActiveSessions(true);
       fetchInactiveSessions(true);
     }, 60000);
     return () => window.clearInterval(id);
-  }, [token]);
+  }, [token, canOpen, canSeeSessions]);
 
   const handleAddUser = async (userData: Partial<User>) => {
     try {
@@ -554,7 +563,7 @@ const Users: React.FC = () => {
     );
   }
 
-  if (currentUser?.role !== 'admin') {
+  if (!canOpen) {
     return (
       <Box sx={{ mt: 4, px: 3 }}>
         <Alert severity="error">
@@ -888,6 +897,8 @@ const Users: React.FC = () => {
             }}
           />
 
+          {canSeeSessions && (
+          <>
           <Box mt={4}>
             <Card>
               <CardHeader
@@ -1025,6 +1036,8 @@ const Users: React.FC = () => {
               </CardContent>
             </Card>
           </Box>
+          </>
+          )}
         </>
       )}
 

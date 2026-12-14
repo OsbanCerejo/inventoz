@@ -79,17 +79,21 @@ const labelOf = (event: string) => LABEL[event] || (event.startsWith("user_") ? 
 const when = (v: string) => new Date(v).toLocaleString();
 const toIso = (local: string) => (local ? new Date(local).toISOString() : undefined);
 
-/** A short line from the details: the role, permission, mode or what changed. */
-const detailText = (e: SecurityEvent) => {
+/**
+ * A short line from the details: the role, permission, mode or what changed. Permissions are shown as recorded; one
+ * merged into a job on Dec 14 says which job it is part of now.
+ */
+const detailText = (e: SecurityEvent, retired: Record<string, string>) => {
   const d = e.details || {};
   const parts: string[] = [];
+  const key = (k: string) => (retired[k] ? `${k} (now part of ${retired[k]})` : k);
   if (typeof d.role === "string") parts.push(d.role);
-  if (typeof d.permission === "string") parts.push(d.permission);
-  if (typeof d.key === "string") parts.push(d.key);
+  if (typeof d.permission === "string") parts.push(key(d.permission));
+  if (typeof d.key === "string") parts.push(key(d.key));
   if (typeof d.name === "string" && e.targetType === "role") parts.push(d.name);
   if (typeof d.from === "string" && typeof d.to === "string") parts.push(`${d.from} → ${d.to}`);
-  if (Array.isArray(d.added) && d.added.length) parts.push(`added ${(d.added as string[]).join(", ")}`);
-  if (Array.isArray(d.removed) && d.removed.length) parts.push(`took out ${(d.removed as string[]).join(", ")}`);
+  if (Array.isArray(d.added) && d.added.length) parts.push(`added ${(d.added as string[]).map(key).join(", ")}`);
+  if (Array.isArray(d.removed) && d.removed.length) parts.push(`took out ${(d.removed as string[]).map(key).join(", ")}`);
   if (typeof d.enforced === "boolean") parts.push(d.enforced ? "in effect" : "draft");
   return parts.join(" · ");
 };
@@ -107,6 +111,7 @@ const SecurityHistory = () => {
   const [error, setError] = useState("");
   const [check, setCheck] = useState<ChainCheck | null>(null);
   const [checking, setChecking] = useState(false);
+  const [retired, setRetired] = useState<Record<string, string>>({});
 
   const query = useCallback(
     (before?: number) => ({ userId: person?.id, event: kind || undefined, from: toIso(from), to: toIso(to), before, limit: PAGE }),
@@ -148,6 +153,12 @@ const SecurityHistory = () => {
   useEffect(() => {
     load();
   }, [load]);
+  useEffect(() => {
+    accessApi
+      .catalog()
+      .then((c) => setRetired(Object.fromEntries((c.retired || []).map((r) => [r.key, r.job]))))
+      .catch(() => setRetired({}));
+  }, []);
   useEffect(() => {
     runCheck();
     axios
@@ -246,7 +257,7 @@ const SecurityHistory = () => {
                     <TableCell>{labelOf(e.event)}</TableCell>
                     <TableCell>{e.actorName || (e.actorUserId ? `#${e.actorUserId}` : "")}</TableCell>
                     <TableCell>{e.targetType === "user" ? e.targetName || `#${e.targetId}` : e.targetType === "role" ? `role #${e.targetId}` : e.targetId || ""}</TableCell>
-                    <TableCell>{detailText(e)}</TableCell>
+                    <TableCell>{detailText(e, retired)}</TableCell>
                     <TableCell>{e.reason || ""}</TableCell>
                     <TableCell>{e.ip || ""}</TableCell>
                   </TableRow>

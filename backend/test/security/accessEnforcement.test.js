@@ -136,7 +136,7 @@ test("switched over: roles decide each route; today's ticks and the admins-only 
   assert.equal(refused.status, 403, "today's products.delete tick no longer counts");
   assert.equal(refused.body.code, "access_denied");
   assert.equal(refused.body.permission, "products.catalog.delete");
-  assert.match(refused.body.error, /Delete products \(products\.catalog\.delete\)/);
+  assert.match(refused.body.error, /Delete and merge \(products\.catalog\.delete\)/);
   // An admins-only router and adminAuth: the route's rule decides for a switched person who isn't an Administrator.
   assert.equal((await call(app, "GET", "/operations-cost/categories", as(staff))).status, 200, "admins-only router steps aside");
   const flags = await call(app, "GET", "/api/purchasing/settings/flags", as(staff));
@@ -337,7 +337,7 @@ test("every permission: holding only it (and what it needs) opens its routes; a 
     }
   }
   sw.stop();
-  assert.ok(version > 100);
+  assert.equal(version, catalog.ALL.length + 1, "every permission was tried");
   assert.deepEqual(problems, []);
 });
 
@@ -371,7 +371,7 @@ test("today's screens and the checks inside actions answer from the new access",
   const before = (await call(app, "GET", "/auth/permissions", as(staff))).body;
   assert.equal(before.newRules, false);
   assert.ok(before.permissions.products.includes("delete"), "today: the tick");
-  await reviewAndSwitch(owner, staff, await makeRole(owner, "Test Viewer", ["products.catalog.view", "whatnot.shows.view"]));
+  await reviewAndSwitch(owner, staff, await makeRole(owner, "Test Viewer", ["products.catalog.view", "shows.live.run"]));
   const after = (await call(app, "GET", "/auth/permissions", as(staff))).body;
   assert.equal(after.newRules, true);
   assert.deepEqual(after.permissions.products, ["view"], "only what the role gives");

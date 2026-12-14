@@ -1,0 +1,1251 @@
+{
+ "screens": [
+  {
+   "id": "/addProduct",
+   "name": "Add Product",
+   "file": "pages/AddProduct.tsx",
+   "guard": {
+    "resource": "addProduct",
+    "action": "create",
+    "menuItem": "addProduct"
+   },
+   "loads": [
+    "GET /brands/",
+    "GET /fragrance-notes/product/:sku",
+    "GET /products/findAndCount/:skuPrefix"
+   ],
+   "routes": [
+    "GET /brands/",
+    "GET /fragrance-notes/",
+    "GET /fragrance-notes/product/:sku",
+    "GET /products/findAndCount/:skuPrefix",
+    "POST /inbound/",
+    "POST /listings/",
+    "POST /logs/addLog",
+    "POST /productDetails/addProductDetails",
+    "POST /products/",
+    "PUT /brands/:id/next-number",
+    "PUT /fragrance-notes/product/:sku"
+   ]
+  },
+  {
+   "id": "/audit-log",
+   "name": "Audit Log",
+   "file": "pages/AuditLog.tsx",
+   "guard": {
+    "requireAdmin": true
+   },
+   "loads": [],
+   "routes": [
+    "GET /logs/sku/:sku"
+   ]
+  },
+  {
+   "id": "/barcode-scan",
+   "name": "Barcode Scan",
+   "file": "pages/BarcodeScan.tsx",
+   "guard": {
+    "menuItem": "barcodeScan"
+   },
+   "loads": [],
+   "routes": [
+    "GET /api/barcode-scan/search/:barcode",
+    "POST /api/barcode-scan/"
+   ]
+  },
+  {
+   "id": "/brands",
+   "name": "Brands",
+   "file": "pages/Brands.tsx",
+   "guard": {
+    "resource": "brands",
+    "action": "view",
+    "menuItem": "brands"
+   },
+   "loads": [
+    "GET /brands/"
+   ],
+   "routes": [
+    "GET /brands/",
+    "POST /brands/",
+    "PUT /brands/:id"
+   ]
+  },
+  {
+   "id": "/customer-service",
+   "name": "Customer Service",
+   "file": "pages/CustomerService.tsx",
+   "guard": {
+    "resource": "customerService",
+    "action": "view",
+    "menuItem": "customerService"
+   },
+   "loads": [
+    "GET /customer-service/",
+    "GET /customer-service/:id",
+    "GET /customer-service/dashboard",
+    "GET /customer-service/notifications/mine",
+    "GET /customer-service/users"
+   ],
+   "routes": [
+    "GET /customer-service/",
+    "GET /customer-service/:id",
+    "GET /customer-service/dashboard",
+    "GET /customer-service/notifications/mine",
+    "GET /customer-service/users",
+    "PATCH /customer-service/:id/archive",
+    "PATCH /customer-service/:id/status",
+    "PATCH /customer-service/notifications/:notifId/read",
+    "PATCH /customer-service/notifications/read-all",
+    "POST /customer-service/",
+    "POST /customer-service/:id/notes",
+    "PUT /customer-service/:id"
+   ]
+  },
+  {
+   "id": "/daily-checklist",
+   "name": "Daily Checklist",
+   "file": "pages/DailyChecklist.tsx",
+   "guard": {
+    "menuItem": "dailyChecklist"
+   },
+   "loads": [
+    "GET /api/checklist/status",
+    "GET /products/checklist"
+   ],
+   "routes": [
+    "GET /api/checklist/status",
+    "GET /products/checklist",
+    "POST /api/checklist/submit"
+   ]
+  },
+  {
+   "id": "/ebayAPI",
+   "name": "eBay listings",
+   "file": "pages/EbayApi.tsx",
+   "guard": {
+    "resource": "ebay",
+    "action": "view",
+    "menuItem": "orders"
+   },
+   "loads": [],
+   "routes": [
+    "GET /ebayAPI/getItem",
+    "POST /ebayAPI/updatePrice",
+    "POST /ebayAPI/updateQuantity"
+   ]
+  },
+  {
+   "id": "/editProduct",
+   "name": "Edit Product",
+   "file": "pages/EditProduct.tsx",
+   "guard": {
+    "resource": "products",
+    "action": "edit",
+    "via": "the Edit button on a product"
+   },
+   "loads": [
+    "GET /brands/",
+    "GET /fragrance-notes/product/:sku",
+    "GET /product-vendor-prices/:sku"
+   ],
+   "routes": [
+    "DELETE /product-vendor-prices/:id",
+    "GET /brands/",
+    "GET /fragrance-notes/",
+    "GET /fragrance-notes/product/:sku",
+    "GET /product-vendor-prices/:sku",
+    "POST /logs/addLog",
+    "POST /product-vendor-prices/",
+    "PUT /fragrance-notes/product/:sku",
+    "PUT /listings/",
+    "PUT /product-vendor-prices/:id",
+    "PUT /productDetails/",
+    "PUT /products/"
+   ]
+  },
+  {
+   "id": "/expenses/",
+   "name": "Operating Expenses: Overview",
+   "file": "opex/OverviewPage.tsx",
+   "guard": {
+    "opex": true
+   },
+   "loads": [
+    "GET /api/opex/compare",
+    "GET /api/opex/expenses/:id",
+    "GET /api/opex/me",
+    "GET /api/opex/overview",
+    "GET /api/opex/settings",
+    "GET /api/opex/suggestions"
+   ],
+   "routes": [
+    "GET /api/opex/compare",
+    "GET /api/opex/expenses/:id",
+    "GET /api/opex/me",
+    "GET /api/opex/overview",
+    "GET /api/opex/settings",
+    "GET /api/opex/suggestions",
+    "POST /api/opex/alerts/dismiss",
+    "POST /api/opex/expenses",
+    "POST /api/opex/expenses/:id/changes"
+   ]
+  },
+  {
+   "id": "/expenses/budgets",
+   "name": "Operating Expenses: Budgets",
+   "file": "opex/BudgetsPage.tsx",
+   "guard": {
+    "opex": true
+   },
+   "loads": [
+    "GET /api/opex/budgets",
+    "GET /api/opex/expenses/:id",
+    "GET /api/opex/me",
+    "GET /api/opex/settings",
+    "GET /api/opex/suggestions"
+   ],
+   "routes": [
+    "DELETE /api/opex/access/:userId",
+    "GET /api/opex/access",
+    "GET /api/opex/budgets",
+    "GET /api/opex/compare",
+    "GET /api/opex/expenses",
+    "GET /api/opex/expenses/:id",
+    "GET /api/opex/history",
+    "GET /api/opex/me",
+    "GET /api/opex/occurrences",
+    "GET /api/opex/overview",
+    "GET /api/opex/settings",
+    "GET /api/opex/suggestions",
+    "PATCH /api/opex/categories/:id",
+    "POST /api/opex/alerts/dismiss",
+    "POST /api/opex/categories",
+    "POST /api/opex/categories/:id/move-expenses",
+    "POST /api/opex/expenses",
+    "POST /api/opex/expenses/:id/changes",
+    "POST /api/opex/expenses/:id/preview",
+    "PUT /api/opex/access/:userId",
+    "PUT /api/opex/budgets",
+    "PUT /api/opex/settings/alerts",
+    "PUT /api/opex/settings/records-start"
+   ]
+  },
+  {
+   "id": "/expenses/list",
+   "name": "Operating Expenses: Expenses",
+   "file": "opex/ExpensesPage.tsx",
+   "guard": {
+    "opex": true
+   },
+   "loads": [
+    "GET /api/opex/expenses",
+    "GET /api/opex/expenses/:id",
+    "GET /api/opex/me",
+    "GET /api/opex/occurrences",
+    "GET /api/opex/settings",
+    "GET /api/opex/suggestions"
+   ],
+   "routes": [
+    "GET /api/opex/expenses",
+    "GET /api/opex/expenses/:id",
+    "GET /api/opex/me",
+    "GET /api/opex/occurrences",
+    "GET /api/opex/settings",
+    "GET /api/opex/suggestions",
+    "POST /api/opex/expenses",
+    "POST /api/opex/expenses/:id/changes"
+   ]
+  },
+  {
+   "id": "/expenses/settings",
+   "name": "Operating Expenses: Settings",
+   "file": "opex/SettingsPage.tsx",
+   "guard": {
+    "opex": true
+   },
+   "loads": [
+    "GET /api/opex/access",
+    "GET /api/opex/expenses/:id",
+    "GET /api/opex/history",
+    "GET /api/opex/me",
+    "GET /api/opex/settings",
+    "GET /api/opex/suggestions"
+   ],
+   "routes": [
+    "DELETE /api/opex/access/:userId",
+    "GET /api/opex/access",
+    "GET /api/opex/expenses/:id",
+    "GET /api/opex/history",
+    "GET /api/opex/me",
+    "GET /api/opex/settings",
+    "GET /api/opex/suggestions",
+    "PATCH /api/opex/categories/:id",
+    "POST /api/opex/categories",
+    "POST /api/opex/categories/:id/move-expenses",
+    "POST /api/opex/expenses",
+    "POST /api/opex/expenses/:id/changes",
+    "PUT /api/opex/access/:userId",
+    "PUT /api/opex/settings/alerts",
+    "PUT /api/opex/settings/records-start"
+   ]
+  },
+  {
+   "id": "/hba-analytics",
+   "name": "HBA Analytics",
+   "file": "pages/HbaAnalytics.tsx",
+   "guard": {
+    "resource": "hbaAnalytics",
+    "action": "view",
+    "menuItem": "hbaAnalytics"
+   },
+   "loads": [
+    "GET /hba-analytics/overview"
+   ],
+   "routes": [
+    "GET /hba-analytics/overview"
+   ]
+  },
+  {
+   "id": "/hba-orders",
+   "name": "HBA Orders",
+   "file": "pages/HbaOrders.tsx",
+   "guard": {
+    "resource": "hbaOrders",
+    "action": "view",
+    "menuItem": "hbaOrders"
+   },
+   "loads": [
+    "GET /hba-orders/"
+   ],
+   "routes": [
+    "GET /hba-orders/",
+    "GET /hba-orders/:id",
+    "PATCH /hba-orders/:id",
+    "POST /hba-orders/:id/resend-internal-email"
+   ]
+  },
+  {
+   "id": "/inbound",
+   "name": "Inbound (record a delivery)",
+   "file": "pages/InboundProduct.tsx",
+   "guard": {
+    "resource": "inbound",
+    "action": "create",
+    "menuItem": "inbound"
+   },
+   "loads": [],
+   "routes": [
+    "POST /inbound/"
+   ]
+  },
+  {
+   "id": "/inbound/showAll",
+   "name": "Inbound list",
+   "file": "pages/InboundData.tsx",
+   "guard": {
+    "resource": "inbound",
+    "action": "view",
+    "menuItem": "inbound"
+   },
+   "loads": [
+    "GET /inbound/"
+   ],
+   "routes": [
+    "GET /inbound/"
+   ]
+  },
+  {
+   "id": "/inventory-checklist",
+   "name": "Inventory Checklist",
+   "file": "pages/InventoryChecklist.tsx",
+   "guard": {
+    "resource": "products",
+    "action": "view",
+    "menuItem": "products"
+   },
+   "loads": [],
+   "routes": [
+    "GET /products/checklist"
+   ]
+  },
+  {
+   "id": "/invoice-tracker",
+   "name": "Invoice Tracker",
+   "file": "pages/InvoiceTracker.tsx",
+   "guard": {
+    "resource": "invoiceTracker",
+    "action": "view",
+    "menuItem": "invoiceTracker"
+   },
+   "loads": [
+    "GET /invoice-tracker/",
+    "GET /invoice-tracker/payment-mode",
+    "GET /invoice-tracker/vendors"
+   ],
+   "routes": [
+    "DELETE /invoice-tracker/:id",
+    "DELETE /invoice-tracker/:id/invoice-attachment",
+    "DELETE /invoice-tracker/:id/partial-payments/:paymentId",
+    "DELETE /invoice-tracker/:id/payment-proof",
+    "DELETE /invoice-tracker/:id/payment-proofs/:proofId",
+    "GET /invoice-tracker/",
+    "GET /invoice-tracker/:id",
+    "GET /invoice-tracker/:id/invoice-attachment",
+    "GET /invoice-tracker/:id/payment-proof",
+    "GET /invoice-tracker/:id/payment-proofs/:proofId",
+    "GET /invoice-tracker/lookup-product",
+    "GET /invoice-tracker/payment-mode",
+    "GET /invoice-tracker/vendors",
+    "PATCH /invoice-tracker/:id/restore",
+    "POST /invoice-tracker/",
+    "POST /invoice-tracker/:id/inbound-review",
+    "POST /invoice-tracker/:id/inbound-rows/resolve",
+    "POST /invoice-tracker/:id/inbound-rows/resolve-all",
+    "POST /invoice-tracker/:id/inbound-submit",
+    "POST /invoice-tracker/:id/invoice-attachment",
+    "POST /invoice-tracker/:id/items/retroactive",
+    "POST /invoice-tracker/:id/mark-paid",
+    "POST /invoice-tracker/:id/partial-payments",
+    "POST /invoice-tracker/:id/payment-proof",
+    "POST /invoice-tracker/:id/payment-proofs",
+    "POST /invoice-tracker/:id/reopen",
+    "POST /invoice-tracker/:id/send-payment-reminder",
+    "POST /invoice-tracker/vendors",
+    "PUT /invoice-tracker/:id"
+   ]
+  },
+  {
+   "id": "/label-generator",
+   "name": "Label Generator",
+   "file": "pages/LabelGenerator.tsx",
+   "guard": {
+    "resource": "labelGenerator",
+    "action": "view",
+    "menuItem": "labelGenerator"
+   },
+   "loads": [],
+   "routes": []
+  },
+  {
+   "id": "/operations-cost",
+   "name": "Operations Cost (old)",
+   "file": "pages/OperationsCost.tsx",
+   "guard": {
+    "resource": "operationsCost",
+    "action": "view",
+    "menuItem": "operationsCost"
+   },
+   "loads": [
+    "GET /operations-cost/categories",
+    "GET /operations-cost/platform-data/:month",
+    "GET /operations-cost/summary/:month"
+   ],
+   "routes": [
+    "DELETE /operations-cost/categories/:id",
+    "DELETE /operations-cost/expenses/:id",
+    "DELETE /operations-cost/expenses/:id/override/:month",
+    "GET /operations-cost/categories",
+    "GET /operations-cost/platform-data/:month",
+    "GET /operations-cost/summary/:month",
+    "POST /operations-cost/categories",
+    "POST /operations-cost/expenses",
+    "PUT /operations-cost/expenses/:id",
+    "PUT /operations-cost/expenses/:id/override/:month",
+    "PUT /operations-cost/platform-data/:month"
+   ]
+  },
+  {
+   "id": "/orders/packingMode",
+   "name": "Packing (packing mode)",
+   "file": "pages/PackingMode.tsx",
+   "guard": {
+    "resource": "packing",
+    "action": "view",
+    "menuItem": "packing"
+   },
+   "loads": [
+    "GET /products/lookup"
+   ],
+   "routes": [
+    "GET /orders/order/:orderNumber",
+    "GET /products/lookup"
+   ]
+  },
+  {
+   "id": "/orders/showAll",
+   "name": "Marketplace Orders",
+   "file": "pages/AllOrders.tsx",
+   "guard": {
+    "resource": "orders",
+    "action": "view",
+    "menuItem": "orders"
+   },
+   "loads": [
+    "GET /orders/allOrders",
+    "GET /products/lookup"
+   ],
+   "routes": [
+    "GET /orders/allOrders",
+    "GET /products/lookup",
+    "POST /orders/approve-batch",
+    "POST /orders/approve-preview"
+   ]
+  },
+  {
+   "id": "/packing-analytics",
+   "name": "Packing Analytics",
+   "file": "pages/PackingAnalytics.tsx",
+   "guard": {
+    "resource": "packingAnalytics",
+    "action": "view",
+    "menuItem": "packingAnalytics"
+   },
+   "loads": [
+    "GET /api/barcode-scan/analytics/duplicates",
+    "GET /api/barcode-scan/analytics/duplicates-by-user",
+    "GET /api/barcode-scan/analytics/overview",
+    "GET /api/barcode-scan/analytics/packers",
+    "GET /api/barcode-scan/analytics/packers-daily",
+    "GET /api/barcode-scan/analytics/time-heatmap",
+    "GET /api/barcode-scan/analytics/trend",
+    "GET /api/barcode-scan/analytics/weekday-summary"
+   ],
+   "routes": [
+    "GET /api/barcode-scan/analytics/duplicates",
+    "GET /api/barcode-scan/analytics/duplicates-by-user",
+    "GET /api/barcode-scan/analytics/overview",
+    "GET /api/barcode-scan/analytics/packers",
+    "GET /api/barcode-scan/analytics/packers-daily",
+    "GET /api/barcode-scan/analytics/time-heatmap",
+    "GET /api/barcode-scan/analytics/trend",
+    "GET /api/barcode-scan/analytics/weekday-summary"
+   ]
+  },
+  {
+   "id": "/price-list",
+   "name": "Price List",
+   "file": "pages/PriceList.tsx",
+   "guard": {
+    "resource": "pricelist",
+    "action": "view",
+    "menuItem": "pricelist"
+   },
+   "loads": [
+    "GET /api/price-list/brands",
+    "GET /api/price-list/dashboard",
+    "GET /api/price-list/history",
+    "GET /api/price-list/products",
+    "GET /api/price-list/reorder",
+    "GET /api/price-list/reorder/count",
+    "GET /api/price-list/search",
+    "GET /api/price-list/vendors"
+   ],
+   "routes": [
+    "DELETE /api/price-list/cart/clear",
+    "DELETE /api/price-list/cart/items/:id",
+    "DELETE /api/price-list/links/:id",
+    "DELETE /api/price-list/uploads/:id",
+    "GET /api/price-list/brands",
+    "GET /api/price-list/cart/export",
+    "GET /api/price-list/dashboard",
+    "GET /api/price-list/history",
+    "GET /api/price-list/products",
+    "GET /api/price-list/reorder",
+    "GET /api/price-list/reorder/count",
+    "GET /api/price-list/search",
+    "GET /api/price-list/vendors",
+    "PATCH /api/price-list/cart/items/:id",
+    "POST /api/price-list/cart/items",
+    "POST /api/price-list/cart/items/bulk",
+    "POST /api/price-list/links",
+    "POST /api/price-list/upload"
+   ]
+  },
+  {
+   "id": "/price-scanner",
+   "name": "Price Scanner",
+   "file": "pages/PriceScanner.tsx",
+   "guard": {
+    "resource": "priceScanner",
+    "action": "view",
+    "menuItem": "priceScanner"
+   },
+   "loads": [
+    "GET /fragrance-notes/product/:sku",
+    "GET /products/search/by-dupe",
+    "GET /products/search/by-notes"
+   ],
+   "routes": [
+    "GET /fragrance-notes/",
+    "GET /fragrance-notes/product/:sku",
+    "GET /products/price-scanner/:barcode",
+    "GET /products/search/by-dupe",
+    "GET /products/search/by-notes"
+   ]
+  },
+  {
+   "id": "/products",
+   "name": "Products (list)",
+   "file": "pages/Products.tsx",
+   "guard": {
+    "resource": "products",
+    "action": "view",
+    "menuItem": "products"
+   },
+   "loads": [
+    "GET /products/list"
+   ],
+   "routes": [
+    "GET /products/list"
+   ]
+  },
+  {
+   "id": "/products/:id",
+   "name": "A product's page",
+   "file": "components/Product.tsx",
+   "guard": {
+    "resource": "products",
+    "action": "view",
+    "menuItem": "products"
+   },
+   "loads": [
+    "GET /fragrance-notes/product/:sku",
+    "GET /inbound/bySku/:sku",
+    "GET /listings/bySku",
+    "GET /product-vendor-prices/:sku",
+    "GET /productDetails/bySku",
+    "GET /products/byId/:id",
+    "GET /products/salesSummary/:sku"
+   ],
+   "routes": [
+    "DELETE /products/delete/:id",
+    "GET /fragrance-notes/product/:sku",
+    "GET /inbound/bySku/:sku",
+    "GET /listings/bySku",
+    "GET /product-vendor-prices/:sku",
+    "GET /productDetails/bySku",
+    "GET /products/byId/:id",
+    "GET /products/salesSummary/:sku",
+    "POST /ebayAPI/updatePrice",
+    "POST /ebayAPI/updateQuantity",
+    "PUT /products/"
+   ]
+  },
+  {
+   "id": "/purchasing/",
+   "name": "Purchasing: Overview",
+   "file": "purchasing/ledger/OverviewPage.tsx",
+   "guard": {
+    "purchasingArea": "overview"
+   },
+   "loads": [
+    "GET /api/purchasing/dashboard",
+    "GET /api/purchasing/features",
+    "GET /api/purchasing/reports/controls",
+    "GET /api/purchasing/reports/controls/nightly"
+   ],
+   "routes": [
+    "GET /api/purchasing/dashboard",
+    "GET /api/purchasing/features",
+    "GET /api/purchasing/reports/controls",
+    "GET /api/purchasing/reports/controls/nightly"
+   ]
+  },
+  {
+   "id": "/purchasing/corrections",
+   "name": "Purchasing: Corrections",
+   "file": "purchasing/corrections/CorrectionsArea.tsx",
+   "guard": {
+    "purchasingArea": "corrections"
+   },
+   "loads": [
+    "GET /api/purchasing/corrections/invoices",
+    "GET /api/purchasing/corrections/invoices/:id",
+    "GET /api/purchasing/corrections/recent",
+    "GET /api/purchasing/features",
+    "GET /api/purchasing/vendors/"
+   ],
+   "routes": [
+    "GET /api/purchasing/corrections/invoices",
+    "GET /api/purchasing/corrections/invoices/:id",
+    "GET /api/purchasing/corrections/recent",
+    "GET /api/purchasing/features",
+    "GET /api/purchasing/vendors/",
+    "POST /api/purchasing/corrections/",
+    "POST /api/purchasing/corrections/preview"
+   ]
+  },
+  {
+   "id": "/purchasing/invoices",
+   "name": "Purchasing: Invoices",
+   "file": "purchasing/ledger/InvoicesArea.tsx",
+   "guard": {
+    "purchasingArea": "invoices"
+   },
+   "loads": [
+    "GET /api/purchasing/credit-limit/vendors/:id/where",
+    "GET /api/purchasing/documents/",
+    "GET /api/purchasing/features",
+    "GET /api/purchasing/invoice-entry",
+    "GET /api/purchasing/invoices",
+    "GET /api/purchasing/invoices/:id",
+    "GET /api/purchasing/invoices/:id/entry",
+    "GET /api/purchasing/invoices/:id/vendor-terms",
+    "GET /api/purchasing/receiving/invoices/:id/later-items",
+    "GET /api/purchasing/vendors/",
+    "GET /api/purchasing/vendors/:id"
+   ],
+   "routes": [
+    "DELETE /api/purchasing/documents/:id",
+    "GET /api/purchasing/credit-limit/vendors/:id/where",
+    "GET /api/purchasing/documents/",
+    "GET /api/purchasing/documents/:id/download",
+    "GET /api/purchasing/features",
+    "GET /api/purchasing/invoice-entry",
+    "GET /api/purchasing/invoices",
+    "GET /api/purchasing/invoices/:id",
+    "GET /api/purchasing/invoices/:id/entry",
+    "GET /api/purchasing/invoices/:id/vendor-terms",
+    "GET /api/purchasing/receiving/invoices/:id/later-items",
+    "GET /api/purchasing/vendors/",
+    "GET /api/purchasing/vendors/:id",
+    "POST /api/purchasing/applications/:id/reverse",
+    "POST /api/purchasing/credits",
+    "POST /api/purchasing/documents/",
+    "POST /api/purchasing/holds",
+    "POST /api/purchasing/holds/:id/release",
+    "POST /api/purchasing/invoices",
+    "POST /api/purchasing/invoices/:id/archive",
+    "POST /api/purchasing/invoices/:id/basis-date",
+    "POST /api/purchasing/invoices/:id/keep-difference",
+    "POST /api/purchasing/invoices/:id/kept-differences/:keptId/cancel",
+    "POST /api/purchasing/invoices/:id/mark-paid",
+    "POST /api/purchasing/invoices/:id/restore",
+    "POST /api/purchasing/invoices/:id/schedule",
+    "POST /api/purchasing/invoices/:id/sync-total",
+    "POST /api/purchasing/invoices/:id/terms",
+    "POST /api/purchasing/invoices/:id/total-check",
+    "POST /api/purchasing/payments",
+    "POST /api/purchasing/payments/:id/move",
+    "POST /api/purchasing/receiving/invoices/:id/later-items/add-stock",
+    "PUT /api/purchasing/invoices/:id"
+   ]
+  },
+  {
+   "id": "/purchasing/payments",
+   "name": "Purchasing: Payments",
+   "file": "purchasing/ledger/PaymentsArea.tsx",
+   "guard": {
+    "purchasingArea": "payments"
+   },
+   "loads": [
+    "GET /api/purchasing/credit-limit/vendors/:id/where",
+    "GET /api/purchasing/features",
+    "GET /api/purchasing/invoices",
+    "GET /api/purchasing/payments",
+    "GET /api/purchasing/payments/:id",
+    "GET /api/purchasing/vendors/",
+    "GET /api/purchasing/vendors/:id"
+   ],
+   "routes": [
+    "GET /api/purchasing/credit-limit/vendors/:id/where",
+    "GET /api/purchasing/features",
+    "GET /api/purchasing/invoices",
+    "GET /api/purchasing/payments",
+    "GET /api/purchasing/payments/:id",
+    "GET /api/purchasing/vendors/",
+    "GET /api/purchasing/vendors/:id",
+    "POST /api/purchasing/applications/:id/reverse",
+    "POST /api/purchasing/credits",
+    "POST /api/purchasing/payments",
+    "POST /api/purchasing/payments/:id/allocations",
+    "POST /api/purchasing/payments/:id/move",
+    "POST /api/purchasing/payments/:id/reverse",
+    "POST /api/purchasing/refunds"
+   ]
+  },
+  {
+   "id": "/purchasing/receiving",
+   "name": "Purchasing: Receiving",
+   "file": "purchasing/receiving/ReceivingArea.tsx",
+   "guard": {
+    "purchasingArea": "receiving"
+   },
+   "loads": [
+    "GET /api/purchasing/features",
+    "GET /api/purchasing/receiving/differences",
+    "GET /api/purchasing/receiving/invoices",
+    "GET /api/purchasing/receiving/invoices/:id",
+    "GET /api/purchasing/receiving/status",
+    "GET /api/purchasing/vendors/"
+   ],
+   "routes": [
+    "GET /api/purchasing/features",
+    "GET /api/purchasing/receiving/differences",
+    "GET /api/purchasing/receiving/invoices",
+    "GET /api/purchasing/receiving/invoices/:id",
+    "GET /api/purchasing/receiving/status",
+    "GET /api/purchasing/vendors/",
+    "POST /api/purchasing/receiving/invoices/:id/items-later",
+    "POST /api/purchasing/receiving/invoices/:id/lines/:rowId/count",
+    "POST /api/purchasing/receiving/invoices/:id/receive",
+    "POST /api/purchasing/receiving/invoices/:id/start",
+    "POST /api/purchasing/receiving/invoices/:id/verify-all"
+   ]
+  },
+  {
+   "id": "/purchasing/reports",
+   "name": "Purchasing: Reports",
+   "file": "purchasing/ledger/ReportsPage.tsx",
+   "guard": {
+    "purchasingArea": "reports"
+   },
+   "loads": [
+    "GET /api/purchasing/features",
+    "GET /api/purchasing/reports/aging",
+    "GET /api/purchasing/reports/controls",
+    "GET /api/purchasing/reports/controls/nightly",
+    "GET /api/purchasing/statements/vendors/:id",
+    "GET /api/purchasing/vendors/"
+   ],
+   "routes": [
+    "GET /api/purchasing/exports/aging",
+    "GET /api/purchasing/exports/open-obligations",
+    "GET /api/purchasing/exports/payments",
+    "GET /api/purchasing/features",
+    "GET /api/purchasing/reports/aging",
+    "GET /api/purchasing/reports/controls",
+    "GET /api/purchasing/reports/controls/nightly",
+    "GET /api/purchasing/statements/vendors/:id",
+    "GET /api/purchasing/vendors/"
+   ]
+  },
+  {
+   "id": "/purchasing/settings",
+   "name": "Purchasing: Settings",
+   "file": "purchasing/settings/SettingsPage.tsx",
+   "guard": {
+    "purchasingArea": "settings"
+   },
+   "loads": [
+    "GET /api/purchasing/features",
+    "GET /api/purchasing/settings/credit-limit-preview",
+    "GET /api/purchasing/settings/credit-limit-rule",
+    "GET /api/purchasing/settings/flags",
+    "GET /api/purchasing/vendors/",
+    "GET /api/purchasing/vendors/:id/bank-accounts",
+    "GET /api/users/"
+   ],
+   "routes": [
+    "GET /api/purchasing/features",
+    "GET /api/purchasing/settings/credit-limit-preview",
+    "GET /api/purchasing/settings/credit-limit-rule",
+    "GET /api/purchasing/settings/flags",
+    "GET /api/purchasing/vendors/",
+    "GET /api/purchasing/vendors/:id/bank-accounts",
+    "GET /api/users/",
+    "PUT /api/purchasing/settings/flags/:area",
+    "PUT /api/purchasing/settings/old-data"
+   ]
+  },
+  {
+   "id": "/purchasing/vendors",
+   "name": "Purchasing: Vendors",
+   "file": "purchasing/vendors/VendorsArea.tsx",
+   "guard": {
+    "purchasingArea": "vendors"
+   },
+   "loads": [
+    "GET /api/purchasing/balances/vendors/:id",
+    "GET /api/purchasing/documents/",
+    "GET /api/purchasing/features",
+    "GET /api/purchasing/vendors/",
+    "GET /api/purchasing/vendors/:id",
+    "GET /api/purchasing/vendors/:id/addresses",
+    "GET /api/purchasing/vendors/:id/agreements",
+    "GET /api/purchasing/vendors/:id/bank-accounts",
+    "GET /api/purchasing/vendors/:id/bank-accounts/audit",
+    "GET /api/purchasing/vendors/:id/contacts",
+    "GET /api/purchasing/vendors/:id/credit-confirmations",
+    "GET /api/purchasing/vendors/:id/effective",
+    "GET /api/purchasing/vendors/:id/notes",
+    "GET /api/purchasing/vendors/:id/profile",
+    "GET /api/purchasing/vendors/check-name",
+    "GET /api/purchasing/vendors/lookups"
+   ],
+   "routes": [
+    "DELETE /api/purchasing/documents/:id",
+    "DELETE /api/purchasing/vendors/:id/aliases/:aliasId",
+    "DELETE /api/purchasing/vendors/:id/notes/:noteId",
+    "GET /api/purchasing/balances/vendors/:id",
+    "GET /api/purchasing/documents/",
+    "GET /api/purchasing/documents/:id/download",
+    "GET /api/purchasing/features",
+    "GET /api/purchasing/vendors/",
+    "GET /api/purchasing/vendors/:id",
+    "GET /api/purchasing/vendors/:id/addresses",
+    "GET /api/purchasing/vendors/:id/agreements",
+    "GET /api/purchasing/vendors/:id/bank-accounts",
+    "GET /api/purchasing/vendors/:id/bank-accounts/audit",
+    "GET /api/purchasing/vendors/:id/contacts",
+    "GET /api/purchasing/vendors/:id/credit-confirmations",
+    "GET /api/purchasing/vendors/:id/effective",
+    "GET /api/purchasing/vendors/:id/notes",
+    "GET /api/purchasing/vendors/:id/profile",
+    "GET /api/purchasing/vendors/check-name",
+    "GET /api/purchasing/vendors/export.csv",
+    "GET /api/purchasing/vendors/lookups",
+    "POST /api/purchasing/vendors/",
+    "POST /api/purchasing/vendors/:id/agreements",
+    "POST /api/purchasing/vendors/:id/agreements/:agreementId/cancel",
+    "POST /api/purchasing/vendors/:id/aliases",
+    "POST /api/purchasing/vendors/:id/bank-accounts",
+    "POST /api/purchasing/vendors/:id/bank-accounts/:accountId/approve",
+    "POST /api/purchasing/vendors/:id/bank-accounts/:accountId/deactivate",
+    "POST /api/purchasing/vendors/:id/bank-accounts/:accountId/reject",
+    "POST /api/purchasing/vendors/:id/bank-accounts/:accountId/reveal",
+    "POST /api/purchasing/vendors/:id/bank-accounts/:accountId/verify",
+    "POST /api/purchasing/vendors/:id/contacts",
+    "POST /api/purchasing/vendors/:id/deactivate",
+    "POST /api/purchasing/vendors/:id/reactivate",
+    "POST /api/purchasing/vendors/:id/tax-id/reveal",
+    "PUT /api/purchasing/vendors/:id",
+    "PUT /api/purchasing/vendors/:id/addresses/:addressId",
+    "PUT /api/purchasing/vendors/:id/contacts/:contactId",
+    "PUT /api/purchasing/vendors/:id/contacts/:contactId/subscriptions",
+    "PUT /api/purchasing/vendors/:id/profile",
+    "PUT /api/purchasing/vendors/:id/tax-id"
+   ]
+  },
+  {
+   "id": "/sales",
+   "name": "Sales Tracker",
+   "file": "pages/Sales.tsx",
+   "guard": {
+    "resource": "sales",
+    "action": "view",
+    "menuItem": "sales"
+   },
+   "loads": [
+    "GET /sales/"
+   ],
+   "routes": [
+    "DELETE /sales/:id",
+    "DELETE /sales/:id/invoice-attachment",
+    "GET /sales/",
+    "GET /sales/:id",
+    "GET /sales/:id/invoice-attachment",
+    "GET /sales/lookup-product",
+    "GET /sales/product-search",
+    "POST /sales/",
+    "POST /sales/:id/finalize",
+    "POST /sales/:id/invoice-attachment",
+    "POST /sales/:id/void",
+    "PUT /sales/:id"
+   ]
+  },
+  {
+   "id": "/sku-merge",
+   "name": "SKU Merge",
+   "file": "pages/SkuMerge.tsx",
+   "guard": {
+    "menuItem": "skuMerge"
+   },
+   "loads": [],
+   "routes": [
+    "GET /sku-merge/preview",
+    "POST /sku-merge/"
+   ]
+  },
+  {
+   "id": "/sorting-analytics",
+   "name": "Sorting Analytics (Whatnot)",
+   "file": "pages/SortingAnalytics.tsx",
+   "guard": {
+    "resource": "sortingAnalytics",
+    "action": "view",
+    "menuItem": "sortingAnalytics"
+   },
+   "loads": [
+    "GET /whatnot/analytics/fulfillment-sorting-categories",
+    "GET /whatnot/analytics/fulfillment-sorting-daily",
+    "GET /whatnot/analytics/fulfillment-sorting-leaderboard",
+    "GET /whatnot/analytics/fulfillment-sorting-misscans-daily",
+    "GET /whatnot/analytics/fulfillment-sorting-overview",
+    "GET /whatnot/analytics/fulfillment-sorting-scan-timing",
+    "GET /whatnot/analytics/fulfillment-sorting-shipments",
+    "GET /whatnot/analytics/fulfillment-sorting-show-sorters",
+    "GET /whatnot/analytics/fulfillment-sorting-shows",
+    "GET /whatnot/analytics/fulfillment-sorting-sorters-daily",
+    "GET /whatnot/analytics/fulfillment-sorting-time-heatmap",
+    "GET /whatnot/analytics/fulfillment-sorting-weekday",
+    "GET /whatnot/shows"
+   ],
+   "routes": [
+    "GET /whatnot/analytics/fulfillment-sorting-categories",
+    "GET /whatnot/analytics/fulfillment-sorting-daily",
+    "GET /whatnot/analytics/fulfillment-sorting-leaderboard",
+    "GET /whatnot/analytics/fulfillment-sorting-misscans-daily",
+    "GET /whatnot/analytics/fulfillment-sorting-overview",
+    "GET /whatnot/analytics/fulfillment-sorting-scan-timing",
+    "GET /whatnot/analytics/fulfillment-sorting-shipments",
+    "GET /whatnot/analytics/fulfillment-sorting-show-sorters",
+    "GET /whatnot/analytics/fulfillment-sorting-shows",
+    "GET /whatnot/analytics/fulfillment-sorting-sorters-daily",
+    "GET /whatnot/analytics/fulfillment-sorting-time-heatmap",
+    "GET /whatnot/analytics/fulfillment-sorting-weekday",
+    "GET /whatnot/shows"
+   ]
+  },
+  {
+   "id": "/tiktok-fulfillment",
+   "name": "TikTok Fulfillment",
+   "file": "pages/TikTokFulfillment.tsx",
+   "guard": {
+    "resource": "tiktokFulfillment",
+    "action": "view",
+    "menuItem": "tiktokFulfillment"
+   },
+   "loads": [
+    "GET /tiktok/fulfillment/summary",
+    "GET /tiktok/shows"
+   ],
+   "routes": [
+    "GET /tiktok/fulfillment/shipment-details",
+    "GET /tiktok/fulfillment/summary",
+    "GET /tiktok/shows",
+    "POST /tiktok/fulfillment/close-shipment",
+    "POST /tiktok/fulfillment/delete-link",
+    "POST /tiktok/fulfillment/import",
+    "POST /tiktok/fulfillment/reset-unlinked-auction-scans",
+    "POST /tiktok/fulfillment/scan-item",
+    "POST /tiktok/fulfillment/scan-product",
+    "POST /tiktok/fulfillment/shipment",
+    "POST /tiktok/shows"
+   ]
+  },
+  {
+   "id": "/tiktok-fulfillment-analytics",
+   "name": "TikTok Fulfillment Analytics",
+   "file": "pages/TikTokFulfillmentAnalytics.tsx",
+   "guard": {
+    "resource": "tiktokAnalytics",
+    "action": "view",
+    "menuItem": "tiktokAnalytics"
+   },
+   "loads": [
+    "GET /brands/",
+    "GET /tiktok/analytics/brand-analytics",
+    "GET /tiktok/analytics/fulfillment-brand-mix",
+    "GET /tiktok/analytics/fulfillment-brand-profitability",
+    "GET /tiktok/analytics/fulfillment-by-city",
+    "GET /tiktok/analytics/fulfillment-by-show",
+    "GET /tiktok/analytics/fulfillment-by-state",
+    "GET /tiktok/analytics/fulfillment-delivery-options",
+    "GET /tiktok/analytics/fulfillment-discount-impact",
+    "GET /tiktok/analytics/fulfillment-hourly",
+    "GET /tiktok/analytics/fulfillment-inventory-exposure",
+    "GET /tiktok/analytics/fulfillment-negative-margin-items",
+    "GET /tiktok/analytics/fulfillment-overview",
+    "GET /tiktok/analytics/fulfillment-payment-methods",
+    "GET /tiktok/analytics/fulfillment-profitability-overview",
+    "GET /tiktok/analytics/fulfillment-profitability-shows",
+    "GET /tiktok/analytics/fulfillment-review-queue",
+    "GET /tiktok/analytics/fulfillment-shipping-providers",
+    "GET /tiktok/analytics/fulfillment-shows",
+    "GET /tiktok/analytics/fulfillment-sku-detail",
+    "GET /tiktok/analytics/fulfillment-sku-search",
+    "GET /tiktok/analytics/fulfillment-top-products",
+    "GET /tiktok/analytics/fulfillment-trend",
+    "GET /tiktok/analytics/fulfillment-velocity"
+   ],
+   "routes": [
+    "GET /brands/",
+    "GET /tiktok/analytics/brand-analytics",
+    "GET /tiktok/analytics/fulfillment-brand-mix",
+    "GET /tiktok/analytics/fulfillment-brand-profitability",
+    "GET /tiktok/analytics/fulfillment-by-city",
+    "GET /tiktok/analytics/fulfillment-by-show",
+    "GET /tiktok/analytics/fulfillment-by-state",
+    "GET /tiktok/analytics/fulfillment-delivery-options",
+    "GET /tiktok/analytics/fulfillment-discount-impact",
+    "GET /tiktok/analytics/fulfillment-hourly",
+    "GET /tiktok/analytics/fulfillment-inventory-exposure",
+    "GET /tiktok/analytics/fulfillment-negative-margin-items",
+    "GET /tiktok/analytics/fulfillment-overview",
+    "GET /tiktok/analytics/fulfillment-payment-methods",
+    "GET /tiktok/analytics/fulfillment-profitability-overview",
+    "GET /tiktok/analytics/fulfillment-profitability-shows",
+    "GET /tiktok/analytics/fulfillment-review-queue",
+    "GET /tiktok/analytics/fulfillment-shipping-providers",
+    "GET /tiktok/analytics/fulfillment-shows",
+    "GET /tiktok/analytics/fulfillment-sku-detail",
+    "GET /tiktok/analytics/fulfillment-sku-search",
+    "GET /tiktok/analytics/fulfillment-top-products",
+    "GET /tiktok/analytics/fulfillment-trend",
+    "GET /tiktok/analytics/fulfillment-velocity"
+   ]
+  },
+  {
+   "id": "/tiktok-sorting-analytics",
+   "name": "TikTok Sorting Analytics",
+   "file": "pages/TikTokSortingAnalytics.tsx",
+   "guard": {
+    "resource": "tiktokSortingAnalytics",
+    "action": "view",
+    "menuItem": "tiktokSortingAnalytics"
+   },
+   "loads": [
+    "GET /tiktok/analytics/sorting-by-size",
+    "GET /tiktok/analytics/sorting-daily",
+    "GET /tiktok/analytics/sorting-heatmap",
+    "GET /tiktok/analytics/sorting-item-types",
+    "GET /tiktok/analytics/sorting-leaderboard",
+    "GET /tiktok/analytics/sorting-overview",
+    "GET /tiktok/analytics/sorting-pace",
+    "GET /tiktok/analytics/sorting-shipments",
+    "GET /tiktok/analytics/sorting-shows",
+    "GET /tiktok/analytics/sorting-throughput"
+   ],
+   "routes": [
+    "GET /tiktok/analytics/sorting-by-size",
+    "GET /tiktok/analytics/sorting-daily",
+    "GET /tiktok/analytics/sorting-heatmap",
+    "GET /tiktok/analytics/sorting-item-types",
+    "GET /tiktok/analytics/sorting-leaderboard",
+    "GET /tiktok/analytics/sorting-overview",
+    "GET /tiktok/analytics/sorting-pace",
+    "GET /tiktok/analytics/sorting-shipments",
+    "GET /tiktok/analytics/sorting-shows",
+    "GET /tiktok/analytics/sorting-throughput"
+   ]
+  },
+  {
+   "id": "/users",
+   "name": "Users",
+   "file": "pages/Users.tsx",
+   "guard": {
+    "resource": "users",
+    "action": "view",
+    "menuItem": "users"
+   },
+   "loads": [
+    "GET /api/users/",
+    "GET /api/users/:id/access",
+    "GET /api/users/access/summary",
+    "GET /api/users/sessions/active",
+    "GET /api/users/sessions/inactive"
+   ],
+   "routes": [
+    "DELETE /api/users/:id",
+    "GET /api/users/",
+    "GET /api/users/:id/access",
+    "GET /api/users/:id/cs-notification-settings",
+    "GET /api/users/:id/permissions",
+    "GET /api/users/access/summary",
+    "GET /api/users/sessions/active",
+    "GET /api/users/sessions/inactive",
+    "PATCH /api/users/:id/cs-notification-settings",
+    "POST /api/users/",
+    "POST /api/users/:id/access/preview",
+    "POST /api/users/:id/access/roles",
+    "POST /api/users/:id/access/roles/:assignmentId/end",
+    "POST /api/users/:id/mfa/reset",
+    "POST /api/users/sessions/:sessionId/end",
+    "PUT /api/users/:id",
+    "PUT /api/users/:id/permissions"
+   ]
+  },
+  {
+   "id": "/whatnot",
+   "name": "Whatnot / TikTok shows",
+   "file": "pages/Whatnot.tsx",
+   "guard": {
+    "resource": "whatnot",
+    "action": "view",
+    "menuItem": "whatnot"
+   },
+   "loads": [
+    "GET /whatnot/logs",
+    "GET /whatnot/shows"
+   ],
+   "routes": [
+    "GET /whatnot/logs",
+    "GET /whatnot/shows",
+    "POST /whatnot/search-barcode",
+    "POST /whatnot/shows"
+   ]
+  },
+  {
+   "id": "/whatnot-fulfillment",
+   "name": "Whatnot Fulfillment",
+   "file": "pages/WhatnotFulfillment.tsx",
+   "guard": {
+    "resource": "whatnotFulfillment",
+    "action": "view",
+    "menuItem": "whatnotFulfillment"
+   },
+   "loads": [
+    "GET /whatnot/fulfillment/summary",
+    "GET /whatnot/shows"
+   ],
+   "routes": [
+    "GET /whatnot/fulfillment/shipment-details",
+    "GET /whatnot/fulfillment/summary",
+    "GET /whatnot/shows",
+    "POST /whatnot/fulfillment/close-shipment",
+    "POST /whatnot/fulfillment/delete-link",
+    "POST /whatnot/fulfillment/import",
+    "POST /whatnot/fulfillment/reset-unlinked-auction-scans",
+    "POST /whatnot/fulfillment/scan-item",
+    "POST /whatnot/fulfillment/scan-product",
+    "POST /whatnot/fulfillment/shipment",
+    "POST /whatnot/shows"
+   ]
+  },
+  {
+   "id": "/whatnot-fulfillment-analytics",
+   "name": "Whatnot Fulfillment Analytics",
+   "file": "pages/WhatnotFulfillmentAnalytics.tsx",
+   "guard": {
+    "resource": "whatnotAnalytics",
+    "action": "view",
+    "menuItem": "whatnotAnalytics"
+   },
+   "loads": [
+    "GET /whatnot/analytics/fulfillment-brand-mix",
+    "GET /whatnot/analytics/fulfillment-brand-profitability",
+    "GET /whatnot/analytics/fulfillment-inventory-exposure",
+    "GET /whatnot/analytics/fulfillment-overview",
+    "GET /whatnot/analytics/fulfillment-products-top",
+    "GET /whatnot/analytics/fulfillment-profitability-overview",
+    "GET /whatnot/analytics/fulfillment-profitability-shows",
+    "GET /whatnot/analytics/fulfillment-review-queue",
+    "GET /whatnot/analytics/fulfillment-sales-mix",
+    "GET /whatnot/analytics/fulfillment-shows",
+    "GET /whatnot/analytics/fulfillment-sku-detail",
+    "GET /whatnot/analytics/fulfillment-sku-search",
+    "GET /whatnot/analytics/fulfillment-trend",
+    "GET /whatnot/shows"
+   ],
+   "routes": [
+    "GET /whatnot/analytics/fulfillment-brand-mix",
+    "GET /whatnot/analytics/fulfillment-brand-profitability",
+    "GET /whatnot/analytics/fulfillment-inventory-exposure",
+    "GET /whatnot/analytics/fulfillment-overview",
+    "GET /whatnot/analytics/fulfillment-products-top",
+    "GET /whatnot/analytics/fulfillment-profitability-overview",
+    "GET /whatnot/analytics/fulfillment-profitability-shows",
+    "GET /whatnot/analytics/fulfillment-review-queue",
+    "GET /whatnot/analytics/fulfillment-sales-mix",
+    "GET /whatnot/analytics/fulfillment-shows",
+    "GET /whatnot/analytics/fulfillment-sku-detail",
+    "GET /whatnot/analytics/fulfillment-sku-search",
+    "GET /whatnot/analytics/fulfillment-trend",
+    "GET /whatnot/shows"
+   ]
+  }
+ ],
+ "noRule": []
+}

@@ -96,7 +96,9 @@ const createLedgerRouter = ({ featureFlags, authority, sequelize, oldData = null
   };
 
   // ---------- invoices ----------
-  router.get("/invoices", g("invoices", "read", "payments", "view"), scoped((req, scope) => q.listInvoices(req.query, { scope })));
+  // The invoice list is also what the Invoices area (invoice entry) works from: its rule accepts that area's permission
+  // too, and for switched people that rule decides.
+  router.get("/invoices", guard(featureFlags, { area: "invoices", need: "read", resource: "payments", action: "view", ruleDecides: true }), scoped((req, scope) => q.listInvoices(req.query, { scope })));
   router.get(
     "/invoices/:id",
     g("invoices", "read", "payments", "view"),

@@ -16,6 +16,8 @@ interface UserPermissions {
   role: string;
   permissions: Record<string, string[]>;
   menu: string[];
+  /** True for a person switched over to the new access rules (their screens follow their permissions). */
+  newRules?: boolean;
 }
 
 /** Set while the password step is done but the second step (security key, app code or backup code) is not. */

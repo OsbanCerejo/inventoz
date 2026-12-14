@@ -2,7 +2,8 @@
 
 // Restore rehearsal, permissions redesign checkpoint 2 (docs/security/CHECKPOINT2-DEPLOY.md). Runs in the tools
 // container after the migrations, against the restored copy only:
-// - the 8 access tables exist, with the 13 starter roles, shadow mode off and the draft counter at 1;
+// - the 8 access tables exist, with the 13 starter roles, shadow mode off and the draft counter started (1 after the
+//   change; the move to jobs and its own rehearsal step raise it by one each time they move roles);
 // - every real person is compared (today's access next to an empty draft), with a suggestion, in reasonable time;
 // - one person's full comparison works; a draft role and exception can be saved for a real person;
 // - today's access (UserPermissions, roles) is the same before and after;
@@ -25,6 +26,9 @@ const main = async () => {
   const migration = require(`${BACKEND}/migrations/20261213_security_030_access_review`);
   // Checkpoint 3's change builds on these tables (a foreign key to accessRoles): undone first, redone last.
   const checkpoint3 = require(`${BACKEND}/migrations/20261214_security_040_access_enforcement`);
+  // The move to jobs (Dec 14) changes the roles' rows and has its own table: undone before, redone after.
+  const jobs = require(`${BACKEND}/migrations/20261214_security_050_permission_jobs`);
+  const catalog = require(`${BACKEND}/core/access/catalog`);
   const access = createAccess({ purchasing: purchasing.featureFlags, opexLevelOf: opex.levelOf });
   const checks = [];
   const check = (name, pass, detail = null) => checks.push({ name, pass: Boolean(pass), detail });
@@ -40,7 +44,7 @@ const main = async () => {
     const [roles] = await db.sequelize.query("SELECT name FROM accessRoles ORDER BY id");
     check("13 starter roles", roles.length === 13, roles.map((r) => r.name));
     const settings = await access.store.settings();
-    check("shadow mode off, draft counter 1", settings.shadowMode === "off" && Number(settings.configVersion) === 1, settings);
+    check("shadow mode off, draft counter started", settings.shadowMode === "off" && Number(settings.configVersion) >= 1, settings);
 
     const started = Date.now();
     const overview = await access.service.overview();
@@ -67,7 +71,7 @@ const main = async () => {
     const owner = overview.people.find((p) => p.owner);
     if (someone && owner) {
       const detail = await access.service.person(someone.id);
-      check("one person's full comparison works", detail.rows.length > 100, { rows: detail.rows.length });
+      check("one person's full comparison works: a row per permission", detail.rows.length === catalog.ALL.length, { rows: detail.rows.length, permissions: catalog.ALL.length });
       const actor = { userId: owner.id, sessionId: null, ip: null };
       const suggested = overview.people.find((p) => p.id === someone.id).suggestion;
       await access.service.assignRole(actor, someone.id, { roleId: suggested.roleId, reason: "Restore rehearsal" });
@@ -79,6 +83,7 @@ const main = async () => {
     check("today's access is unchanged by the draft", JSON.stringify(before) === JSON.stringify(afterDraft), { before, after: afterDraft });
 
     const qi = db.sequelize.getQueryInterface();
+    await jobs.down(qi);
     await checkpoint3.down(qi);
     await migration.down(qi);
     const left = await one("SELECT COUNT(*) AS n FROM information_schema.TABLES WHERE TABLE_SCHEMA = DATABASE() AND LOWER(TABLE_NAME) LIKE 'access%'");
@@ -86,6 +91,7 @@ const main = async () => {
     check("undo removes the access tables and leaves every person", Number(left.n) === 0 && Number(usersAfterDown.n) === Number(users.n), { left: Number(left.n) });
     await migration.up(qi);
     await checkpoint3.up(qi);
+    await jobs.up(qi);
     const [rolesAgain] = await db.sequelize.query("SELECT COUNT(*) AS n FROM accessRoles");
     check("redo brings the tables and the 13 roles back", Number(rolesAgain[0].n) === 13);
     const end = await todayFingerprint();

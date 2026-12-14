@@ -166,10 +166,40 @@ export interface HistoryEntry {
   reason: string | null;
 }
 
+/** A part of a screen that stays closed: the server route behind it and the permissions it needs. */
+export interface ClosedPart {
+  route: string;
+  needs: string[];
+  onOpen: boolean;
+}
+
+export type ScreenStatus = "opens" | "partly" | "notInMenu" | "admin" | "noAccess";
+
+/** A screen for one role or person (after switching): in the menu or not, and its closed parts. */
+export interface ScreenAccess {
+  id: string;
+  name: string;
+  menuRule: string | null;
+  status: ScreenStatus;
+  statusText: string;
+  menuMissing: string[];
+  parts: number;
+  closed: ClosedPart[];
+}
+
+/** A screen a permission is used on: putting it in the menu, and/or how many parts of it. */
+export interface ScreenUse {
+  id: string;
+  name: string;
+  menu: boolean;
+  parts: number;
+}
+
 export interface PersonDetail {
   versions: Versions;
   person: PersonSummary;
   rows: Row[];
+  screens: ScreenAccess[];
   assignments: Assignment[];
   exceptions: AccessException[];
   decisions: Decision[];
@@ -274,6 +304,7 @@ export interface RoleDef {
   retiredAt?: string | null;
   retiredBy?: number | null;
   tooPowerful?: string[];
+  screens?: ScreenAccess[];
 }
 
 export interface CatalogEntry {
@@ -285,6 +316,8 @@ export interface CatalogEntry {
   ownerControlled: boolean;
   requires: string[];
   routes: string[];
+  includes?: string[];
+  screens?: ScreenUse[];
 }
 
 export interface Catalog {
@@ -292,6 +325,8 @@ export interface Catalog {
   policyVersion: string;
   modules: Record<string, string>;
   permissions: CatalogEntry[];
+  /** Permissions merged into jobs on Dec 14, with the job each is part of now (for older history entries). */
+  retired?: { key: string; label: string; job: string }[];
 }
 
 export interface ShadowDiscrepancy {

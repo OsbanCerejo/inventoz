@@ -49,7 +49,10 @@ type BrandRecord = {
 function AddProduct() {
   const location = useLocation();
   const navigate = useNavigate();
-  const { user } = useAuth();
+  const { user, hasPermission } = useAuth();
+  // Recording the delivery with the new product needs the inbound permission: without it the box is not offered
+  // (otherwise the product would be added with no stock and no delivery).
+  const canRecordInbound = hasPermission("inbound", "create");
   const { productObject, productDetails } = location.state || {};
   const [generatedSku, setGeneratedSku] = useState("");
   const fragranceNotesRef = useRef<{ top: {id:number;name:string}[]; middle: {id:number;name:string}[]; base: {id:number;name:string}[] }>({ top: [], middle: [], base: [] });
@@ -1170,18 +1173,22 @@ function AddProduct() {
                       inputProps={{ "aria-label": "controlled" }}
                     />
                   </Grid>
-                  <Grid item xs={6}>
-                    Inbound
-                  </Grid>
-                  <Grid item xs={6}>
-                    <Switch
-                      id="inbound"
-                      name="inbound"
-                      checked={formik.values.inbound}
-                      onChange={formik.handleChange}
-                      inputProps={{ "aria-label": "controlled" }}
-                    />
-                  </Grid>
+                  {canRecordInbound && (
+                    <>
+                      <Grid item xs={6}>
+                        Inbound
+                      </Grid>
+                      <Grid item xs={6}>
+                        <Switch
+                          id="inbound"
+                          name="inbound"
+                          checked={formik.values.inbound}
+                          onChange={formik.handleChange}
+                          inputProps={{ "aria-label": "controlled" }}
+                        />
+                      </Grid>
+                    </>
+                  )}
                   <Grid item xs={6}>
                     Final
                   </Grid>

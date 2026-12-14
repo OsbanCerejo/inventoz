@@ -40,7 +40,9 @@ const createVendorsRouter = ({ featureFlags, sequelize, oldData = null, onCredit
   const vid = (req) => v.id(req.params.id, "Vendor");
 
   // ---- lists and lookups ----
-  router.get("/", read(), handle((req) => s.vendors.list(req.query)));
+  // The vendor list is also loaded by the other Purchasing areas (invoices, payments, reports, corrections, settings):
+  // its rule accepts their permissions too, and for switched people that rule decides.
+  router.get("/", guard(featureFlags, { area: "vendors", need: "read", resource: "vendors", action: "view", ruleDecides: true }), handle((req) => s.vendors.list(req.query)));
 
   router.get("/export.csv", read(), async (req, res, next) => {
     try {

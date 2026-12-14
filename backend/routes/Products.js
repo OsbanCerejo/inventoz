@@ -329,6 +329,27 @@ router.get("/", auth, checkPermission('products', 'view'), async (req, res) => {
   res.json(listOfProducts);
 });
 
+// Money columns left out of the product lookup.
+const LOOKUP_HIDDEN = ["averagePrice", "retailPrice", "hbaPrice", "lastPriceUpdate"];
+
+/**
+ * Every active product without its money columns, for screens that only need names, pictures, shades and locations
+ * (Packing, Marketplace Orders). Its rule also accepts those screens' own permissions (docs/permissions/
+ * SCREENS-AND-PERMISSIONS.md, step 1); people not switched over need the same products tick as the full list.
+ */
+router.get("/lookup", auth, checkPermission('products', 'view'), async (req, res) => {
+  try {
+    const rows = await Products.findAll({
+      attributes: { exclude: LOOKUP_HIDDEN },
+      include: [{ model: ProductDetails, required: false, attributes: ['tester'] }],
+    });
+    res.json(rows);
+  } catch (error) {
+    console.error("Error getting the product lookup:", error);
+    res.status(500).json({ error: "Internal server error" });
+  }
+});
+
 router.get("/hba/public-catalog", async (req, res) => {
   try {
     const rows = await Products.findAll({

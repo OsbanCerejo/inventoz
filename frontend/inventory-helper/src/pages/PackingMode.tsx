@@ -44,7 +44,8 @@ const OrderDetails = () => {
     const fetchProducts = async () => {
       try {
         const productsResponse = await axios.get(
-          getApiUrl('products')
+          // Names, pictures, shades and locations only (no money columns); opens with the packing permission.
+          getApiUrl('products/lookup')
         );
         setProductsData(productsResponse.data);
       } catch (error) {

@@ -23,24 +23,28 @@ const CATEGORIES = Object.freeze(["page", "data", "operation", "admin", "approva
 const MODULES = Object.freeze({
   access: "People and access",
   products: "Products",
-  inbound: "Inbound",
+  inbound: "Deliveries",
   orders: "Orders",
-  sales: "Sales",
   packing: "Packing",
-  checklist: "Daily checklist",
-  tiktok: "TikTok",
-  whatnot: "Whatnot",
-  ebay: "eBay",
+  fulfillment: "TikTok and Whatnot shipments",
+  shows: "Live shows",
+  reports: "Reports",
+  sales: "Sales Tracker",
   hba: "HBA website",
+  listings: "Marketplace listings",
   customerService: "Customer service",
-  invoiceTracker: "Invoice Tracker",
+  checklist: "Daily checklist",
+  invoiceTracker: "Invoice Tracker (old screen)",
   purchasing: "Purchasing",
   opex: "Operating Expenses",
   operationsCost: "Operations Cost (old screen)",
   data: "Sensitive information",
 });
 
-// [key, category, label, extras]
+// [key, category, label, extras]. In the everyday areas a permission is a job: everything one piece of work needs,
+// named after what the person does. `includes` lists the permissions of the first list (Dec 13) it replaced on Dec 14
+// (docs/permissions/SCREENS-AND-PERMISSIONS.md); those old names are kept below (RETIRED) for the history pages and
+// the database change.
 const ENTRIES = [
   // People and access
   ["access.users.view", "admin", "See people and their access", { requiresMfa: true }],
@@ -51,97 +55,122 @@ const ENTRIES = [
   ["access.mfa.reset", "admin", "Reset someone's two-step sign-in", { ownerControlled: true, requiresMfa: true, requires: ["access.users.view"] }],
 
   // Products
-  ["products.catalog.view", "page", "See products", { help: "Product lists, product pages, search, listings, product details" }],
-  ["products.catalog.create", "operation", "Add products"],
-  ["products.catalog.edit", "operation", "Edit products"],
-  ["products.catalog.delete", "operation", "Delete products"],
+  ["products.catalog.view", "page", "See products and brands", {
+    help: "Product lists, product pages, search, labels, low stock, brands",
+    includes: ["products.catalog.view", "products.brands.view"],
+  }],
+  ["products.catalog.edit", "operation", "Add and edit products and brands", {
+    help: "Add Product, Edit Product, data entry, adding brands and their SKU counters",
+    includes: ["products.catalog.create", "products.catalog.edit", "products.brands.create", "products.brands.edit"],
+  }],
   ["products.stock.adjust", "operation", "Change stock quantities", { requires: ["products.catalog.view"] }],
-  ["products.listings.syncQuantities", "admin", "Update marketplace listing quantities in bulk", { requires: ["products.catalog.view"] }],
   ["products.history.view", "admin", "See a product's change history", { requires: ["products.catalog.view"] }],
-  ["products.skus.merge", "admin", "Merge two SKUs", { requires: ["products.catalog.edit"] }],
-  ["products.brands.view", "page", "See brands"],
-  ["products.brands.create", "operation", "Add brands"],
-  ["products.brands.edit", "operation", "Edit brands and their SKU counters"],
-  ["products.vendorPrices.view", "page", "See vendor prices of a product", { sensitive: "vendorPricing" }],
-  ["products.vendorPrices.create", "operation", "Add vendor prices", { sensitive: "vendorPricing" }],
-  ["products.vendorPrices.edit", "operation", "Edit vendor prices", { sensitive: "vendorPricing" }],
-  ["products.vendorPrices.delete", "operation", "Delete vendor prices", { sensitive: "vendorPricing" }],
-  ["products.priceScanner.use", "page", "Use the price scanner"],
+  ["products.vendorPrices.view", "page", "See vendor prices", { sensitive: "vendorPricing", help: "What each vendor charges for a product, on its page" }],
+  ["products.vendorPrices.edit", "operation", "Add and edit vendor prices", {
+    sensitive: "vendorPricing",
+    includes: ["products.vendorPrices.create", "products.vendorPrices.edit"],
+  }],
   ["products.priceList.view", "page", "See the price list"],
-  ["products.priceList.edit", "operation", "Price list links and the reorder cart"],
-  ["products.priceList.upload", "operation", "Upload vendor price lists"],
-  ["products.priceList.deleteUpload", "operation", "Delete uploaded price lists"],
-  ["products.priceList.export", "export", "Download the reorder cart", { requires: ["products.priceList.view"] }],
+  ["products.priceList.edit", "operation", "Work the price list", {
+    help: "Product links, the reorder cart and its download, uploading vendor price lists",
+    includes: ["products.priceList.edit", "products.priceList.upload", "products.priceList.export"],
+  }],
+  ["products.priceScanner.use", "page", "Use the price scanner"],
+  ["products.catalog.delete", "admin", "Delete and merge", {
+    help: "Delete products, merge two SKUs, delete vendor prices and uploaded price lists",
+    includes: ["products.catalog.delete", "products.skus.merge", "products.vendorPrices.delete", "products.priceList.deleteUpload"],
+  }],
 
-  // Inbound
-  ["inbound.shipments.view", "page", "See inbound shipments"],
-  ["inbound.shipments.create", "operation", "Record inbound shipments"],
-  ["inbound.shipments.edit", "operation", "Edit inbound shipments"],
+  // Deliveries
+  ["inbound.shipments.receive", "operation", "Receive deliveries", {
+    help: "See, record and edit inbound shipments",
+    includes: ["inbound.shipments.view", "inbound.shipments.create", "inbound.shipments.edit"],
+  }],
 
   // Orders
   ["orders.marketplace.view", "page", "See marketplace orders", { sensitive: "customers" }],
   ["orders.marketplace.approve", "approval", "Approve marketplace orders"],
 
-  // Sales
-  ["sales.records.view", "page", "See sales records", { sensitive: "revenue" }],
-  ["sales.records.create", "operation", "Create sales records"],
-  ["sales.records.edit", "operation", "Edit, finalize and void sales records"],
-  ["sales.records.delete", "operation", "Delete sales records"],
-
   // Packing
-  ["packing.scans.view", "page", "See packing scans"],
-  ["packing.scans.record", "operation", "Scan packages (packing mode)", { requires: [] }],
-  ["packing.analytics.view", "page", "See packing analytics"],
+  ["packing.scans.record", "operation", "Pack orders", {
+    help: "Packing mode and Barcode Scan",
+    requires: [],
+    includes: ["packing.scans.view", "packing.scans.record"],
+  }],
 
-  // Daily checklist
-  ["checklist.daily.use", "operation", "Fill in the daily checklist"],
+  // TikTok and Whatnot shipments
+  ["fulfillment.shipments.scan", "operation", "Scan shipments", {
+    help: "Open TikTok and Whatnot Fulfillment and scan shipments",
+    includes: ["tiktok.shipments.view", "tiktok.shipments.scan", "whatnot.shipments.view", "whatnot.shipments.scan"],
+  }],
+  ["fulfillment.shipments.close", "operation", "Close shipments", {
+    help: "TikTok and Whatnot",
+    requires: ["fulfillment.shipments.scan"],
+    includes: ["tiktok.shipments.close", "whatnot.shipments.close"],
+  }],
+  ["fulfillment.shipments.fix", "operation", "Fix shipments", {
+    help: "Import shipments, reset unlinked auction scans, remove a linked product (TikTok and Whatnot)",
+    pinApprovable: true,
+    requires: ["fulfillment.shipments.scan"],
+    includes: ["tiktok.shipments.import", "tiktok.shipments.removeLink", "tiktok.shipments.reset", "whatnot.shipments.import", "whatnot.shipments.removeLink", "whatnot.shipments.reset"],
+  }],
 
-  // TikTok
-  ["tiktok.shows.view", "page", "See TikTok shows"],
-  ["tiktok.shows.create", "operation", "Create TikTok shows"],
-  ["tiktok.shipments.view", "page", "See TikTok shipments"],
-  ["tiktok.shipments.import", "operation", "Import TikTok shipments"],
-  ["tiktok.shipments.scan", "operation", "Scan TikTok shipments", { pinApprovable: false }],
-  ["tiktok.shipments.close", "operation", "Close TikTok shipments"],
-  ["tiktok.shipments.removeLink", "operation", "Remove a linked product from a TikTok shipment", { pinApprovable: true }],
-  ["tiktok.shipments.reset", "operation", "Reset unlinked auction scans (TikTok)"],
-  ["tiktok.analytics.view", "page", "See TikTok analytics", { sensitive: "analytics" }],
-  ["tiktok.sortingAnalytics.view", "page", "See TikTok sorting analytics"],
+  // Live shows
+  ["shows.live.run", "operation", "Run live shows", {
+    help: "See and create TikTok and Whatnot shows",
+    includes: ["tiktok.shows.view", "tiktok.shows.create", "whatnot.shows.view", "whatnot.shows.create"],
+  }],
 
-  // Whatnot
-  ["whatnot.shows.view", "page", "See Whatnot shows"],
-  ["whatnot.shows.create", "operation", "Create Whatnot shows"],
-  ["whatnot.shipments.view", "page", "See Whatnot shipments"],
-  ["whatnot.shipments.import", "operation", "Import Whatnot shipments"],
-  ["whatnot.shipments.scan", "operation", "Scan Whatnot shipments"],
-  ["whatnot.shipments.close", "operation", "Close Whatnot shipments"],
-  ["whatnot.shipments.removeLink", "operation", "Remove a linked product from a Whatnot shipment", { pinApprovable: true }],
-  ["whatnot.shipments.reset", "operation", "Reset unlinked auction scans (Whatnot)"],
-  ["whatnot.analytics.view", "page", "See Whatnot analytics", { sensitive: "analytics" }],
-  ["whatnot.sortingAnalytics.view", "page", "See Whatnot sorting analytics"],
+  // Reports
+  ["reports.packing.view", "page", "Packing reports", { includes: ["packing.analytics.view"] }],
+  ["reports.sorting.view", "page", "Sorting reports", {
+    help: "TikTok and Whatnot sorting analytics, with the leaderboard",
+    includes: ["tiktok.sortingAnalytics.view", "whatnot.sortingAnalytics.view"],
+  }],
+  ["reports.sales.view", "page", "Sales analytics with money", {
+    sensitive: "analytics",
+    help: "TikTok and Whatnot fulfillment analytics: sales, profit, brands",
+    includes: ["tiktok.analytics.view", "whatnot.analytics.view"],
+  }],
+  ["reports.hba.view", "page", "HBA website analytics", { includes: ["hba.analytics.view"] }],
 
-  // eBay
-  ["ebay.listings.view", "admin", "Look up eBay listings"],
-  ["ebay.listings.quantity", "admin", "Change eBay quantities"],
-  ["ebay.listings.price", "admin", "Change eBay prices"],
-  ["ebay.listings.migrate", "admin", "Migrate eBay listings in bulk"],
-  ["ebay.orders.sync", "admin", "Sync eBay orders", { requires: [] }],
+  // Sales Tracker
+  ["sales.records.view", "page", "See sales records", { sensitive: "revenue" }],
+  ["sales.records.edit", "operation", "Change sales records", {
+    help: "Create, edit, finalize, void and delete sales records",
+    includes: ["sales.records.create", "sales.records.edit", "sales.records.delete"],
+  }],
 
   // HBA website
   ["hba.listings.view", "page", "See HBA website listings"],
   ["hba.listings.edit", "operation", "Edit HBA website listing settings", { requires: ["hba.listings.view", "products.catalog.edit"] }],
   ["hba.orders.view", "page", "See HBA website orders", { sensitive: "customers" }],
   ["hba.orders.edit", "operation", "Update HBA website orders and resend their emails"],
-  ["hba.analytics.view", "page", "See HBA website analytics"],
+
+  // Marketplace listings
+  ["listings.ebay.manage", "admin", "eBay listings", {
+    help: "Look up eBay listings, change their quantities and prices",
+    includes: ["ebay.listings.view", "ebay.listings.quantity", "ebay.listings.price"],
+  }],
+  ["listings.bulk.run", "admin", "Bulk listing tools", {
+    help: "Migrate eBay listings, sync eBay orders, update marketplace quantities in bulk",
+    includes: ["ebay.listings.migrate", "ebay.orders.sync", "products.listings.syncQuantities"],
+  }],
 
   // Customer service
-  ["customerService.tickets.view", "page", "See tickets"],
-  ["customerService.tickets.create", "operation", "Create tickets"],
-  ["customerService.tickets.edit", "operation", "Edit tickets and add notes"],
-  ["customerService.tickets.assign", "operation", "Assign tickets to people"],
-  ["customerService.tickets.resolve", "operation", "Resolve and reopen tickets"],
-  ["customerService.tickets.archive", "operation", "Archive tickets"],
+  ["customerService.tickets.work", "operation", "Work tickets", {
+    help: "See, create and edit tickets, add notes, resolve and reopen them",
+    includes: ["customerService.tickets.view", "customerService.tickets.create", "customerService.tickets.edit", "customerService.tickets.resolve"],
+  }],
+  ["customerService.tickets.supervise", "operation", "Supervise tickets", {
+    help: "Assign tickets to people and archive them",
+    requires: ["customerService.tickets.work"],
+    includes: ["customerService.tickets.assign", "customerService.tickets.archive"],
+  }],
   ["customerService.notifications.manage", "admin", "Set people's ticket notification settings", { requires: [] }],
+
+  // Daily checklist
+  ["checklist.daily.use", "operation", "Fill in the daily checklist"],
 
   // Invoice Tracker (old screen)
   ["invoiceTracker.invoices.view", "page", "See Invoice Tracker invoices", { sensitive: "costs" }],
@@ -201,6 +230,63 @@ const ENTRIES = [
   ["data.analytics.view", "data", "Analytics screens that show money", { sensitive: "analytics", requiresMfa: true }],
 ];
 
+// The permissions of the first list (Dec 13) that were merged into jobs on Dec 14: old key -> [its label then, the job
+// that replaced it]. They grant nothing. Kept so the security history and old review decisions still read in plain
+// words, and for the database change that moved roles and exceptions to the jobs
+// (migrations/20261214_security_050_permission_jobs.js).
+const RETIRED = Object.freeze({
+  "products.catalog.create": ["Add products", "products.catalog.edit"],
+  "products.listings.syncQuantities": ["Update marketplace listing quantities in bulk", "listings.bulk.run"],
+  "products.skus.merge": ["Merge two SKUs", "products.catalog.delete"],
+  "products.brands.view": ["See brands", "products.catalog.view"],
+  "products.brands.create": ["Add brands", "products.catalog.edit"],
+  "products.brands.edit": ["Edit brands and their SKU counters", "products.catalog.edit"],
+  "products.vendorPrices.create": ["Add vendor prices", "products.vendorPrices.edit"],
+  "products.vendorPrices.delete": ["Delete vendor prices", "products.catalog.delete"],
+  "products.priceList.upload": ["Upload vendor price lists", "products.priceList.edit"],
+  "products.priceList.deleteUpload": ["Delete uploaded price lists", "products.catalog.delete"],
+  "products.priceList.export": ["Download the reorder cart", "products.priceList.edit"],
+  "inbound.shipments.view": ["See inbound shipments", "inbound.shipments.receive"],
+  "inbound.shipments.create": ["Record inbound shipments", "inbound.shipments.receive"],
+  "inbound.shipments.edit": ["Edit inbound shipments", "inbound.shipments.receive"],
+  "sales.records.create": ["Create sales records", "sales.records.edit"],
+  "sales.records.delete": ["Delete sales records", "sales.records.edit"],
+  "packing.scans.view": ["See packing scans", "packing.scans.record"],
+  "packing.analytics.view": ["See packing analytics", "reports.packing.view"],
+  "tiktok.shows.view": ["See TikTok shows", "shows.live.run"],
+  "tiktok.shows.create": ["Create TikTok shows", "shows.live.run"],
+  "tiktok.shipments.view": ["See TikTok shipments", "fulfillment.shipments.scan"],
+  "tiktok.shipments.import": ["Import TikTok shipments", "fulfillment.shipments.fix"],
+  "tiktok.shipments.scan": ["Scan TikTok shipments", "fulfillment.shipments.scan"],
+  "tiktok.shipments.close": ["Close TikTok shipments", "fulfillment.shipments.close"],
+  "tiktok.shipments.removeLink": ["Remove a linked product from a TikTok shipment", "fulfillment.shipments.fix"],
+  "tiktok.shipments.reset": ["Reset unlinked auction scans (TikTok)", "fulfillment.shipments.fix"],
+  "tiktok.analytics.view": ["See TikTok analytics", "reports.sales.view"],
+  "tiktok.sortingAnalytics.view": ["See TikTok sorting analytics", "reports.sorting.view"],
+  "whatnot.shows.view": ["See Whatnot shows", "shows.live.run"],
+  "whatnot.shows.create": ["Create Whatnot shows", "shows.live.run"],
+  "whatnot.shipments.view": ["See Whatnot shipments", "fulfillment.shipments.scan"],
+  "whatnot.shipments.import": ["Import Whatnot shipments", "fulfillment.shipments.fix"],
+  "whatnot.shipments.scan": ["Scan Whatnot shipments", "fulfillment.shipments.scan"],
+  "whatnot.shipments.close": ["Close Whatnot shipments", "fulfillment.shipments.close"],
+  "whatnot.shipments.removeLink": ["Remove a linked product from a Whatnot shipment", "fulfillment.shipments.fix"],
+  "whatnot.shipments.reset": ["Reset unlinked auction scans (Whatnot)", "fulfillment.shipments.fix"],
+  "whatnot.analytics.view": ["See Whatnot analytics", "reports.sales.view"],
+  "whatnot.sortingAnalytics.view": ["See Whatnot sorting analytics", "reports.sorting.view"],
+  "ebay.listings.view": ["Look up eBay listings", "listings.ebay.manage"],
+  "ebay.listings.quantity": ["Change eBay quantities", "listings.ebay.manage"],
+  "ebay.listings.price": ["Change eBay prices", "listings.ebay.manage"],
+  "ebay.listings.migrate": ["Migrate eBay listings in bulk", "listings.bulk.run"],
+  "ebay.orders.sync": ["Sync eBay orders", "listings.bulk.run"],
+  "hba.analytics.view": ["See HBA website analytics", "reports.hba.view"],
+  "customerService.tickets.view": ["See tickets", "customerService.tickets.work"],
+  "customerService.tickets.create": ["Create tickets", "customerService.tickets.work"],
+  "customerService.tickets.edit": ["Edit tickets and add notes", "customerService.tickets.work"],
+  "customerService.tickets.assign": ["Assign tickets to people", "customerService.tickets.supervise"],
+  "customerService.tickets.resolve": ["Resolve and reopen tickets", "customerService.tickets.work"],
+  "customerService.tickets.archive": ["Archive tickets", "customerService.tickets.supervise"],
+});
+
 const build = () => {
   const byKey = new Map();
   for (const [key, category, label, extra = {}] of ENTRIES) {
@@ -217,6 +303,7 @@ const build = () => {
       ownerControlled: !!extra.ownerControlled,
       requiresMfa: !!extra.requiresMfa,
       pinApprovable: !!extra.pinApprovable,
+      includes: Object.freeze([...(extra.includes || [key])]),
       explicitRequires: extra.requires,
     });
   }
@@ -240,6 +327,20 @@ const ALL = Object.freeze([...BY_KEY.values()]);
 const has = (key) => BY_KEY.has(key);
 const get = (key) => BY_KEY.get(key) || null;
 
+/** A retired key's plain words and the job that replaced it, or null. */
+const retired = (key) => (Object.prototype.hasOwnProperty.call(RETIRED, key) ? { key, label: RETIRED[key][0], job: RETIRED[key][1] } : null);
+
+/** The job a key belongs to now: itself when it is in the list, its job when retired, else null. */
+const jobOf = (key) => (BY_KEY.has(key) ? key : retired(key) ? RETIRED[key][1] : null);
+
+/** Plain words for any key, retired ones included ("See TikTok shows (now part of Run live shows)"). */
+const labelOf = (key) => {
+  const e = BY_KEY.get(key);
+  if (e) return e.label;
+  const r = retired(key);
+  return r ? `${r.label} (now part of "${BY_KEY.get(r.job).label}")` : key;
+};
+
 /** The data.* permissions: compared with today's access only from checkpoint 5 (field-by-field enforcement). */
 const isDataPermission = (key) => String(key).startsWith("data.");
 
@@ -252,4 +353,4 @@ const entryFingerprint = (key) => {
   return entry ? crypto.createHash("sha256").update(JSON.stringify(entry)).digest("hex").slice(0, 16) : "unknown";
 };
 
-module.exports = { CATEGORIES, MODULES, ALL, BY_KEY, has, get, isDataPermission, VERSION, entryFingerprint };
+module.exports = { CATEGORIES, MODULES, ALL, BY_KEY, RETIRED, has, get, retired, jobOf, labelOf, isDataPermission, VERSION, entryFingerprint };

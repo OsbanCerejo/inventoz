@@ -145,7 +145,8 @@ function AllOrders() {
       }
       const [ordersResponse, productsResponse] = await Promise.all([
         axios.get(getApiUrl('orders/allOrders'), { params }),
-        axios.get(getApiUrl('products')),
+        // Names, pictures and locations only (no money columns); opens with the orders permission.
+        axios.get(getApiUrl('products/lookup')),
       ]);
       setProductsData(productsResponse.data);
       setStoreOptions(enrichStoreOptions(ordersResponse.data?.availableStores || []));

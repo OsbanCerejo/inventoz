@@ -120,7 +120,9 @@ test("today next to the draft: losses, a suggestion that assigns nothing, gains 
   assert.deepEqual(edit.sources.roles, ["Listing Specialist"]);
   assert.equal(edit.needsDecision, true, "a gain needs the owner's approval");
   assert.ok(edit.gained.includes("PUT /products/"));
-  assert.equal(detail.assignments[0].roleVersion, 1);
+  // The roles were moved to jobs by the database change of Dec 14, which raised their version.
+  const [[listing]] = await db.sequelize.query("SELECT version FROM accessRoles WHERE name = 'Listing Specialist'");
+  assert.equal(detail.assignments[0].roleVersion, Number(listing.version));
   assert.equal(detail.person.configured, true);
   assert.equal(detail.person.complete, false);
 });
@@ -147,7 +149,7 @@ test("approvals: all gains approved makes the review complete; a change behind o
   // Another role giving the same permission changes what the approval was based on: outdated, needs review again.
   await call(app, "POST", `/api/access/people/${staff.user.id}/roles`, { token: owner.token, body: { roleId: await roleId("Operations Manager"), reason: "Covers the floor" } });
   detail = (await call(app, "GET", `/api/access/people/${staff.user.id}`, { token: owner.token })).body;
-  const create = rowOf(detail, "products.catalog.create");
+  const create = rowOf(detail, "products.catalog.edit");
   assert.equal(create.status, "gain");
   assert.equal(create.decision.outdated, true);
   assert.equal(create.needsDecision, true);
@@ -162,13 +164,13 @@ test("today's access changing makes an approval outdated", async () => {
   const { owner, staff } = await setup();
   await call(app, "POST", `/api/access/people/${staff.user.id}/roles`, { token: owner.token, body: { roleId: await roleId("Listing Specialist"), reason: "Lists products" } });
   let detail = (await call(app, "GET", `/api/access/people/${staff.user.id}`, { token: owner.token })).body;
-  assert.equal(rowOf(detail, "products.catalog.create").today, "no");
-  const approved = await call(app, "POST", `/api/access/people/${staff.user.id}/decisions`, { token: owner.token, body: { items: [{ key: "products.catalog.create", decision: "approve" }], reason: "Approved" } });
+  assert.equal(rowOf(detail, "products.catalog.edit").today, "no");
+  const approved = await call(app, "POST", `/api/access/people/${staff.user.id}/decisions`, { token: owner.token, body: { items: [{ key: "products.catalog.edit", decision: "approve" }], reason: "Approved" } });
   assert.equal(approved.status, 200, JSON.stringify(approved.body));
   // Someone ticks "add product" in today's Users page: the SKU counter route opens today, so the basis changed.
   await grant(db, staff.user, ["products.view", "addProduct.create"]);
   detail = (await call(app, "GET", `/api/access/people/${staff.user.id}`, { token: owner.token })).body;
-  const create = rowOf(detail, "products.catalog.create");
+  const create = rowOf(detail, "products.catalog.edit");
   assert.equal(create.today, "some");
   assert.equal(create.status, "gain");
   assert.equal(create.decision.outdated, true);
@@ -181,13 +183,13 @@ test("exceptions: temporary also allow, never allow beating a role, a denied dep
   const later = new Date(Date.now() + 2 * 24 * 60 * 60 * 1000).toISOString();
   const allow = await call(app, "POST", `/api/access/people/${id}/exceptions`, {
     token: owner.token,
-    body: { key: "inbound.shipments.view", effect: "allow", reason: "Covering for Ana", expiresAt: later },
+    body: { key: "inbound.shipments.receive", effect: "allow", reason: "Covering for Ana", expiresAt: later },
   });
   assert.equal(allow.status, 200, JSON.stringify(allow.body));
   const deny = await call(app, "POST", `/api/access/people/${id}/exceptions`, { token: owner.token, body: { key: "products.catalog.view", effect: "deny", reason: "Testing never allow" } });
   assert.equal(deny.status, 200);
   let detail = (await call(app, "GET", `/api/access/people/${id}`, { token: owner.token })).body;
-  const inbound = rowOf(detail, "inbound.shipments.view");
+  const inbound = rowOf(detail, "inbound.shipments.receive");
   assert.equal(inbound.status, "gain");
   assert.equal(inbound.decidedByException, true, "an explicit also allow is the approval");
   assert.equal(inbound.needsDecision, false);
@@ -239,7 +241,7 @@ test("every change is in the security history with its reason, and the chain ver
   const { owner, staff } = await setup();
   const id = staff.user.id;
   await call(app, "POST", `/api/access/people/${id}/roles`, { token: owner.token, body: { roleId: await roleId("Packer"), reason: "Packs on Mondays" } });
-  await call(app, "POST", `/api/access/people/${id}/exceptions`, { token: owner.token, body: { key: "inbound.shipments.view", effect: "allow", reason: "Covering" } });
+  await call(app, "POST", `/api/access/people/${id}/exceptions`, { token: owner.token, body: { key: "inbound.shipments.receive", effect: "allow", reason: "Covering" } });
   const detail = (await call(app, "GET", `/api/access/people/${id}`, { token: owner.token })).body;
   const gains = detail.rows.filter((r) => r.needsDecision && r.status === "gain").map((r) => ({ key: r.key, decision: "approve" }));
   await call(app, "POST", `/api/access/people/${id}/decisions`, { token: owner.token, body: { items: gains, reason: "Approved" } });
@@ -270,7 +272,7 @@ test("roles live in the database: copy, change with a version check, the built-i
   assert.equal(night.version, 1);
   const changed = await call(app, "PUT", `/api/access/roles/${night.id}`, { token: owner.token, body: { version: 1, add: ["checklist.daily.use"], remove: ["products.catalog.view"], reason: "Adjust" } });
   assert.equal(changed.status, 200, JSON.stringify(changed.body));
-  const stale = await call(app, "PUT", `/api/access/roles/${night.id}`, { token: owner.token, body: { version: 1, add: ["inbound.shipments.view"], reason: "Old page" } });
+  const stale = await call(app, "PUT", `/api/access/roles/${night.id}`, { token: owner.token, body: { version: 1, add: ["inbound.shipments.receive"], reason: "Old page" } });
   assert.equal(stale.status, 409);
   assert.equal(stale.body.code, "changed");
   roles = (await call(app, "GET", "/api/access/roles", { token: owner.token })).body.roles;
@@ -351,7 +353,7 @@ test("deleting a person on the Users page works as before, and their draft roles
   const { owner, admin, staff } = await setup();
   const id = staff.user.id;
   await call(app, "POST", `/api/access/people/${id}/roles`, { token: owner.token, body: { roleId: await roleId("Packer"), reason: "Packs orders" } });
-  await call(app, "POST", `/api/access/people/${id}/exceptions`, { token: owner.token, body: { key: "inbound.shipments.view", effect: "allow", reason: "Covering" } });
+  await call(app, "POST", `/api/access/people/${id}/exceptions`, { token: owner.token, body: { key: "inbound.shipments.receive", effect: "allow", reason: "Covering" } });
   const users = await startApp((a) => a.use("/api/users", require("../../routes/Users")));
   try {
     const res = await call(users, "DELETE", `/api/users/${id}`, { token: admin.token });
