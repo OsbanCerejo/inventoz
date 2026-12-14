@@ -4,5 +4,10 @@
 
 const db = require("../../models");
 const { createRouter } = require("./routes");
+const { createAccessGuard } = require("./access");
 
-module.exports = { router: createRouter({ sequelize: db.sequelize }), createRouter };
+// levelOf(userId): the person's Operating Expenses level (view, edit, owner) or null. Read-only; the access review
+// (core/access) uses it to show what each person can do today.
+const { levelOf } = createAccessGuard({ sequelize: db.sequelize });
+
+module.exports = { router: createRouter({ sequelize: db.sequelize }), createRouter, levelOf };

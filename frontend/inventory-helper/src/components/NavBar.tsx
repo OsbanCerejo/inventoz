@@ -4,6 +4,7 @@ import { useAuth } from "../context/AuthContext";
 import { People as PeopleIcon, Lock as LockIcon } from '@mui/icons-material';
 import { usePurchasingMenu } from "../purchasing/menu";
 import { useOpexMenu } from "../opex/menu";
+import { securityApi } from "../services/securityApi";
 
 type DropdownId = "orders" | "fulfilment" | "analytics" | "utilities" | "tools" | "user";
 
@@ -62,6 +63,22 @@ function NavBar() {
   const purchasingMenu = usePurchasingMenu(isAuthenticated, permissions);
   // Operating Expenses: shown only to people the section owner has given access (asked of the server).
   const opexMenu = useOpexMenu(isAuthenticated);
+  // Access review: the owner only (asked of the server; the owner is always an admin, so nobody else asks).
+  const [isOwner, setIsOwner] = useState(false);
+  useEffect(() => {
+    let live = true;
+    if (!isAuthenticated || user?.role !== "admin") {
+      setIsOwner(false);
+      return undefined;
+    }
+    securityApi
+      .status()
+      .then((s) => live && setIsOwner(Boolean(s.isOwner)))
+      .catch(() => live && setIsOwner(false));
+    return () => {
+      live = false;
+    };
+  }, [isAuthenticated, user?.id, user?.role]);
 
   const toggleNavbar = () => {
     setIsOpen(!isOpen);
@@ -421,6 +438,32 @@ function NavBar() {
                     <LockIcon sx={{ fontSize: 16 }} />
                     Security
                   </Link>
+                  {isOwner && (
+                    <Link
+                      className="dropdown-item"
+                      to="/access-review"
+                      onClick={() => setActiveDropdown(null)}
+                      style={{
+                        background: "none",
+                        border: "none",
+                        width: "100%",
+                        textAlign: "left",
+                        padding: "12px 16px",
+                        textDecoration: "none",
+                        color: "#212529",
+                        display: "flex",
+                        alignItems: "center",
+                        gap: "8px",
+                        fontSize: "14px",
+                        transition: "background-color 0.15s ease-in-out"
+                      }}
+                      onMouseEnter={(e) => e.currentTarget.style.backgroundColor = "#f8fafc"}
+                      onMouseLeave={(e) => e.currentTarget.style.backgroundColor = "transparent"}
+                    >
+                      <PeopleIcon sx={{ fontSize: 16 }} />
+                      Access review
+                    </Link>
+                  )}
                   <div className="dropdown-divider" style={{ margin: "0" }}></div>
                   {hasMenuAccess('users') && (
                     <>

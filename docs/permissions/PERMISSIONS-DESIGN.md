@@ -493,12 +493,50 @@ acceptance tests run and passing. The order puts the highest protection first.
 | --- | --- | --- | --- |
 | 0 | Phase 0 security fixes (built, `security/phase0`) | its tests pass (done); deployed; access review run | see `PHASE0-DEPLOY.md` |
 | 1 | History table, MFA (keys, passkeys, app codes, backup codes, recovery script), sessions (token in memory, Origin check, `mfaAt`) (built, `security/checkpoint1`) | backend and browser tests pass (done, Dec 13); owner and current admins sign in with a key; recovery rehearsed | owner and admins set up MFA; see `CHECKPOINT1-DEPLOY.md` |
-| 2 | Catalog, engine, new tables, shadow mode, access comparison report | every route mapped; comparison report reviewed by owner; a week of shadow mode reviewed | nothing |
+| 2 | Catalog, engine, new tables, shadow mode, access comparison report (built, `security/checkpoint2`; scope as adjusted by the owner, section 16a) | every route mapped (done, tests); comparison reviewed by the owner on the live Access review page; shadow mode reviewed, plus separate tests of rare, sensitive and unused routes | nothing (the owner gets the Access review page) |
 | 3 | Users, Roles, exceptions, grant authority, previews, sessions and history screens; switch to the new engine | escalation and canary tests pass; switch rehearsed and reversible | the new Users and Roles pages; access as agreed in the review |
 | 4 | Admin-only places in code become permissions; record-level rules | no `role === "admin"` left in server code; tests per module | nothing unless the owner gives new access |
 | 5 | Sensitive data views, exports | canary tests across all routes pass | people without costs or money stop seeing them |
 | 6 | Purchasing audiences and Operating Expenses into the central system | Purchasing and Opex browser tests pass unchanged | none |
 | 7 | Supervisor PINs replace the shared PIN | approval tests and a packer browser test pass | supervisors set their PIN; the shared PIN is removed |
+
+### 16a. Checkpoint 2 as the owner adjusted it (Dec 13)
+
+The owner approved the checkpoint 2 plan with these adjustments; they replace anything above that says otherwise.
+
+1. **Roles live in the database.** Permission definitions, dependencies, security rules and route rules stay in code
+   (`backend/core/access/catalog.js`, `routePolicies.js`). Roles and which permissions each role holds are database
+   rows (`accessRoles`, `accessRolePermissions`), seeded with the 13 starter roles as templates, so the owner can make
+   and change roles in Inventoz without a deploy. Checkpoint 2 has basic role editing; the full role screens are
+   checkpoint 3.
+2. **Every route has an explicit rule**, not one permission each: all of several, any of several, Purchasing area
+   switches, record rules, conditions read from the request, sensitive fields, and explicit public, signed-in-only,
+   owner-only and service routes. Coverage is tested per HTTP method, through routers inside routers and routes added
+   in loops, and checked again in the running server. A route's main permission never replaces the checks its
+   actions need.
+3. **The Access review page** (live, owner only): several roles per person, a preview of what they'd have, individual
+   "also allow" and "never allow" exceptions, temporary roles and exceptions, today's access next to the draft
+   (carried-over access shown apart), explicit approval of every gain and a decision on every loss, reasons and
+   history for each change, role and rule versions kept with each decision. A decision turns outdated when what it
+   was based on changes (today's access, the person's roles or exceptions, a role's contents, the permission's
+   definition or its routes) and asks again. Suggested roles are suggestions only. Everything stays a draft until
+   checkpoint 3.
+4. **The engine:** "never allow" beats every role and "also allow"; a dependency never adds access and never overrides
+   a "never allow": if something a permission needs is denied, the permission is off and the page shows the conflict.
+   Temporary roles and exceptions stop exactly at their end time, cached or not. The owner holds everything; only the
+   owner manages the draft in checkpoint 2.
+5. **Shadow mode:** today's checks stay the only thing that decides. Shadow mode compares requests that were let in
+   and refused (by sign-in, ticks, admins-only routers, Purchasing and Operating Expenses checks alike), after the
+   answer, without running anything again. It can be turned off at once from the page (or held off with
+   `ACCESS_SHADOW=off`), and shows totals, coverage, matches, both kinds of difference separately, failures and
+   health per server process, first and last time of each difference, the versions in force, retention, and the time
+   it costs. Missing tables, failed writes and failed checks never disturb a request and always show on the page.
+   A clean week is not enough by itself: rare, sensitive and unused routes are tested separately before checkpoint 3.
+6. **Testing:** the live comparison replaces a production restore for the routine review, but a restored production
+   copy is still tested before the deploy (migration, compatibility, real people's access). Database changes are
+   additive; the existing permission system is untouched.
+7. **Scope:** two-step sign-in, keys and passkeys, and sessions are already live (checkpoint 1); switching to the new
+   system, instant device updates and the full role screens are checkpoint 3; supervisor PINs are checkpoint 7.
 
 ---
 

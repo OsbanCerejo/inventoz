@@ -228,6 +228,7 @@ const main = async () => {
   });
   await step("migrated data: ids and values kept, nothing granted or switched on", () => tools("proof/checks.js", "migrated"));
   await step("smoke test after migrations (Purchasing must answer 200)", () => tools("proof/checks.js", "smoke", "smoke-after-migration"));
+  await step("access review (security checkpoint 2): 8 tables, 13 roles, everyone compared, today's access unchanged, undo and redo", () => tools("proof/access.js"));
   await step("outbound test again, with the app running", () => tools("proof/checks.js", "outbound"));
 
   const report = {

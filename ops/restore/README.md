@@ -32,6 +32,7 @@ node ops/restore/restore.js --down
 | Boots this build against the restored data with `INVENTOZ_SIDE_EFFECTS=off` | 4: log shows jobs not started, schema guard result |
 | Logs in as a throwaway admin, opens invoices, products, Purchasing | 5 |
 | Applies pending migrations with `sequelize-cli`, restarts, checks the schema guard says current | migration runbook |
+| Access review (security checkpoint 2, `proof/access.js`): 8 tables and 13 roles, every person compared, a draft saved for one person, today's access unchanged, undo and redo | `access-review.json` (people by id only) |
 | Elapsed time from restore start to serving requests | 7: target 4 hours |
 
 Results: `ops/restore/out/` (ignored by git): `rehearsal-report.json` and one file per check.

@@ -63,6 +63,15 @@ const corsOptions = {
 app.use(cors(corsOptions));
 app.options('*', cors(corsOptions));
 
+// Permissions redesign, checkpoint 2: the new access rules, as a draft. Shadow mode watches each finished request and
+// counts where the new rules would answer differently (off until the owner turns it on; it never changes an answer).
+// The owner's Access review is at /api/access. Today's access checks keep deciding every request.
+const access = require("./core/access").createAccess({
+  purchasing: require("./modules/purchasing").featureFlags,
+  opexLevelOf: require("./modules/opex").levelOf,
+});
+app.use(access.shadow.middleware);
+
 // Database connection is handled in models/index.js
 const sequelize = db.sequelize;
 
@@ -166,6 +175,9 @@ app.use("/api/purchasing", purchasing.router);
 // Operating Expenses (new; the old /operations-cost module is unchanged). Every route checks the schema guard and the
 // module's own access list, which admins don't bypass. Closed to everyone until its owner is added (docs/opex/GO-LIVE.md).
 app.use("/api/opex", require("./modules/opex").router);
+
+// Access review (checkpoint 2): owner only; everything saved there is a draft until checkpoint 3.
+app.use("/api/access", access.router);
 
 // Count what fetches /uploads (folder, referring site, kind of client, status; no IPs or user ids) so the
 // owner can see 14 days of use before /uploads stops being public (R1.1). Never affects a request.

@@ -38,6 +38,7 @@ import InvoiceTracker from "./pages/InvoiceTracker";
 import Login from "./pages/Login";
 import { LoginSetup, LoginVerify } from "./pages/LoginSecondStep";
 import AccountSecurity from "./pages/AccountSecurity";
+import AccessReview from "./pages/AccessReview";
 import InventoryChecklist from "./pages/InventoryChecklist";
 import DailyChecklist from "./pages/DailyChecklist";
 import Brands from "./pages/Brands";
@@ -181,6 +182,14 @@ function AppContent() {
               element={
                 <ProtectedRoute>
                   <AccountSecurity />
+                </ProtectedRoute>
+              }
+            />
+            <Route
+              path="/access-review"
+              element={
+                <ProtectedRoute>
+                  <AccessReview />
                 </ProtectedRoute>
               }
             />
