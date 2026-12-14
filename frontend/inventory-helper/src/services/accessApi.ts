@@ -1,6 +1,9 @@
-// The owner's Access review (backend core/access/router.js, mounted at /api/access). Owner only. Everything saved here
-// is a draft: today's access settings on the Users page keep deciding every request until checkpoint 3. Changes need a
-// recent confirmation for an owner who uses two-step sign-in; AuthContext's axios handler asks for it and retries.
+// The owner's Access review (backend core/access/router.js, mounted at /api/access). Owner only. For people not
+// switched over, everything saved here is a draft and today's access settings on the Users page decide; for people
+// switched over (checkpoint 3), roles and exceptions decide at once. Changes need a recent confirmation for an owner who
+// uses two-step sign-in; AuthContext's axios handler asks for it and retries.
+// usersAccessApi: the Users page's own calls (backend routes/Users.js, /api/users/...): roles there, for the owner and
+// for people with grant authority.
 import axios from "axios";
 import { getServerUrl } from "../config/api";
 
@@ -44,14 +47,39 @@ export interface PersonSummary {
   exceptions: number;
   counts: Counts;
   suggestion: Suggestion | null;
+  switched: boolean;
+  readyToSwitch: boolean;
 }
+
+export type EnforceMode = "off" | "some" | "all";
 
 export interface Overview {
   versions: Versions;
-  draft: true;
+  draft: boolean;
+  enforceMode: EnforceMode;
   shadowMode: string;
   people: PersonSummary[];
-  totals: { people: number; active: number; configured: number; complete: number; pending: number; outdated: number };
+  totals: { people: number; active: number; configured: number; complete: number; pending: number; outdated: number; switched: number };
+}
+
+export interface Grant {
+  id: number;
+  userId: number;
+  roleId: number;
+  roleName: string;
+  reason: string;
+  grantedBy: number | null;
+  grantedAt: string;
+}
+
+export interface SwitchEntry {
+  id: number;
+  reason: string;
+  startedBy: number | null;
+  startedAt: string;
+  endedBy: number | null;
+  endedAt: string | null;
+  endReason: string | null;
 }
 
 export interface Conflict {
@@ -146,7 +174,91 @@ export interface PersonDetail {
   exceptions: AccessException[];
   decisions: Decision[];
   history: HistoryEntry[];
-  roles: { id: number; name: string; assignable: boolean; version: number }[];
+  roles: { id: number; name: string; assignable: boolean; version: number; retired?: boolean; tooPowerful?: string[] }[];
+  draft: boolean;
+  enforceMode: EnforceMode;
+  grants: Grant[];
+  switchHistory: SwitchEntry[];
+}
+
+export interface Change {
+  key: string;
+  label: string;
+  module: string | null;
+  sensitive: string | null;
+}
+
+export interface PersonPreview {
+  person: { id: number; name: string | null };
+  owner?: boolean;
+  gains: Change[];
+  losses: Change[];
+  conflictsAfter?: number;
+}
+
+export interface RolePreview {
+  role: { id: number; name: string };
+  holders: number;
+  people: { id: number; name: string; gains: Change[]; losses: Change[] }[];
+}
+
+export interface EnforcementView {
+  ready: boolean;
+  mode: EnforceMode;
+  forcedOff: boolean;
+  people: { id: number; userId: number; name: string | null; username: string; reason: string; startedAt: string; startedByName: string | null }[];
+  health: {
+    allowed: number;
+    refused: number;
+    failures: number;
+    processes: number;
+    lastSeenAt: string | null;
+    errors: { process: string; lastError: string; lastSeenAt: string }[];
+  } | null;
+}
+
+export interface SecurityEvent {
+  seq: number;
+  at: string;
+  actorUserId: number | null;
+  actorName: string | null;
+  event: string;
+  targetType: string | null;
+  targetId: string | null;
+  targetName: string | null;
+  details: Record<string, unknown> | null;
+  reason: string | null;
+  ip: string | null;
+}
+
+export interface ChainCheck {
+  ok: boolean;
+  problem?: "missing" | "changed" | "head";
+  seq?: number;
+  rows?: number;
+  checkedAt: string;
+  ms: number;
+}
+
+/** The Users page's view of one person's access (backend service.userAccess). */
+export interface UserAccess {
+  person: { id: number; name: string | null; username: string; active: boolean; owner: boolean; admin: boolean };
+  switched: boolean;
+  enforceMode: EnforceMode;
+  roles: { id: number; roleId: number; name: string; reason: string; startsAt: string | null; expiresAt: string | null; assignedAt: string; assignedByName: string | null }[];
+  exceptions: { id: number; key: string; label: string; effect: "allow" | "deny"; reason: string; startsAt: string | null; expiresAt: string | null; createdByName: string | null }[];
+  canDo: { module: string; label: string; permissions: { key: string; label: string; category: string; sensitive: string | null }[] }[];
+  conflicts: { key: string; kind: string; needs: string[] }[];
+  validUntil: string | null;
+  givable: { id: number; name: string; description: string | null }[];
+  youMayManage: { ok: boolean; code?: string; why?: string };
+  viewerIsOwner: boolean;
+  grants?: Grant[];
+}
+
+export interface PeopleAccessSummary {
+  enforceMode: EnforceMode;
+  people: { id: number; owner: boolean; roles: { name: string; startsAt: string | null; expiresAt: string | null }[]; exceptions: number; switched: boolean }[];
 }
 
 export interface RoleDef {
@@ -159,6 +271,9 @@ export interface RoleDef {
   permissions: { key: string; addedBy: number | null }[];
   people: number;
   unknown: string[];
+  retiredAt?: string | null;
+  retiredBy?: number | null;
+  tooPowerful?: string[];
 }
 
 export interface CatalogEntry {
@@ -252,4 +367,33 @@ export const accessApi = {
   catalog: async (): Promise<Catalog> => (await axios.get(url("/catalog"))).data,
   shadow: async (days = 7): Promise<ShadowReport> => (await axios.get(url(`/shadow?days=${days}`))).data,
   setShadow: async (on: boolean, reason: string) => (await axios.put(url("/shadow"), { on, reason })).data,
+  // Checkpoint 3
+  enforcement: async (): Promise<EnforcementView> => (await axios.get(url("/enforcement"))).data,
+  setMode: async (mode: EnforceMode, reason: string) => (await axios.put(url("/enforcement"), { mode, reason })).data,
+  switchOn: async (id: number, reason: string) => (await axios.post(url(`/enforcement/people/${id}`), { reason })).data,
+  switchOff: async (id: number, reason: string) => (await axios.post(url(`/enforcement/people/${id}/end`), { reason })).data,
+  addGrant: async (id: number, roleId: number, reason: string) => (await axios.post(url(`/people/${id}/grants`), { roleId, reason })).data,
+  endGrant: async (id: number, grantId: number, reason: string) => (await axios.post(url(`/people/${id}/grants/${grantId}/end`), { reason })).data,
+  previewPerson: async (
+    id: number,
+    body: { addRole?: { roleId: number } & Dates; removeAssignment?: number; addException?: { key: string; effect: "allow" | "deny" } & Dates; endException?: number }
+  ): Promise<PersonPreview> => (await axios.post(url(`/people/${id}/preview`), body)).data,
+  previewRole: async (id: number, body: { add?: string[]; remove?: string[] }): Promise<RolePreview> => (await axios.post(url(`/roles/${id}/preview`), body)).data,
+  retireRole: async (id: number, reason: string) => (await axios.post(url(`/roles/${id}/retire`), { reason })).data,
+  restoreRole: async (id: number, reason: string) => (await axios.post(url(`/roles/${id}/restore`), { reason })).data,
+  roleHistory: async (id: number): Promise<{ id: number; rows: (SecurityEvent & { actorName: string | null })[] }> => (await axios.get(url(`/roles/${id}/history`))).data,
+  history: async (query: { userId?: number; event?: string; from?: string; to?: string; before?: number; limit?: number }): Promise<{ rows: SecurityEvent[]; next: number | null }> =>
+    (await axios.get(url("/history"), { params: query })).data,
+  verifyHistory: async (): Promise<ChainCheck> => (await axios.get(url("/history/verify"))).data,
+};
+
+const usersUrl = (path: string) => `${getServerUrl()}/api/users${path}`;
+
+export const usersAccessApi = {
+  summary: async (): Promise<PeopleAccessSummary> => (await axios.get(usersUrl("/access/summary"))).data,
+  person: async (id: number): Promise<UserAccess> => (await axios.get(usersUrl(`/${id}/access`))).data,
+  preview: async (id: number, body: { addRole?: { roleId: number } & Dates; removeAssignment?: number }): Promise<PersonPreview> =>
+    (await axios.post(usersUrl(`/${id}/access/preview`), body)).data,
+  giveRole: async (id: number, body: { roleId: number; reason: string } & Dates) => (await axios.post(usersUrl(`/${id}/access/roles`), body)).data,
+  endRole: async (id: number, assignmentId: number, reason: string) => (await axios.post(usersUrl(`/${id}/access/roles/${assignmentId}/end`), { reason })).data,
 };

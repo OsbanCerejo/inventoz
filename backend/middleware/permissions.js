@@ -1,4 +1,5 @@
 const PermissionService = require("../Services/PermissionService");
+const { decidedByNewRules } = require("../core/access/enforce");
 
 const checkPermission = (resource, action) => {
   return async (req, res, next) => {
@@ -7,6 +8,8 @@ const checkPermission = (resource, action) => {
       if (!user) {
         return res.status(401).json({ error: "Authentication required" });
       }
+      // A person switched over to the new rules: the route's rule already decided, in place of this tick.
+      if (decidedByNewRules(req)) return next();
 
       const allowed = await PermissionService.hasResourceAction(user, resource, action);
       if (!allowed) {
@@ -30,6 +33,7 @@ const checkMenuAccess = (menuItem) => {
       if (!user) {
         return res.status(401).json({ error: "Authentication required" });
       }
+      if (decidedByNewRules(req)) return next();
 
       const allowed = await PermissionService.hasMenuAccess(user, menuItem);
       if (!allowed) {
@@ -58,6 +62,8 @@ const getUserPermissions = async (req, res) => {
       role: user.role,
       permissions: resolved.permissions,
       menu: resolved.menu,
+      // true for a person switched over to the new rules (the answer is built from their roles and exceptions)
+      newRules: !!resolved.newRules,
     };
     res.json(response);
   } catch (error) {

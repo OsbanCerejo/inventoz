@@ -4,6 +4,8 @@ import { toast } from 'react-toastify';
 import { useAuth } from '../context/AuthContext';
 import UserForm from '../components/Users/UserForm';
 import UserList from '../components/Users/UserList';
+import UserAccessPanel from '../components/Users/UserAccessPanel';
+import { usersAccessApi, PeopleAccessSummary } from '../services/accessApi';
 import { getApiUrl } from '../config/api';
 import { User } from '../types/User';
 import { Add as AddIcon } from '@mui/icons-material';
@@ -323,6 +325,10 @@ const Users: React.FC = () => {
   const [permissionRows, setPermissionRows] = useState<UserPermissionRow[]>([]);
   const [permissionsLoading, setPermissionsLoading] = useState(false);
   const [permissionsSaving, setPermissionsSaving] = useState(false);
+  // Checkpoint 3: the ticks of someone switched over to the new rules are kept for reference only.
+  const [permissionsReadOnly, setPermissionsReadOnly] = useState(false);
+  const [accessSummary, setAccessSummary] = useState<PeopleAccessSummary | null>(null);
+  const [accessUserId, setAccessUserId] = useState<number | null>(null);
 
   const [csNotifDialogOpen, setCsNotifDialogOpen] = useState(false);
   const [csNotifTargetUser, setCsNotifTargetUser] = useState<User | null>(null);
@@ -348,6 +354,8 @@ const Users: React.FC = () => {
         }
       });
       setUsers(response.data);
+      // Roles and the switch per person (checkpoint 3); the list works without them.
+      usersAccessApi.summary().then(setAccessSummary).catch(() => setAccessSummary(null));
     } catch (error) {
       console.error('Error fetching users:', error);
       toast.error('Failed to fetch users');
@@ -577,6 +585,7 @@ const Users: React.FC = () => {
       });
 
       setPermissionRows(permResponse.data?.permissions || []);
+      setPermissionsReadOnly(Boolean(permResponse.data?.readOnly));
     } catch (error: any) {
       console.error('Error loading user permissions:', error);
       toast.error(error.response?.data?.error || 'Failed to load user permissions');
@@ -653,6 +662,7 @@ const Users: React.FC = () => {
     setPermissionsDialogOpen(false);
     setPermissionsTargetUser(null);
     setPermissionRows([]);
+    setPermissionsReadOnly(false);
   };
 
   const formatGeo = (session: ActiveSession) => {
@@ -867,6 +877,15 @@ const Users: React.FC = () => {
             currentUserId={currentUser?.id}
             currentUserIsOwner={Boolean(users.find(u => u.id === currentUser?.id)?.isOwner)}
             onResetMfa={handleResetMfa}
+            accessSummary={accessSummary}
+            onOpenAccess={(user) => setAccessUserId(user.id)}
+          />
+          <UserAccessPanel
+            userId={accessUserId}
+            onClose={() => {
+              setAccessUserId(null);
+              usersAccessApi.summary().then(setAccessSummary).catch(() => undefined);
+            }}
           />
 
           <Box mt={4}>
@@ -1027,9 +1046,16 @@ const Users: React.FC = () => {
             <Alert severity="info">Admins always have full access and cannot be edited.</Alert>
           ) : (
             <Box>
-              <Alert severity="info" sx={{ mb: 2 }}>
-                Toggle each permission on/off. Changes are saved for this user only.
-              </Alert>
+              {permissionsReadOnly ? (
+                <Alert severity="warning" sx={{ mb: 2 }} data-testid="ticks-read-only">
+                  The new access rules decide for this person, so these ticks are kept for reference only and can&apos;t be changed. Change their roles instead (the key button in the list).
+                </Alert>
+              ) : (
+                <Alert severity="info" sx={{ mb: 2 }}>
+                  Toggle each permission on/off. Changes are saved for this user only.
+                </Alert>
+              )}
+              <Box sx={permissionsReadOnly ? { pointerEvents: 'none', opacity: 0.6 } : undefined}>
               {moduleSections.map((section, idx) => (
                 <Box key={section.moduleKey} sx={{ mb: 2 }}>
                   <Typography variant="subtitle1" sx={{ fontWeight: 700, mb: 1 }}>
@@ -1159,6 +1185,7 @@ const Users: React.FC = () => {
                   {idx < moduleSections.length - 1 && <Divider sx={{ mt: 2 }} />}
                 </Box>
               ))}
+              </Box>
             </Box>
           )}
         </DialogContent>
@@ -1166,7 +1193,7 @@ const Users: React.FC = () => {
           <Button onClick={closePermissionsDialog} disabled={permissionsSaving}>
             Cancel
           </Button>
-          <Button variant="contained" onClick={handleSavePermissions} disabled={permissionsSaving || permissionsLoading}>
+          <Button variant="contained" onClick={handleSavePermissions} disabled={permissionsSaving || permissionsLoading || permissionsReadOnly}>
             {permissionsSaving ? 'Saving...' : 'Save Permissions'}
           </Button>
         </DialogActions>

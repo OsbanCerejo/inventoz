@@ -554,6 +554,32 @@ The owner approved the checkpoint 2 plan with these adjustments; they replace an
 7. **Scope:** two-step sign-in, keys and passkeys, and sessions are already live (checkpoint 1); switching to the new
    system, instant device updates and the full role screens are checkpoint 3; supervisor PINs are checkpoint 7.
 
+### 16b. Checkpoint 3 as built (Dec 14; plan `docs/security/CHECKPOINT3-PLAN.md`, deploy `docs/security/CHECKPOINT3-DEPLOY.md`)
+
+1. **Person by person** (question 1): a switch with three positions (Off, Some people, Everyone), kept in
+   `accessSettings.enforceMode` and `accessEnforcement` (one open row per switched person). A person is switched only
+   when their review is done, checked again inside the transaction. Everyone needs every active person ready. Off ends
+   every person's switch. `ACCESS_ENFORCE=off` forces everyone back.
+2. **Where it decides:** `backend/core/access/enforce.js`, called by `auth` (after the session and two-step checks)
+   and `authAllowingPendingMfa`. For a switched person it decides the route by its rule (`decideRoute`, Purchasing
+   area switches left to Purchasing) and today's tick, menu and admins-only gates step aside for that request
+   (`decidedByNewRules`). No route or no rule: refused. A check that can't be made: 503, never let through. Checks
+   inside actions keep running; `PermissionService` answers them from the new access through the tick map
+   (`legacyMap.js`), so for anyone not an Administrator they can only refuse more.
+3. **The Administrator setting** stays per person until checkpoint 4 (question 2); only the owner gives it, on the
+   Users page and the older create route. Inside-action checks that ask "is this an Administrator" still pass for a
+   switched Administrator.
+4. **Today's ticks** are read-only for switched people and for everyone on Everyone (question 3); switched people
+   give roles, not ticks.
+5. **Next click:** `Users.accessVersion` is raised in the same transaction as every change that can alter a person's
+   access; each process keeps access per (accessVersion, configuration counter, owner) until the next start or end date
+   and at most 60 seconds. The switch setting is re-read every 2 seconds (at once in the process that changed it).
+   Screens reload `/auth/permissions` after a refusal and on window focus.
+6. **Decision 6 as built:** grant authority (`accessGrantAuthority`) per person and role, owner only; roles holding
+   admin-category or owner-controlled permissions can't be in it, and can't gain them while in it. The containment
+   rule (`service.containment`) runs in the transaction that holds the target's row, for role changes on the Users page
+   and, for switched non-owners, for today's account actions.
+
 ---
 
 ## 17. Decisions for the owner (asked one at a time before each checkpoint)

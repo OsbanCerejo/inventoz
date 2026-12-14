@@ -1,5 +1,6 @@
 const { Op } = require("sequelize");
 const { Permission, UserPermission } = require("../models");
+const legacyMap = require("../core/access/legacyMap");
 
 const CACHE_TTL_MS = Number(process.env.PERMISSION_CACHE_TTL_MS || 60000);
 const cache = new Map();
@@ -56,7 +57,36 @@ class PermissionService {
     });
   }
 
+  /**
+   * A person switched over to the new rules (checkpoint 3): today's ticks and menu items as the new access gives them
+   * (core/access/legacyMap.js), for today's screens and the checks inside actions. The login check put the access on
+   * the person (user.accessEnforced). Not cached: it changes with the person's access version.
+   */
+  static async resolveFromNewAccess(user) {
+    const enforced = user.accessEnforced;
+    const catalog = await this.getCatalog();
+    const keys = new Set(catalog.map((p) => p.key));
+    // Ticks the screens ask about that have no row today (eBay is admins-only today) are answered as well.
+    Object.keys(legacyMap.TICKS).forEach((k) => keys.add(k));
+    const held = [...keys].filter((k) => legacyMap.holds(enforced, k));
+    const resources = {};
+    const menu = [];
+    for (const k of held) {
+      if (k.startsWith("menu.")) {
+        menu.push(k.slice(5));
+        continue;
+      }
+      const dot = k.indexOf(".");
+      const resource = k.slice(0, dot);
+      const action = k.slice(dot + 1);
+      if (!resources[resource]) resources[resource] = [];
+      resources[resource].push(action);
+    }
+    return { role: user.role, permissions: resources, menu, allowedKeys: new Set(held), newRules: true };
+  }
+
   static async resolveForUser(user) {
+    if (user && user.accessEnforced) return this.resolveFromNewAccess(user);
     const key = cacheKey(user.id, user.role);
     const cached = getCached(key);
     if (cached) return cached;
@@ -101,12 +131,14 @@ class PermissionService {
   }
 
   static async hasResourceAction(user, resource, action) {
+    if (user && user.accessEnforced) return legacyMap.holds(user.accessEnforced, `${resource}.${action}`);
     if (user.role === "admin") return true;
     const resolved = await this.resolveForUser(user);
     return resolved.allowedKeys.has(`${resource}.${action}`);
   }
 
   static async hasMenuAccess(user, menuItem) {
+    if (user && user.accessEnforced) return legacyMap.holds(user.accessEnforced, `menu.${menuItem}`);
     if (user.role === "admin") return true;
     const resolved = await this.resolveForUser(user);
     return resolved.allowedKeys.has(`menu.${menuItem}`);

@@ -87,6 +87,8 @@ const VIEW_WRITES = new Set([
   "PATCH /customer-service/notifications/read-all",
   "PATCH /customer-service/notifications/:notifId/read",
   "POST /whatnot/search-barcode",
+  // Checkpoint 3: a preview of giving or taking back a role; it computes the difference and saves nothing.
+  "POST /api/users/:id/access/preview",
 ]);
 
 test("the inventory found the routers (sanity check)", () => {

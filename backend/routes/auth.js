@@ -382,6 +382,10 @@ router.post('/users', adminAuth, requireRecentMfa, async (req, res) => {
     if (role && !validRoles.includes(role)) {
       return res.status(400).json({ error: 'Invalid role. Must be one of: ' + validRoles.join(', ') });
     }
+    // Checkpoint 3 (question 2): only the owner makes someone an Administrator, here as on the Users page.
+    if (role === 'admin' && !(req.security && req.security.isOwner)) {
+      return res.status(403).json({ error: 'Only the owner can make someone an Administrator.' });
+    }
 
     const user = await User.create({
       name,

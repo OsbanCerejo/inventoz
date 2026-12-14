@@ -30,26 +30,33 @@ import {
 } from "@mui/material";
 import KeyboardArrowDownIcon from "@mui/icons-material/KeyboardArrowDown";
 import KeyboardArrowUpIcon from "@mui/icons-material/KeyboardArrowUp";
+import { Link as RouterLink } from "react-router-dom";
 import {
   accessApi,
   AccessException,
   Assignment,
   Catalog,
+  EnforceMode,
+  EnforcementView,
+  Grant,
   Overview,
   PersonDetail,
   RoleDef,
   Row,
+  SecurityEvent,
   ShadowReport,
 } from "../services/accessApi";
 import { errorText } from "../services/securityApi";
+import { PersonChange, ReasonDialog, RoleChange } from "../components/AccessChange";
 
-// /access-review: the owner's draft of the new access system (permissions redesign, checkpoint 2). People get roles and
-// exceptions here, the page compares them with what they can do today, and the owner approves every gain and lets go
-// of every loss. Nothing here changes anyone's access until checkpoint 3 switches the new system on.
+// /access-review: the owner's page for the new access system (permissions redesign, checkpoints 2 and 3). People get
+// roles and exceptions here, the page compares them with what they can do today, and the owner approves every gain and
+// lets go of every loss. Checkpoint 3 adds the switch: a person whose review is done can be switched over, and from
+// then on their roles and exceptions decide (today's ticks are kept but don't count); Everyone switches all but the
+// owner; Off switches everyone back. Every change shows what it gives or takes away before it is saved.
 
 const when = (v: string | null | undefined) => (v ? new Date(v).toLocaleString() : "");
 const day = (v: string | null | undefined) => (v ? new Date(v).toLocaleDateString() : "");
-const toIso = (local: string) => (local ? new Date(local).toISOString() : null);
 
 const STATUS: Record<Row["status"], { label: string; color: "default" | "success" | "warning" | "error" | "info" }> = {
   same: { label: "Same", color: "default" },
@@ -72,81 +79,26 @@ const EVENT: Record<string, string> = {
   "access.exception.added": "Exception added",
   "access.exception.ended": "Exception ended",
   "access.decision": "Decided",
+  "access.switch.on": "Switched over to the new rules",
+  "access.switch.off": "Switched back to today's checks",
+  "access.switch.mode": "Switch moved",
+  "access.grant.added": "May now give a role",
+  "access.grant.ended": "May no longer give a role",
+  "access.roleDef.created": "Role made",
+  "access.roleDef.changed": "Role changed",
+  "access.roleDef.retired": "Role retired",
+  "access.roleDef.restored": "Role restored",
+};
+const MODE: Record<EnforceMode, { label: string; text: string; color: "default" | "warning" | "success" }> = {
+  off: { label: "Off", text: "Today's checks decide for everyone.", color: "default" },
+  some: { label: "Some people", text: "The new rules decide for the people listed here; today's checks for everyone else.", color: "warning" },
+  all: { label: "Everyone", text: "The new rules decide for every account except the owner, who holds everything either way.", color: "success" },
 };
 const OUTCOME: Record<string, string> = {
   oldDenyNewAllow: "Refused today, new rules would let in",
   oldAllowNewDeny: "Let in today, new rules would refuse",
   unmapped: "Route without a rule",
   error: "Check failed",
-};
-
-/** Asks for a reason (and optionally dates) before a change; every change is kept in the security history. */
-const ReasonDialog = ({
-  open,
-  title,
-  text,
-  withDates = false,
-  confirm = "Save",
-  onClose,
-  onSubmit,
-}: {
-  open: boolean;
-  title: string;
-  text?: string;
-  withDates?: boolean;
-  confirm?: string;
-  onClose: () => void;
-  onSubmit: (reason: string, startsAt: string | null, expiresAt: string | null) => Promise<void>;
-}) => {
-  const [reason, setReason] = useState("");
-  const [startsAt, setStartsAt] = useState("");
-  const [expiresAt, setExpiresAt] = useState("");
-  const [error, setError] = useState("");
-  const [busy, setBusy] = useState(false);
-  useEffect(() => {
-    if (open) {
-      setReason("");
-      setStartsAt("");
-      setExpiresAt("");
-      setError("");
-    }
-  }, [open]);
-  const submit = async () => {
-    setBusy(true);
-    setError("");
-    try {
-      await onSubmit(reason.trim(), toIso(startsAt), toIso(expiresAt));
-      onClose();
-    } catch (e) {
-      setError(errorText(e));
-    } finally {
-      setBusy(false);
-    }
-  };
-  return (
-    <Dialog open={open} onClose={onClose} fullWidth maxWidth="sm">
-      <DialogTitle>{title}</DialogTitle>
-      <DialogContent>
-        <Stack spacing={2} sx={{ mt: 1 }}>
-          {text && <Typography variant="body2">{text}</Typography>}
-          <TextField label="Reason" value={reason} onChange={(e) => setReason(e.target.value)} autoFocus fullWidth inputProps={{ maxLength: 255 }} />
-          {withDates && (
-            <Stack direction={{ xs: "column", sm: "row" }} spacing={2}>
-              <TextField label="Starts (optional)" type="datetime-local" value={startsAt} onChange={(e) => setStartsAt(e.target.value)} InputLabelProps={{ shrink: true }} fullWidth />
-              <TextField label="Ends (optional)" type="datetime-local" value={expiresAt} onChange={(e) => setExpiresAt(e.target.value)} InputLabelProps={{ shrink: true }} fullWidth />
-            </Stack>
-          )}
-          {error && <Alert severity="error">{error}</Alert>}
-        </Stack>
-      </DialogContent>
-      <DialogActions>
-        <Button onClick={onClose}>Cancel</Button>
-        <Button variant="contained" onClick={submit} disabled={busy || reason.trim().length < 3}>
-          {confirm}
-        </Button>
-      </DialogActions>
-    </Dialog>
-  );
 };
 
 /** One permission row: today, draft, where the draft comes from, the decision, and the pages behind it. */
@@ -236,7 +188,7 @@ const PermissionRow = ({ row, selected, onSelect }: { row: Row; selected: boolea
   );
 };
 
-const PersonView = ({ id, catalog, onBack }: { id: number; catalog: Catalog | null; onBack: () => void }) => {
+const PersonView = ({ id, catalog, onBack, onSwitched }: { id: number; catalog: Catalog | null; onBack: () => void; onSwitched: () => void }) => {
   const [detail, setDetail] = useState<PersonDetail | null>(null);
   const [error, setError] = useState("");
   const [onlyDifferences, setOnlyDifferences] = useState(true);
@@ -248,6 +200,10 @@ const PersonView = ({ id, catalog, onBack }: { id: number; catalog: Catalog | nu
   const [ending, setEnding] = useState<AccessException | null>(null);
   const [addingException, setAddingException] = useState(false);
   const [deciding, setDeciding] = useState(false);
+  const [switching, setSwitching] = useState<"on" | "off" | null>(null);
+  const [grantRole, setGrantRole] = useState<number | "">("");
+  const [granting, setGranting] = useState(false);
+  const [endingGrant, setEndingGrant] = useState<Grant | null>(null);
 
   const load = useCallback(async () => {
     try {
@@ -293,6 +249,7 @@ const PersonView = ({ id, catalog, onBack }: { id: number; catalog: Catalog | nu
           {!p.active && <Chip size="small" label="Turned off" />}
           {p.owner && <Chip size="small" color="secondary" label="Owner: holds everything" />}
           {p.complete ? <Chip size="small" color="success" label="Review done" /> : p.configured ? <Chip size="small" color="warning" label="Needs review" /> : <Chip size="small" label="Not set up" />}
+          {!p.owner && p.switched && <Chip size="small" color="primary" label="Switched over: the new rules decide" data-testid="switched-chip" />}
         </Stack>
         <Typography variant="body2" color="text.secondary" sx={{ mt: 1 }}>
           Today {p.counts.routesToday} server routes open · in the draft {p.counts.routesProposed} · {p.counts.gains} gains · {p.counts.losses} losses ·{" "}
@@ -301,9 +258,45 @@ const PersonView = ({ id, catalog, onBack }: { id: number; catalog: Catalog | nu
       </Paper>
 
       {!p.owner && (
+        <Paper sx={{ p: 2 }} data-testid="person-switch">
+          {p.switched ? (
+            <Alert
+              severity="success"
+              action={
+                detail.enforceMode === "all" ? undefined : (
+                  <Button color="inherit" onClick={() => setSwitching("off")}>
+                    Switch back
+                  </Button>
+                )
+              }
+            >
+              The new rules decide for {p.name || p.username}: the roles and exceptions below are in effect. Today&apos;s ticks are kept for reference and don&apos;t count.
+              {detail.enforceMode === "all" ? " The switch is on Everyone; to switch one person back, move it to Off first." : ""}
+            </Alert>
+          ) : p.readyToSwitch ? (
+            <Alert
+              severity="info"
+              action={
+                <Button color="inherit" onClick={() => setSwitching("on")} data-testid="switch-on">
+                  Switch over
+                </Button>
+              }
+            >
+              Review done. Switch {p.name || p.username} over, and the roles and exceptions below decide what they can do from their next click.
+            </Alert>
+          ) : (
+            <Alert severity="info">
+              Today&apos;s checks decide for {p.name || p.username}. They can be switched over once the review is done:{" "}
+              {!p.configured ? "no roles or exceptions yet" : `${p.counts.pending} to decide, ${p.counts.outdated} outdated, ${p.counts.conflicts} conflicts`}.
+            </Alert>
+          )}
+        </Paper>
+      )}
+
+      {!p.owner && (
         <Paper sx={{ p: 2 }}>
           <Typography variant="subtitle1" gutterBottom>
-            Roles in the draft
+            {p.switched ? "Roles (in effect)" : "Roles in the draft"}
           </Typography>
           {p.suggestion && !activeAssignments.length && (
             <Alert severity="info" sx={{ mb: 2 }} action={<Button onClick={() => setRoleId(p.suggestion!.roleId)}>Pick it</Button>}>
@@ -327,7 +320,7 @@ const PersonView = ({ id, catalog, onBack }: { id: number; catalog: Catalog | nu
           <Stack direction={{ xs: "column", sm: "row" }} spacing={1} sx={{ mt: 1 }}>
             <TextField select size="small" label="Role" value={roleId} onChange={(e) => setRoleId(Number(e.target.value))} sx={{ minWidth: 240 }}>
               {detail.roles
-                .filter((r) => r.assignable)
+                .filter((r) => r.assignable && !r.retired)
                 .map((r) => (
                   <MenuItem key={r.id} value={r.id}>
                     {r.name}
@@ -389,6 +382,43 @@ const PersonView = ({ id, catalog, onBack }: { id: number; catalog: Catalog | nu
         </Paper>
       )}
 
+      {!p.owner && (
+        <Paper sx={{ p: 2 }} data-testid="grant-authority">
+          <Typography variant="subtitle1" gutterBottom>
+            Roles this person may give (grant authority)
+          </Typography>
+          <Typography variant="body2" color="text.secondary" sx={{ mb: 1 }}>
+            They give these roles on the Users page, and only to people whose whole access is within this list. Roles that manage access or are only yours to give can&apos;t be in it.
+          </Typography>
+          {detail.grants.length === 0 && <Typography variant="body2">None.</Typography>}
+          {detail.grants.map((g) => (
+            <Stack key={g.id} direction="row" spacing={1} alignItems="center" sx={{ mb: 1 }} flexWrap="wrap">
+              <Chip label={g.roleName} />
+              <Typography variant="caption">
+                since {day(g.grantedAt)} · {g.reason}
+              </Typography>
+              <Button size="small" onClick={() => setEndingGrant(g)}>
+                End
+              </Button>
+            </Stack>
+          ))}
+          <Stack direction={{ xs: "column", sm: "row" }} spacing={1} sx={{ mt: 1 }}>
+            <TextField select size="small" label="Role" value={grantRole} onChange={(e) => setGrantRole(Number(e.target.value))} sx={{ minWidth: 240 }}>
+              {detail.roles
+                .filter((r) => r.assignable && !r.retired && !(r.tooPowerful || []).length && !detail.grants.some((g) => g.roleId === r.id))
+                .map((r) => (
+                  <MenuItem key={r.id} value={r.id}>
+                    {r.name}
+                  </MenuItem>
+                ))}
+            </TextField>
+            <Button variant="outlined" disabled={grantRole === ""} onClick={() => setGranting(true)}>
+              Let them give it
+            </Button>
+          </Stack>
+        </Paper>
+      )}
+
       {conflicts.length > 0 && (
         <Alert severity="warning">
           {conflicts.length} permission{conflicts.length === 1 ? "" : "s"} can't work as set up: {conflicts.map((r) => r.label).join(", ")}. Open a row to see why.
@@ -443,6 +473,12 @@ const PersonView = ({ id, catalog, onBack }: { id: number; catalog: Catalog | nu
           History
         </Typography>
         {detail.history.length === 0 && <Typography variant="body2">Nothing yet.</Typography>}
+        {detail.switchHistory.map((s) => (
+          <Typography key={`switch-${s.id}`} variant="body2" sx={{ mb: 0.5 }}>
+            {when(s.startedAt)} · Switched over · “{s.reason}”
+            {s.endedAt ? ` · switched back ${when(s.endedAt)}${s.endReason ? ` · “${s.endReason}”` : ""}` : " · still switched over"}
+          </Typography>
+        ))}
         {detail.history.map((h) => (
           <Typography key={h.seq} variant="body2" sx={{ mb: 0.5 }}>
             {when(h.at)} · {EVENT[h.event] || h.event}
@@ -462,6 +498,7 @@ const PersonView = ({ id, catalog, onBack }: { id: number; catalog: Catalog | nu
         text="Leave the dates empty for a lasting role. A role with an end date stops on its own."
         withDates
         confirm="Give role"
+        preview={async () => <PersonChange preview={await accessApi.previewPerson(id, { addRole: { roleId: Number(roleId) } })} />}
         onClose={() => setAssigning(false)}
         onSubmit={async (reason, startsAt, expiresAt) => {
           await accessApi.assignRole(id, { roleId: Number(roleId), reason, startsAt, expiresAt });
@@ -473,6 +510,7 @@ const PersonView = ({ id, catalog, onBack }: { id: number; catalog: Catalog | nu
         open={Boolean(removing)}
         title={`Take away ${removing?.roleName || ""}`}
         confirm="Take away"
+        preview={async () => <PersonChange preview={await accessApi.previewPerson(id, { removeAssignment: removing ? removing.id : 0 })} />}
         onClose={() => setRemoving(null)}
         onSubmit={async (reason) => {
           if (removing) await accessApi.removeRole(id, removing.id, reason);
@@ -485,6 +523,7 @@ const PersonView = ({ id, catalog, onBack }: { id: number; catalog: Catalog | nu
         text={exception?.effect === "deny" ? "Never allow wins over every role and every also allow." : "Counts as your approval of this permission."}
         withDates
         confirm="Add exception"
+        preview={async () => <PersonChange preview={await accessApi.previewPerson(id, { addException: { key: exception ? exception.key : "", effect: exception ? exception.effect : "allow" } })} />}
         onClose={() => setAddingException(false)}
         onSubmit={async (reason, startsAt, expiresAt) => {
           if (exception) await accessApi.addException(id, { key: exception.key, effect: exception.effect, carriedOver: exception.carriedOver, reason, startsAt, expiresAt });
@@ -496,6 +535,7 @@ const PersonView = ({ id, catalog, onBack }: { id: number; catalog: Catalog | nu
         open={Boolean(ending)}
         title={`End this exception (${ending?.key || ""})`}
         confirm="End it"
+        preview={async () => <PersonChange preview={await accessApi.previewPerson(id, { endException: ending ? ending.id : 0 })} />}
         onClose={() => setEnding(null)}
         onSubmit={async (reason) => {
           if (ending) await accessApi.endException(id, ending.id, reason);
@@ -514,6 +554,46 @@ const PersonView = ({ id, catalog, onBack }: { id: number; catalog: Catalog | nu
             selectedRows.map((r) => ({ key: r.key, decision: r.status === "gain" ? "approve" : "letGo" })),
             reason
           );
+          await load();
+        }}
+      />
+      <ReasonDialog
+        open={switching !== null}
+        title={switching === "on" ? `Switch ${p.name || p.username} over to the new rules` : `Switch ${p.name || p.username} back to today's checks`}
+        text={
+          switching === "on"
+            ? "From their next click, their roles and exceptions decide what they can do, and today's ticks stop counting. Their menu changes when their screen next loads their access. You can switch them back at any time."
+            : "From their next click, today's ticks decide again. Their roles and exceptions stay as they are."
+        }
+        confirm={switching === "on" ? "Switch over" : "Switch back"}
+        onClose={() => setSwitching(null)}
+        onSubmit={async (reason) => {
+          if (switching === "on") await accessApi.switchOn(id, reason);
+          else await accessApi.switchOff(id, reason);
+          await load();
+          onSwitched();
+        }}
+      />
+      <ReasonDialog
+        open={granting}
+        title={`Let ${p.name || p.username} give ${detail.roles.find((r) => r.id === grantRole)?.name || "this role"}`}
+        text="They can give it, and take it back, on the Users page. Nothing changes for them otherwise."
+        confirm="Let them give it"
+        onClose={() => setGranting(false)}
+        onSubmit={async (reason) => {
+          await accessApi.addGrant(id, Number(grantRole), reason);
+          setGrantRole("");
+          await load();
+        }}
+      />
+      <ReasonDialog
+        open={Boolean(endingGrant)}
+        title={`Stop ${p.name || p.username} giving ${endingGrant?.roleName || ""}`}
+        text="People they already gave it to keep it."
+        confirm="End it"
+        onClose={() => setEndingGrant(null)}
+        onSubmit={async (reason) => {
+          if (endingGrant) await accessApi.endGrant(id, endingGrant.id, reason);
           await load();
         }}
       />
@@ -537,6 +617,7 @@ const PeopleTab = ({ overview, onOpen }: { overview: Overview; onOpen: (id: numb
             <TableCell>Gains / losses</TableCell>
             <TableCell>Waiting</TableCell>
             <TableCell>Review</TableCell>
+            <TableCell>New rules</TableCell>
           </TableRow>
         </TableHead>
         <TableBody>
@@ -566,6 +647,9 @@ const PeopleTab = ({ overview, onOpen }: { overview: Overview; onOpen: (id: numb
                 {p.complete ? <Chip size="small" color="success" label="Done" /> : p.configured ? <Chip size="small" color="warning" label="Needs review" /> : <Chip size="small" label="Not set up" />}
                 {p.counts.conflicts > 0 && <Chip size="small" color="warning" variant="outlined" label={`${p.counts.conflicts} conflict(s)`} sx={{ ml: 1 }} />}
               </TableCell>
+              <TableCell>
+                {p.owner ? "" : p.switched ? <Chip size="small" color="primary" label="Switched over" /> : p.readyToSwitch ? <Chip size="small" variant="outlined" label="Ready" /> : ""}
+              </TableCell>
             </TableRow>
           ))}
         </TableBody>
@@ -583,6 +667,14 @@ const RolesTab = ({ catalog }: { catalog: Catalog | null }) => {
   const [creating, setCreating] = useState(false);
   const [name, setName] = useState("");
   const [copyFrom, setCopyFrom] = useState<number | "">("");
+  const [retiring, setRetiring] = useState<RoleDef | null>(null);
+  const [restoring, setRestoring] = useState<RoleDef | null>(null);
+  const [renaming, setRenaming] = useState<RoleDef | null>(null);
+  const [newName, setNewName] = useState("");
+  const [newDescription, setNewDescription] = useState("");
+  const [savingName, setSavingName] = useState(false);
+  const [historyOf, setHistoryOf] = useState<RoleDef | null>(null);
+  const [history, setHistory] = useState<SecurityEvent[] | null>(null);
 
   const load = useCallback(async () => {
     try {
@@ -613,7 +705,7 @@ const RolesTab = ({ catalog }: { catalog: Catalog | null }) => {
           <TextField select size="small" label="Copy from (optional)" value={copyFrom} onChange={(e) => setCopyFrom(e.target.value === "" ? "" : Number(e.target.value))} sx={{ minWidth: 220 }}>
             <MenuItem value="">Start empty</MenuItem>
             {roles
-              .filter((r) => !r.isSystem)
+              .filter((r) => !r.isSystem && !r.retiredAt)
               .map((r) => (
                 <MenuItem key={r.id} value={r.id}>
                   {r.name}
@@ -631,16 +723,22 @@ const RolesTab = ({ catalog }: { catalog: Catalog | null }) => {
             <TableRow>
               <TableCell>Role</TableCell>
               <TableCell>Permissions</TableCell>
-              <TableCell>People (draft)</TableCell>
+              <TableCell>People</TableCell>
               <TableCell>Version</TableCell>
               <TableCell />
             </TableRow>
           </TableHead>
           <TableBody>
             {roles.map((r) => (
-              <TableRow key={r.id}>
+              <TableRow key={r.id} sx={{ opacity: r.retiredAt ? 0.6 : 1 }} data-testid={`role-${r.id}`}>
                 <TableCell>
                   {r.name}
+                  {r.retiredAt && <Chip size="small" label={`Retired ${day(r.retiredAt)}`} sx={{ ml: 1 }} />}
+                  {(r.tooPowerful || []).length > 0 && (
+                    <Typography variant="caption" display="block" color="text.secondary">
+                      Manages access or holds something only you give: can&apos;t be in anyone&apos;s grant authority.
+                    </Typography>
+                  )}
                   {r.description && (
                     <Typography variant="caption" display="block" color="text.secondary">
                       {r.description}
@@ -651,12 +749,48 @@ const RolesTab = ({ catalog }: { catalog: Catalog | null }) => {
                 <TableCell>{r.isSystem ? "Everything (built in)" : r.permissions.length}</TableCell>
                 <TableCell>{r.people}</TableCell>
                 <TableCell>{r.version}</TableCell>
-                <TableCell>
-                  {!r.isSystem && (
+                <TableCell sx={{ whiteSpace: "nowrap" }}>
+                  {!r.isSystem && !r.retiredAt && (
                     <Button size="small" onClick={() => startEdit(r)}>
                       Change
                     </Button>
                   )}
+                  {!r.isSystem && !r.retiredAt && (
+                    <Button
+                      size="small"
+                      onClick={() => {
+                        setRenaming(r);
+                        setNewName(r.name);
+                        setNewDescription(r.description || "");
+                      }}
+                    >
+                      Rename
+                    </Button>
+                  )}
+                  {!r.isSystem && !r.retiredAt && (
+                    <Button size="small" color="error" disabled={r.people > 0} title={r.people > 0 ? "Take it back from everyone first" : ""} onClick={() => setRetiring(r)}>
+                      Retire
+                    </Button>
+                  )}
+                  {r.retiredAt && (
+                    <Button size="small" onClick={() => setRestoring(r)}>
+                      Restore
+                    </Button>
+                  )}
+                  <Button
+                    size="small"
+                    onClick={async () => {
+                      setHistoryOf(r);
+                      setHistory(null);
+                      try {
+                        setHistory((await accessApi.roleHistory(r.id)).rows);
+                      } catch (e) {
+                        setError(errorText(e));
+                      }
+                    }}
+                  >
+                    History
+                  </Button>
                 </TableCell>
               </TableRow>
             ))}
@@ -708,7 +842,7 @@ const RolesTab = ({ catalog }: { catalog: Catalog | null }) => {
         </DialogContent>
         <DialogActions>
           <Typography variant="caption" sx={{ mr: "auto", ml: 2 }}>
-            {add.length} to add · {remove.length} to take out. Approvals based on this role turn outdated.
+            {add.length} to add · {remove.length} to take out. Approvals based on this role turn outdated. For people switched over, it counts from their next click.
           </Typography>
           <Button onClick={() => setEditing(null)}>Cancel</Button>
           <Button variant="contained" disabled={!add.length && !remove.length} onClick={() => setSaving(true)}>
@@ -719,6 +853,7 @@ const RolesTab = ({ catalog }: { catalog: Catalog | null }) => {
       <ReasonDialog
         open={saving}
         title={`Save ${editing?.name || ""}`}
+        preview={async () => (editing ? <RoleChange preview={await accessApi.previewRole(editing.id, { add, remove })} /> : null)}
         onClose={() => setSaving(false)}
         onSubmit={async (reason) => {
           if (editing) await accessApi.updateRole(editing.id, { version: editing.version, add, remove, reason });
@@ -738,6 +873,74 @@ const RolesTab = ({ catalog }: { catalog: Catalog | null }) => {
           await load();
         }}
       />
+      <Dialog open={Boolean(renaming)} onClose={() => setRenaming(null)} fullWidth maxWidth="sm">
+        <DialogTitle>Rename or describe {renaming?.name}</DialogTitle>
+        <DialogContent>
+          <Stack spacing={2} sx={{ mt: 1 }}>
+            <TextField label="Name" value={newName} onChange={(e) => setNewName(e.target.value)} fullWidth inputProps={{ maxLength: 64 }} />
+            <TextField label="What it is for" value={newDescription} onChange={(e) => setNewDescription(e.target.value)} fullWidth multiline minRows={2} inputProps={{ maxLength: 255 }} />
+          </Stack>
+        </DialogContent>
+        <DialogActions>
+          <Button onClick={() => setRenaming(null)}>Cancel</Button>
+          <Button variant="contained" disabled={newName.trim().length < 2} onClick={() => setSavingName(true)}>
+            Save
+          </Button>
+        </DialogActions>
+      </Dialog>
+      <ReasonDialog
+        open={savingName}
+        title={`Save the name of ${renaming?.name || ""}`}
+        text="A new name or description changes nobody's access."
+        onClose={() => setSavingName(false)}
+        onSubmit={async (reason) => {
+          if (renaming) await accessApi.updateRole(renaming.id, { version: renaming.version, name: newName.trim(), description: newDescription.trim(), reason });
+          setRenaming(null);
+          await load();
+        }}
+      />
+      <ReasonDialog
+        open={Boolean(retiring)}
+        title={`Retire ${retiring?.name || ""}`}
+        text="Nobody has it now. A retired role can't be given, and anyone's grant authority for it ends. You can restore it later."
+        confirm="Retire"
+        onClose={() => setRetiring(null)}
+        onSubmit={async (reason) => {
+          if (retiring) await accessApi.retireRole(retiring.id, reason);
+          await load();
+        }}
+      />
+      <ReasonDialog
+        open={Boolean(restoring)}
+        title={`Restore ${restoring?.name || ""}`}
+        text="It can be given again. Grant authority that ended when it was retired stays ended."
+        confirm="Restore"
+        onClose={() => setRestoring(null)}
+        onSubmit={async (reason) => {
+          if (restoring) await accessApi.restoreRole(restoring.id, reason);
+          await load();
+        }}
+      />
+      <Dialog open={Boolean(historyOf)} onClose={() => setHistoryOf(null)} fullWidth maxWidth="md">
+        <DialogTitle>History of {historyOf?.name}</DialogTitle>
+        <DialogContent>
+          {!history && <CircularProgress />}
+          {history && history.length === 0 && <Typography variant="body2">Nothing recorded yet.</Typography>}
+          {history?.map((h) => (
+            <Typography key={h.seq} variant="body2" sx={{ mb: 0.5 }}>
+              {when(h.at)} · {EVENT[h.event] || h.event}
+              {h.actorName ? ` by ${h.actorName}` : ""}
+              {h.details && Array.isArray(h.details.added) && h.details.added.length ? ` · added ${(h.details.added as string[]).join(", ")}` : ""}
+              {h.details && Array.isArray(h.details.removed) && h.details.removed.length ? ` · took out ${(h.details.removed as string[]).join(", ")}` : ""}
+              {h.details && typeof h.details.renamedFrom === "string" ? ` · was called ${h.details.renamedFrom}` : ""}
+              {h.reason ? ` · “${h.reason}”` : ""}
+            </Typography>
+          ))}
+        </DialogContent>
+        <DialogActions>
+          <Button onClick={() => setHistoryOf(null)}>Close</Button>
+        </DialogActions>
+      </Dialog>
     </Stack>
   );
 };
@@ -957,6 +1160,121 @@ const ShadowTab = () => {
   );
 };
 
+/** The switch (checkpoint 3): who the new rules decide for, the last day's checks, and Everyone / Off. */
+const SwitchPanel = ({ refresh, onChange }: { refresh: number; onChange: () => void }) => {
+  const [view, setView] = useState<EnforcementView | null>(null);
+  const [error, setError] = useState("");
+  const [moving, setMoving] = useState<EnforceMode | null>(null);
+  const [back, setBack] = useState<EnforcementView["people"][number] | null>(null);
+  const load = useCallback(async () => {
+    try {
+      setView(await accessApi.enforcement());
+      setError("");
+    } catch (e) {
+      setError(errorText(e, "Couldn't load the switch."));
+    }
+  }, []);
+  useEffect(() => {
+    load();
+  }, [load, refresh]);
+  if (error) return <Alert severity="error">{error}</Alert>;
+  if (!view) return null;
+  if (!view.ready) {
+    return (
+      <Alert severity="info" sx={{ mb: 2 }}>
+        The switch needs the checkpoint 3 database change. Until it runs, today&apos;s checks decide for everyone.
+      </Alert>
+    );
+  }
+  const mode = MODE[view.mode];
+  const h = view.health;
+  return (
+    <Paper sx={{ p: 2, mb: 2 }} data-testid="switch-panel">
+      <Stack direction={{ xs: "column", sm: "row" }} spacing={1} alignItems={{ sm: "center" }} justifyContent="space-between">
+        <Stack direction="row" spacing={1} alignItems="center">
+          <Typography variant="subtitle1">The switch</Typography>
+          <Chip size="small" color={mode.color} label={mode.label} data-testid="switch-mode" />
+        </Stack>
+        <Stack direction="row" spacing={1}>
+          {view.mode !== "all" && (
+            <Button size="small" variant="outlined" onClick={() => setMoving("all")}>
+              Switch everyone
+            </Button>
+          )}
+          {view.mode !== "off" && (
+            <Button size="small" variant="outlined" color="error" onClick={() => setMoving("off")}>
+              Switch everyone back
+            </Button>
+          )}
+        </Stack>
+      </Stack>
+      <Typography variant="body2" sx={{ mt: 1 }}>
+        {mode.text} {view.mode === "off" ? "Open a person whose review is done to switch them over." : ""}
+      </Typography>
+      {view.forcedOff && (
+        <Alert severity="warning" sx={{ mt: 1 }}>
+          ACCESS_ENFORCE=off is set on the server, so today&apos;s checks decide for everyone whatever this page shows. Take it out and restart the backend to use the switch.
+        </Alert>
+      )}
+      {view.mode === "some" && view.people.length > 0 && (
+        <Box sx={{ mt: 1 }}>
+          {view.people.map((p) => (
+            <Stack key={p.id} direction="row" spacing={1} alignItems="center" flexWrap="wrap">
+              <Typography variant="body2">
+                <b>{p.name || p.username}</b> since {when(p.startedAt)}
+                {p.startedByName ? ` by ${p.startedByName}` : ""} · “{p.reason}”
+              </Typography>
+              <Button size="small" onClick={() => setBack(p)}>
+                Switch back
+              </Button>
+            </Stack>
+          ))}
+        </Box>
+      )}
+      {h && view.mode !== "off" && (
+        <Typography variant="caption" color={h.failures ? "error" : "text.secondary"} display="block" sx={{ mt: 1 }}>
+          Last 24 hours: {h.allowed} requests let in and {h.refused} refused by the new rules
+          {h.failures ? ` · ${h.failures} checks couldn't be made (answered "try again")` : " · no failed checks"}
+          {h.lastSeenAt ? ` · last report ${when(h.lastSeenAt)}` : ""}.
+        </Typography>
+      )}
+      {h && h.errors.length > 0 && (
+        <Alert severity="warning" sx={{ mt: 1 }}>
+          Recent check failures: {h.errors.map((e) => `${when(e.lastSeenAt)} ${e.lastError}`).join(" · ")}
+        </Alert>
+      )}
+      <ReasonDialog
+        open={moving !== null}
+        title={moving === "all" ? "Switch everyone over" : "Switch everyone back to today's checks"}
+        text={
+          moving === "all"
+            ? "From their next click the new rules decide for every account except you. Only possible when everyone's review is done; the page tells you who isn't ready."
+            : "From their next click today's ticks decide for everyone again, and each person's switch ends. Roles, exceptions and decisions stay."
+        }
+        confirm={moving === "all" ? "Switch everyone" : "Switch everyone back"}
+        onClose={() => setMoving(null)}
+        onSubmit={async (reason) => {
+          if (moving) await accessApi.setMode(moving, reason);
+          await load();
+          onChange();
+        }}
+      />
+      <ReasonDialog
+        open={Boolean(back)}
+        title={`Switch ${back?.name || back?.username || ""} back to today's checks`}
+        text="From their next click today's ticks decide for them again. Their roles and exceptions stay."
+        confirm="Switch back"
+        onClose={() => setBack(null)}
+        onSubmit={async (reason) => {
+          if (back) await accessApi.switchOff(back.userId, reason);
+          await load();
+          onChange();
+        }}
+      />
+    </Paper>
+  );
+};
+
 /** /access-review (owner only). */
 const AccessReview = () => {
   const [tab, setTab] = useState(0);
@@ -964,6 +1282,7 @@ const AccessReview = () => {
   const [catalog, setCatalog] = useState<Catalog | null>(null);
   const [personId, setPersonId] = useState<number | null>(null);
   const [error, setError] = useState("");
+  const [refresh, setRefresh] = useState(0);
 
   const load = useCallback(async () => {
     try {
@@ -981,13 +1300,38 @@ const AccessReview = () => {
 
   return (
     <Container maxWidth="lg" sx={{ py: 3 }}>
-      <Typography variant="h5" gutterBottom>
-        Access review
-      </Typography>
-      <Alert severity="info" sx={{ mb: 2 }} data-testid="draft-banner">
-        Draft, not in effect. Everything here is a plan for the new access system. Today&apos;s settings on the Users page still decide what everyone can do, until the new system is switched on
-        in a later step that you approve separately.
-      </Alert>
+      <Stack direction="row" justifyContent="space-between" alignItems="center">
+        <Typography variant="h5" gutterBottom>
+          Access review
+        </Typography>
+        <Button component={RouterLink} to="/security-history" size="small">
+          Security history
+        </Button>
+      </Stack>
+      {(!overview || overview.enforceMode === "off") && (
+        <Alert severity="info" sx={{ mb: 2 }} data-testid="draft-banner">
+          Draft, not in effect. Everything here is a plan for the new access system. Today&apos;s settings on the Users page still decide what everyone can do, until you switch someone over
+          below.
+        </Alert>
+      )}
+      {overview && overview.enforceMode === "some" && (
+        <Alert severity="warning" sx={{ mb: 2 }} data-testid="draft-banner">
+          In effect for {overview.totals.switched} {overview.totals.switched === 1 ? "person" : "people"} switched over: their roles and exceptions decide what they can do. For everyone
+          else this is still a draft and today&apos;s settings on the Users page decide.
+        </Alert>
+      )}
+      {overview && overview.enforceMode === "all" && (
+        <Alert severity="success" sx={{ mb: 2 }} data-testid="draft-banner">
+          In effect for everyone: roles and exceptions decide what each person can do. Today&apos;s ticks are kept for reference only.
+        </Alert>
+      )}
+      <SwitchPanel
+        refresh={refresh}
+        onChange={() => {
+          load();
+          setPersonId(null);
+        }}
+      />
       {error && <Alert severity="error">{error}</Alert>}
       <Tabs
         value={tab}
@@ -1009,6 +1353,10 @@ const AccessReview = () => {
           onBack={() => {
             setPersonId(null);
             load();
+          }}
+          onSwitched={() => {
+            load();
+            setRefresh((n) => n + 1);
           }}
         />
       )}

@@ -4,6 +4,8 @@ const UserSessionService = require('../Services/UserSessionService');
 const { securityStore } = require('../core/security/store');
 const { mfaService } = require('../core/security/mfaService');
 const { getClientIp } = require('../utils/requestContext');
+const catalog = require('../core/access/catalog');
+const { enforcer, decidedByNewRules } = require('../core/access/enforce');
 
 /**
  * The signed-in user behind a request, or null. A token is accepted only when:
@@ -54,6 +56,53 @@ const attach = (req, found) => {
   req.authIp = getClientIp(req) || null;
 };
 
+/** "products.catalog.view" -> "View products (products.catalog.view)"; "a|b" -> "a or b". */
+const permissionText = (key) =>
+  String(key)
+    .split('|')
+    .map((k) => {
+      const entry = catalog.get(k);
+      return entry ? `${entry.label} (${k})` : k;
+    })
+    .join(' or ');
+
+/**
+ * The switch (checkpoint 3, core/access/enforce.js): for a person switched over to the new rules, the route's rule
+ * decides here. Answers and returns false when the request stops; marks it (req.accessEnforced) when the new rules let
+ * it through, so today's ticks and admins-only gates step aside. Not switched: nothing changes.
+ */
+const applySwitch = async (req, res) => {
+  let result;
+  try {
+    result = await enforcer().check(req);
+  } catch (error) {
+    res.status(503).json({
+      error: "Your access couldn't be checked just now. Try again in a moment.",
+      code: 'access_check_failed',
+    });
+    return false;
+  }
+  if (!result || !result.enforced) return true;
+  req.accessEnforced = result;
+  // Checks inside actions ask PermissionService about the person (req.user): it answers from the new access.
+  req.user.accessEnforced = result;
+  if (result.allow) return true;
+  if (result.reason === 'ownerOnly') {
+    res.status(403).json({ error: 'Only the owner can do this.', code: 'access_denied', permission: null, permissions: [] });
+    return false;
+  }
+  const missing = result.missing.filter((m) => !String(m).startsWith('switch:'));
+  res.status(403).json({
+    error: missing.length
+      ? `You don't have access to this. It needs: ${missing.map(permissionText).join('; ')}.`
+      : "You don't have access to this.",
+    code: 'access_denied',
+    permission: missing.length ? String(missing[0]).split('|')[0] : null,
+    permissions: missing,
+  });
+  return false;
+};
+
 const MFA_MESSAGES = {
   enroll: 'Set up two-step sign-in to continue.',
   confirm: 'Confirm your sign-in with your security key or code to continue.',
@@ -76,6 +125,7 @@ const auth = async (req, res, next) => {
         enroll: blocked.enroll,
       });
     }
+    if (!(await applySwitch(req, res))) return undefined;
     return next();
   } catch (error) {
     return res.status(401).json({ error: 'Please authenticate.' });
@@ -88,6 +138,7 @@ const authAllowingPendingMfa = async (req, res, next) => {
     const found = await authenticate(req);
     if (!found) return res.status(401).json({ error: 'Please authenticate.' });
     attach(req, found);
+    if (!(await applySwitch(req, res))) return undefined;
     return next();
   } catch (error) {
     return res.status(401).json({ error: 'Please authenticate.' });
@@ -96,6 +147,8 @@ const authAllowingPendingMfa = async (req, res, next) => {
 
 const adminAuth = async (req, res, next) => {
   return auth(req, res, () => {
+    // A switched person: the route's rule already decided (above), in place of "admins only".
+    if (decidedByNewRules(req)) return next();
     if (req.user.role !== 'admin') {
       return res.status(403).json({ error: 'Access denied. Admin privileges required.' });
     }

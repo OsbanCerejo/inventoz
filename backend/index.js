@@ -63,9 +63,10 @@ const corsOptions = {
 app.use(cors(corsOptions));
 app.options('*', cors(corsOptions));
 
-// Permissions redesign, checkpoint 2: the new access rules, as a draft. Shadow mode watches each finished request and
+// Permissions redesign, checkpoints 2 and 3: the new access rules. Shadow mode watches each finished request and
 // counts where the new rules would answer differently (off until the owner turns it on; it never changes an answer).
-// The owner's Access review is at /api/access. Today's access checks keep deciding every request.
+// The owner's Access review, Roles and Security history are at /api/access. The switch (checkpoint 3) lets the new
+// rules decide for the people the owner switches over; today's checks decide for everyone else (Off at deploy).
 const access = require("./core/access").createAccess({
   purchasing: require("./modules/purchasing").featureFlags,
   opexLevelOf: require("./modules/opex").levelOf,
@@ -251,6 +252,20 @@ const startServer = () => {
       console.log(`✅ Server is running on port ${port}`);
       console.log(`Environment: ${process.env.NODE_ENV || 'development'}`);
       console.log(`Server URL: http://0.0.0.0:${port}`);
+      // Checkpoint 3: a person switched over to the new rules is refused any route without a rule (fail closed). The
+      // tests keep that list empty; this says so at start-up too.
+      try {
+        const { listRoutes } = require("./core/access/routeTable");
+        const routePolicies = require("./core/access/routePolicies");
+        const missing = listRoutes(app).filter((r) => !routePolicies.get(r.key)).map((r) => r.key);
+        console.log(
+          missing.length
+            ? `Access rules: ${missing.length} route(s) have no rule; switched people are refused them: ${missing.join(", ")}`
+            : `Access rules: every route has a rule. Switch: ${String(process.env.ACCESS_ENFORCE || "").toLowerCase() === "off" ? "forced off (ACCESS_ENFORCE=off)" : "as set on the Access review page"}.`
+        );
+      } catch (error) {
+        console.error("Access rules check failed:", error.message);
+      }
     })
     .on('error', (err) => {
       console.error('Server error:', err);

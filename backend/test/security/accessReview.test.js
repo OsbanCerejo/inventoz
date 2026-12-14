@@ -286,9 +286,13 @@ test("roles live in the database: copy, change with a version check, the built-i
   assert.ok(catalogView.permissions.find((p) => p.key === "products.catalog.view").routes.includes("GET /products/list"));
 });
 
+// Checkpoint 3's change (040) refers to these tables, so it is undone first and redone last, as a real rollback would.
+const checkpoint3 = require("../../migrations/20261214_security_040_access_enforcement");
+
 test("the database change: down removes the 8 tables, up adds them back with the 13 roles; nothing else changes", async () => {
   const migration = require("../../migrations/20261213_security_030_access_review");
   const qi = db.sequelize.getQueryInterface();
+  await checkpoint3.down(qi);
   const NAMES = ["accessexceptions", "accessreviewdecisions", "accessroles", "accessrolepermissions", "accesssettings", "accessshadowevents", "accessshadowhealth", "accessuserroles"];
   const tablesNow = async () =>
     (
@@ -316,12 +320,14 @@ test("the database change: down removes the 8 tables, up adds them back with the
   assert.equal(Number(links.seeded), Number(links.n), "seeded links have no adder");
   const [settings] = await db.sequelize.query("SELECT name, value FROM accessSettings ORDER BY name");
   assert.deepEqual(settings.map((s) => [s.name, s.value]), [["configVersion", "1"], ["shadowMode", "off"]]);
+  await checkpoint3.up(qi);
 });
 
 test("between the deploy and the database change: today's checks work, shadow mode stays quiet, the page says what to do", async () => {
   const migration = require("../../migrations/20261213_security_030_access_review");
   const qi = db.sequelize.getQueryInterface();
   const { owner, staff } = await setup();
+  await checkpoint3.down(qi);
   await migration.down(qi);
   access.store.resetReady();
   try {
@@ -336,6 +342,7 @@ test("between the deploy and the database change: today's checks work, shadow mo
     assert.equal((await call(app, "GET", "/api/access/overview", { token: staff.token })).status, 403, "still owner only");
   } finally {
     await migration.up(qi);
+    await checkpoint3.up(qi);
     access.store.resetReady();
   }
 });

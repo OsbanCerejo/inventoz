@@ -1,6 +1,6 @@
 const express = require('express');
 const router = express.Router();
-const { User, UserSession, Logs } = require('../models');
+const { User, UserSession, Logs, sequelize } = require('../models');
 const { auth, requireRecentMfa } = require('../middleware/auth');
 const { securityStore } = require('../core/security/store');
 const { mfaService } = require('../core/security/mfaService');
@@ -10,6 +10,7 @@ const { getClientIp } = require('../utils/requestContext');
 const { checkPermission } = require('../middleware/permissions');
 const PermissionService = require('../Services/PermissionService');
 const UserSessionService = require('../Services/UserSessionService');
+const { currentAccess } = require('../core/access');
 const { ValidationError, Op } = require('sequelize');
 const ACTIVE_SESSION_WINDOW_MINUTES = Number(process.env.ACTIVE_SESSION_WINDOW_MINUTES || 30);
 
@@ -27,6 +28,14 @@ const ACTIVE_SESSION_WINDOW_MINUTES = Number(process.env.ACTIVE_SESSION_WINDOW_M
 // - nobody but the owner changes the owner's account, ends the owner's sessions or resets anyone's two-step sign-in;
 // - people who use two-step sign-in confirm it within the last 10 minutes before changing anyone's access;
 // - every change is also written to the security history.
+// Checkpoint 3 (docs/security/CHECKPOINT3-PLAN.md section 2, questions 2 and 3):
+// - only the owner makes someone an Administrator;
+// - someone switched over to the new rules (other than the owner) acts only on accounts whose whole access is within
+//   what they may give (the containment rule, core/access/service.js); the check and the change run in one
+//   transaction holding that person's row, so a role given to them at the same moment waits;
+// - today's ticks of a person switched over (or of everyone, once the switch is on Everyone) are read-only, and people
+//   switched over give access with roles, not ticks;
+// - roles on this page: the owner gives any role; others only roles in their grant authority (none at the start).
 // ---------------------------------------------------------------------------------------------------------------
 const VALID_ROLES = ['admin', 'listing', 'packing', 'warehouse_l1', 'warehouse_l2', 'accounts'];
 const isAdmin = (user) => user?.role === 'admin';
@@ -73,9 +82,58 @@ const ownerGuard = async (req, res, target) => {
 };
 
 /** Ends every session of a user now: raises tokenVersion (old tokens stop working) and closes the session rows. */
-const endAllSessions = async (userId) => {
-  await User.increment('tokenVersion', { by: 1, where: { id: userId } });
+const endAllSessions = async (userId, transaction = null) => {
+  await User.increment('tokenVersion', { by: 1, where: { id: userId }, transaction });
   return UserSessionService.closeAllSessionsForUser(userId);
+};
+
+const isOwnerReq = (req) => !!(req.security && req.security.isOwner);
+const accessService = () => currentAccess().service;
+const actorOf = (req) => ({
+  userId: Number(req.user.id),
+  sessionId: req.sessionId || null,
+  ip: req.authIp || getClientIp(req) || null,
+  isOwner: isOwnerReq(req),
+  switched: !!(req.accessEnforced && req.accessEnforced.enforced),
+});
+
+/**
+ * Checkpoint 3, the containment rule, for this page's own actions (edit, password, turn off, delete, sessions). For
+ * someone switched over to the new rules (not the owner), fn(t) runs in a transaction that first holds the person's
+ * row and checks the rule; refused, it answers 403 here and returns { refused: true }. Everyone else keeps today's
+ * rules: fn(null) runs as before. allowSelf: acting on oneself is today's business (ending one's own sessions).
+ */
+const withinAuthority = async (req, res, targetId, fn, { allowSelf = false } = {}) => {
+  const actor = actorOf(req);
+  if (actor.isOwner || !actor.switched || (allowSelf && Number(targetId) === actor.userId)) return { value: await fn(null) };
+  let refusal = null;
+  const value = await sequelize.transaction(async (t) => {
+    await sequelize.query('SELECT id FROM Users WHERE id = :id FOR UPDATE', { replacements: { id: Number(targetId) }, transaction: t });
+    const verdict = await accessService().containment(actor, Number(targetId), t);
+    if (!verdict.ok) {
+      refusal = verdict;
+      return null;
+    }
+    return fn(t);
+  });
+  if (refusal) {
+    res.status(403).json({ error: refusal.why, code: 'outside_your_authority', rule: refusal.code });
+    return { refused: true };
+  }
+  return { value };
+};
+
+/** Answers a checkpoint 3 call: its result, or its error's status, message and code. */
+const handle = (fn) => async (req, res) => {
+  try {
+    return res.json(await fn(req));
+  } catch (error) {
+    if (error && error.status && (error.status < 500 || error.status === 503)) {
+      return res.status(error.status).json({ error: error.message, code: error.code, rule: error.rule });
+    }
+    console.error('Users page (access):', error);
+    return res.status(500).json({ error: 'Something went wrong. Please try again.' });
+  }
 };
 
 const mapSessionPayload = (session) => ({
@@ -166,10 +224,16 @@ router.get('/:id/permissions', auth, checkPermission('users', 'view'), async (re
     }
 
     const matrix = await PermissionService.getUserPermissionMatrix(userId);
+    const state = await accessService().switchedStateOf(userId).catch(() => ({ mode: 'off', switched: false }));
+    const readOnly = state.switched || state.mode === 'all';
     res.json({
       user: targetUser,
       isAdmin: targetUser.role === 'admin',
       permissions: matrix,
+      // Checkpoint 3: the ticks of someone switched over are kept for reference and don't decide anything.
+      readOnly,
+      switched: state.switched,
+      enforceMode: state.mode,
     });
   } catch (error) {
     console.error('Get user permissions error:', error);
@@ -198,6 +262,18 @@ router.put('/:id/permissions', auth, checkPermission('users', 'edit'), requireRe
     }
     if (sameUser(targetUser, req.user)) {
       return refuse(res, "You can't change your own permissions. Ask an admin.");
+    }
+    // Checkpoint 3 (question 3): ticks of a person switched over, or of everyone once the switch is on Everyone, are
+    // read-only; people switched over give access with roles.
+    const state = await accessService().switchedStateOf(userId);
+    if (state.switched || state.mode === 'all') {
+      return res.status(409).json({
+        error: "The new access rules decide for this person: their ticks are kept for reference only. Change their roles instead.",
+        code: 'ticks_read_only',
+      });
+    }
+    if (actorOf(req).switched && !isOwnerReq(req)) {
+      return refuse(res, 'You give access with roles now. Ask the owner to change ticks.');
     }
 
     const { permissions = [] } = req.body || {};
@@ -361,7 +437,9 @@ router.post('/sessions/:sessionId/end', auth, checkPermission('users', 'edit'), 
       return refuse(res, "Only an admin can end an admin's session.");
     }
     if (owner && !sameUser(owner, req.user) && !(await ownerGuard(req, res, owner))) return undefined;
-    const ended = await UserSessionService.closeSession(session.sessionId);
+    const done = await withinAuthority(req, res, session.userId, () => UserSessionService.closeSession(session.sessionId), { allowSelf: true });
+    if (done.refused) return undefined;
+    const ended = done.value;
     if (owner) await writeUserLog(req, 'session_end', owner, { endedSessionId: session.sessionId, ended });
     return res.json({ ended: ended > 0 });
   } catch (error) {
@@ -381,7 +459,9 @@ router.post('/:id/sessions/end-all', auth, checkPermission('users', 'edit'), req
       return refuse(res, "Only an admin can end an admin's sessions.");
     }
     if (!sameUser(user, req.user) && !(await ownerGuard(req, res, user))) return undefined;
-    const ended = await endAllSessions(user.id);
+    const done = await withinAuthority(req, res, user.id, (t) => endAllSessions(user.id, t), { allowSelf: true });
+    if (done.refused) return undefined;
+    const ended = done.value;
     await writeUserLog(req, 'sessions_end_all', user, { ended });
     return res.json({ ended });
   } catch (error) {
@@ -389,6 +469,27 @@ router.post('/:id/sessions/end-all', auth, checkPermission('users', 'edit'), req
     return res.status(500).json({ error: 'Failed to end the sessions. Please try again.' });
   }
 });
+
+// Checkpoint 3: roles on the Users page. Reading needs "See people"; giving or taking back a role needs "Add people,
+// edit them, turn them off" and, for anyone but the owner, the role in their grant authority and the person within
+// it (core/access/service.js). Exceptions, the switch and grant authority are the owner's (/api/access).
+router.get('/access/summary', auth, checkPermission('users', 'view'), handle(() => accessService().peopleSummary()));
+router.get('/:id/access', auth, checkPermission('users', 'view'), handle((req) => accessService().userAccess(actorOf(req), req.params.id)));
+router.post('/:id/access/preview', auth, checkPermission('users', 'view'), handle((req) => accessService().managePreview(actorOf(req), req.params.id, req.body || {})));
+router.post(
+  '/:id/access/roles',
+  auth,
+  checkPermission('users', 'edit'),
+  requireRecentMfa,
+  handle((req) => accessService().manageAssignRole(actorOf(req), req.params.id, req.body || {}))
+);
+router.post(
+  '/:id/access/roles/:assignmentId/end',
+  auth,
+  checkPermission('users', 'edit'),
+  requireRecentMfa,
+  handle((req) => accessService().manageRemoveRole(actorOf(req), req.params.id, req.params.assignmentId, req.body || {}))
+);
 
 // Get user by ID (users permission required)
 router.get('/:id', auth, checkPermission('users', 'view'), async (req, res) => {
@@ -430,8 +531,8 @@ router.post('/', auth, checkPermission('users', 'create'), requireRecentMfa, asy
         error: 'Invalid role. Must be one of: ' + VALID_ROLES.join(', ') 
       });
     }
-    if (role === 'admin' && !isAdmin(req.user)) {
-      return refuse(res, 'Only an admin can create an admin account.');
+    if (role === 'admin' && !isOwnerReq(req)) {
+      return refuse(res, 'Only the owner can make someone an Administrator.');
     }
 
     // Check if user already exists
@@ -510,8 +611,8 @@ router.put('/:id', auth, checkPermission('users', 'edit'), requireRecentMfa, asy
     if (roleChanges && sameUser(user, req.user)) {
       return refuse(res, "You can't change your own role. Ask an admin.");
     }
-    if (roleChanges && role === 'admin' && !isAdmin(req.user)) {
-      return refuse(res, 'Only an admin can give the admin role.');
+    if (roleChanges && role === 'admin' && !isOwnerReq(req)) {
+      return refuse(res, 'Only the owner can make someone an Administrator.');
     }
     if (statusChanges && sameUser(user, req.user)) {
       return refuse(res, "You can't deactivate your own account.", 400);
@@ -549,13 +650,14 @@ router.put('/:id', auth, checkPermission('users', 'edit'), requireRecentMfa, asy
     if (typeof isActive === 'boolean') updateData.isActive = isActive;
 
     const beforeRow = { name: user.name, username: user.username, email: user.email, role: user.role, isActive: !!user.isActive };
-    await user.update(updateData);
-
     // A new password or a deactivation ends every session of this person now.
-    let sessionsEnded = 0;
-    if (password || (statusChanges && !isActive)) {
-      sessionsEnded = await endAllSessions(user.id);
-    }
+    const done = await withinAuthority(req, res, user.id, async (t) => {
+      await user.update(updateData, { transaction: t });
+      if (statusChanges) await currentAccess().store.bumpAccessVersions([user.id], t);
+      return password || (statusChanges && !isActive) ? endAllSessions(user.id, t) : 0;
+    });
+    if (done.refused) return undefined;
+    const sessionsEnded = done.value;
     if (roleChanges) PermissionService.clearUserCache(user.id);
 
     const changed = {};
@@ -615,8 +717,11 @@ router.delete('/:id', auth, checkPermission('users', 'delete'), requireRecentMfa
       return refuse(res, 'This is the last active admin. Make someone else an admin first.', 400);
     }
 
-    await UserSessionService.closeAllSessionsForUser(user.id);
-    await user.destroy();
+    const done = await withinAuthority(req, res, user.id, async (t) => {
+      await UserSessionService.closeAllSessionsForUser(user.id);
+      await user.destroy({ transaction: t });
+    });
+    if (done.refused) return undefined;
     PermissionService.clearUserCache(user.id);
     await writeUserLog(req, 'delete', user, { email: user.email });
 
@@ -657,9 +762,15 @@ router.patch('/:id/toggle-status', auth, checkPermission('users', 'edit'), requi
       return refuse(res, 'This is the last active admin. Make someone else an admin first.', 400);
     }
 
-    user.isActive = !user.isActive;
-    await user.save();
-    const sessionsEnded = user.isActive ? 0 : await endAllSessions(user.id);
+    const done = await withinAuthority(req, res, user.id, async (t) => {
+      user.isActive = !user.isActive;
+      await user.save({ transaction: t });
+      // Checkpoint 3: every server process recomputes this person's access on their next request.
+      await currentAccess().store.bumpAccessVersions([user.id], t);
+      return user.isActive ? 0 : endAllSessions(user.id, t);
+    });
+    if (done.refused) return undefined;
+    const sessionsEnded = done.value;
     await writeUserLog(req, 'status', user, { changed: { isActive: { from: !user.isActive, to: user.isActive } }, sessionsEnded });
 
     res.json({

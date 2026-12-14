@@ -2,12 +2,14 @@ const express = require('express');
 const { Op } = require('sequelize');
 const { ExpenseCategory, Expense, ExpenseMonthOverride, MonthlyPlatformData } = require('../models');
 const { auth } = require('../middleware/auth');
+const { decidedByNewRules } = require('../core/access/enforce');
 
 const router = express.Router();
 
 // All routes admin-only (checked via role in middleware)
+// A person switched over to the new rules: the route's rule already decided, in place of "admins only".
 const adminOnly = (req, res, next) => {
-  if (req.user?.role !== 'admin') return res.status(403).json({ error: 'Admin only' });
+  if (!decidedByNewRules(req) && req.user?.role !== 'admin') return res.status(403).json({ error: 'Admin only' });
   next();
 };
 

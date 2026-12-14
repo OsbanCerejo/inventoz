@@ -23,6 +23,8 @@ const main = async () => {
   const opex = require(`${BACKEND}/modules/opex`);
   const { createAccess } = require(`${BACKEND}/core/access`);
   const migration = require(`${BACKEND}/migrations/20261213_security_030_access_review`);
+  // Checkpoint 3's change builds on these tables (a foreign key to accessRoles): undone first, redone last.
+  const checkpoint3 = require(`${BACKEND}/migrations/20261214_security_040_access_enforcement`);
   const access = createAccess({ purchasing: purchasing.featureFlags, opexLevelOf: opex.levelOf });
   const checks = [];
   const check = (name, pass, detail = null) => checks.push({ name, pass: Boolean(pass), detail });
@@ -77,11 +79,13 @@ const main = async () => {
     check("today's access is unchanged by the draft", JSON.stringify(before) === JSON.stringify(afterDraft), { before, after: afterDraft });
 
     const qi = db.sequelize.getQueryInterface();
+    await checkpoint3.down(qi);
     await migration.down(qi);
     const left = await one("SELECT COUNT(*) AS n FROM information_schema.TABLES WHERE TABLE_SCHEMA = DATABASE() AND LOWER(TABLE_NAME) LIKE 'access%'");
     const usersAfterDown = await one("SELECT COUNT(*) AS n FROM Users");
-    check("undo removes the 8 tables and leaves every person", Number(left.n) === 0 && Number(usersAfterDown.n) === Number(users.n), { left: Number(left.n) });
+    check("undo removes the access tables and leaves every person", Number(left.n) === 0 && Number(usersAfterDown.n) === Number(users.n), { left: Number(left.n) });
     await migration.up(qi);
+    await checkpoint3.up(qi);
     const [rolesAgain] = await db.sequelize.query("SELECT COUNT(*) AS n FROM accessRoles");
     check("redo brings the tables and the 13 roles back", Number(rolesAgain[0].n) === 13);
     const end = await todayFingerprint();

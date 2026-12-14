@@ -6,8 +6,10 @@ import {
   People as PeopleIcon,
   Security as SecurityIcon,
   NotificationsOutlined as NotifIcon,
-  LockReset as LockResetIcon
+  LockReset as LockResetIcon,
+  VpnKey as KeyIcon
 } from '@mui/icons-material';
+import { PeopleAccessSummary } from '../../services/accessApi';
 import {
   Table,
   TableBody,
@@ -36,6 +38,9 @@ interface UserListProps {
   /** The person looking is the owner: only they see "Reset two-step sign-in", and only they can change the owner. */
   currentUserIsOwner?: boolean;
   onResetMfa?: (user: User) => void;
+  /** Checkpoint 3: roles, exceptions and whether the new rules decide, per person (when the server has them). */
+  accessSummary?: PeopleAccessSummary | null;
+  onOpenAccess?: (user: User) => void;
 }
 
 // UserList component for displaying users in a table format
@@ -47,8 +52,11 @@ const UserList: React.FC<UserListProps> = ({
   onEditNotificationSettings,
   currentUserId,
   currentUserIsOwner = false,
-  onResetMfa
+  onResetMfa,
+  accessSummary = null,
+  onOpenAccess
 }) => {
+  const accessOf = (user: User) => accessSummary?.people.find((p) => p.id === user.id);
   const twoStep = (user: User) => {
     if (user.mfaEnabled) return <Chip label="On" size="small" color="success" variant="outlined" />;
     if (user.mfaRequired) {
@@ -133,6 +141,7 @@ const UserList: React.FC<UserListProps> = ({
                   <TableCell><strong>Email</strong></TableCell>
                   <TableCell><strong>Role</strong></TableCell>
                   <TableCell><strong>Two-step sign-in</strong></TableCell>
+                  {accessSummary && <TableCell><strong>Access roles</strong></TableCell>}
                   <TableCell><strong>Created</strong></TableCell>
                   <TableCell><strong>Actions</strong></TableCell>
                 </TableRow>
@@ -171,6 +180,21 @@ const UserList: React.FC<UserListProps> = ({
                       />
                     </TableCell>
                     <TableCell>{twoStep(user)}</TableCell>
+                    {accessSummary && (
+                      <TableCell data-testid={`access-cell-${user.id}`}>
+                        {user.isOwner ? (
+                          <Typography variant="body2" color="text.secondary">Everything</Typography>
+                        ) : (
+                          <>
+                            <Typography variant="body2">
+                              {(accessOf(user)?.roles || []).map((r) => r.name).join(', ') || 'No role'}
+                              {accessOf(user)?.exceptions ? ` · ${accessOf(user)?.exceptions} exception(s)` : ''}
+                            </Typography>
+                            {accessOf(user)?.switched && <Chip label="New rules" size="small" color="primary" variant="outlined" />}
+                          </>
+                        )}
+                      </TableCell>
+                    )}
                     <TableCell>
                       <Typography variant="body2" color="text.secondary">
                         {user.createdAt ? formatDate(user.createdAt) : 'N/A'}
@@ -193,6 +217,13 @@ const UserList: React.FC<UserListProps> = ({
                             <EditIcon fontSize="small" />
                           </IconButton>
                         </Tooltip>
+                        {onOpenAccess && accessSummary && (
+                          <Tooltip title="Access: roles and what they can do">
+                            <IconButton size="small" color="primary" onClick={() => onOpenAccess(user)} data-testid={`open-access-${user.id}`}>
+                              <KeyIcon fontSize="small" />
+                            </IconButton>
+                          </Tooltip>
+                        )}
                         {user.role !== 'admin' && (
                           <Tooltip title="Edit Permissions">
                             <IconButton

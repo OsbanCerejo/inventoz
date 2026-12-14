@@ -42,8 +42,8 @@ const owner = (today, note, extra = {}) => ({ kind: "owner", today, note, ...ext
 const MAKES_ADMIN = {
   id: "makesAdmin",
   need: ["access.admins.manage"],
-  today: "admin",
-  note: "Making someone an administrator (checked inside the action)",
+  today: "owner",
+  note: "Making someone an Administrator: only the owner (checkpoint 3, question 2; checked inside the action)",
 };
 const BACKDATED = {
   id: "backdated",
@@ -52,6 +52,10 @@ const BACKDATED = {
   note: "Dated before today, or correcting history (checked inside the action)",
 };
 const TARGET_ACCOUNT = { rule: "access.targetAccount", note: "The owner's account: only the owner. The last active admin can't be removed." };
+const GRANT_AUTHORITY = {
+  rule: "access.grantAuthority",
+  note: "Only roles in the person's grant authority, to people whose whole access is within it; never themselves or the owner",
+};
 const TICKET_SCOPE = { rule: "customerService.ticketScope", note: "Editing a ticket: assigned to you, unless you may assign tickets" };
 // Today's tick for uploading Purchasing documents. Its key shares a Purchasing table's name, so it is kept quoted
 // (test/architecture.test.js tells a quoted permission key from a table reference).
@@ -284,6 +288,13 @@ const POLICIES = {
   "POST /api/users/:id/mfa/reset": p("access.mfa.reset", "signedIn", { todayInline: "owner", resource: TARGET_ACCOUNT }),
   "GET /api/users/:id/cs-notification-settings": p("customerService.notifications.manage", "tick:users.view", { todayInline: "admin" }),
   "PATCH /api/users/:id/cs-notification-settings": p("customerService.notifications.manage", "signedIn", { todayInline: "admin" }),
+  // Checkpoint 3: roles on the Users page. The owner gives any role; others only roles in their grant authority, to
+  // people within it (the containment rule, checked inside the action).
+  "GET /api/users/access/summary": p("access.users.view", "tick:users.view", { note: "Users page: roles, exceptions and the switch per person" }),
+  "GET /api/users/:id/access": p("access.users.view", "tick:users.view", { note: "Users page: one person's roles, exceptions and what they can do" }),
+  "POST /api/users/:id/access/preview": p("access.users.view", "tick:users.view", { note: "Users page: preview giving or taking back a role" }),
+  "POST /api/users/:id/access/roles": p("access.users.manage", "tick:users.edit", { resource: GRANT_AUTHORITY }),
+  "POST /api/users/:id/access/roles/:assignmentId/end": p("access.users.manage", "tick:users.edit", { resource: GRANT_AUTHORITY }),
   "POST /api/barcode-scan/": p("packing.scans.record", "tick:barcodeScan.create"),
   "GET /api/barcode-scan/search/:barcode": p("packing.scans.view", "tick:barcodeScan.view"),
   "GET /api/barcode-scan/": p("packing.scans.view", "tick:barcodeScan.view"),
@@ -523,6 +534,20 @@ const POLICIES = {
   "GET /api/access/catalog": owner("owner", "Access review: the permission list"),
   "GET /api/access/shadow": owner("owner", "Shadow mode: health and results"),
   "PUT /api/access/shadow": owner("owner", "Shadow mode: turn on or off"),
+  // Checkpoint 3
+  "GET /api/access/enforcement": owner("owner", "The switch: position, who is switched over, health"),
+  "PUT /api/access/enforcement": owner("owner", "The switch: Off, Some people or Everyone"),
+  "POST /api/access/enforcement/people/:id": owner("owner", "The switch: switch one person over"),
+  "POST /api/access/enforcement/people/:id/end": owner("owner", "The switch: switch one person back"),
+  "POST /api/access/people/:id/grants": owner("owner", "Grant authority: let someone give a role"),
+  "POST /api/access/people/:id/grants/:grantId/end": owner("owner", "Grant authority: take it back"),
+  "POST /api/access/people/:id/preview": owner("owner", "Preview a change to one person"),
+  "POST /api/access/roles/:id/preview": owner("owner", "Preview a change to a role: who gains, who loses"),
+  "POST /api/access/roles/:id/retire": owner("owner", "Roles page: retire a role nobody holds"),
+  "POST /api/access/roles/:id/restore": owner("owner", "Roles page: bring a retired role back"),
+  "GET /api/access/roles/:id/history": owner("owner", "Roles page: a role's history"),
+  "GET /api/access/history": owner("owner", "Security history page"),
+  "GET /api/access/history/verify": owner("owner", "Security history page: check the chain"),
 };
 
 const KINDS = Object.freeze(["public", "service", "signedIn", "owner", "permission"]);

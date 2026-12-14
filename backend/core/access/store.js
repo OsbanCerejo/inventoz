@@ -4,7 +4,9 @@
 // per person, the owner's review decisions and two settings. All times are stored as UTC text and read back as ISO
 // strings, so the server's time zone setting can't shift them.
 //
-// Nothing here changes what anyone can do today: until checkpoint 3 only shadow mode and the review page read it.
+// Checkpoint 3 adds who is switched over to these rules (accessEnforcement), who may give which roles
+// (accessGrantAuthority), retired roles and each person's access version (Users.accessVersion). Until that database
+// change is applied (cp3Ready), the checkpoint 2 parts keep working on their own.
 
 const { QueryTypes } = require("sequelize");
 
@@ -61,9 +63,36 @@ const createAccessStore = ({ sequelize } = {}) => {
     }
     return ready;
   };
+  let cp3 = false;
+  let cp3CheckedAt = 0;
+  /** True once checkpoint 3's database change is applied. Never throws. */
+  const cp3Ready = async () => {
+    if (cp3) return true;
+    if (cp3CheckedAt !== 0 && Date.now() - cp3CheckedAt < RECHECK_MS) return false;
+    cp3CheckedAt = Date.now();
+    try {
+      const [tables, columns] = await Promise.all([
+        q(
+          `SELECT LOWER(TABLE_NAME) AS name FROM information_schema.TABLES
+            WHERE TABLE_SCHEMA = DATABASE() AND LOWER(TABLE_NAME) IN ('accessenforcement', 'accessgrantauthority', 'accessenforcementhealth')`
+        ),
+        q(
+          `SELECT COLUMN_NAME AS c FROM information_schema.COLUMNS
+            WHERE TABLE_SCHEMA = DATABASE() AND ((LOWER(TABLE_NAME) = 'users' AND COLUMN_NAME = 'accessVersion')
+               OR (LOWER(TABLE_NAME) = 'accessroles' AND COLUMN_NAME = 'retiredAt'))`
+        ),
+      ]);
+      cp3 = tables.length === 3 && columns.length === 2;
+    } catch (error) {
+      cp3 = false;
+    }
+    return cp3;
+  };
   const resetReady = () => {
     ready = false;
     checkedAt = 0;
+    cp3 = false;
+    cp3CheckedAt = 0;
   };
 
   // Settings
@@ -71,7 +100,8 @@ const createAccessStore = ({ sequelize } = {}) => {
     const rows = await q("SELECT name, value FROM accessSettings", {}, transaction);
     const out = {};
     for (const r of rows) out[r.name] = r.value;
-    return { shadowMode: out.shadowMode === "on" ? "on" : "off", configVersion: Number(out.configVersion) || 0 };
+    const enforceMode = ["some", "all"].includes(out.enforceMode) ? out.enforceMode : "off";
+    return { shadowMode: out.shadowMode === "on" ? "on" : "off", configVersion: Number(out.configVersion) || 0, enforceMode };
   };
   const setSetting = async (name, value, userId, transaction) => {
     await q(
@@ -94,8 +124,9 @@ const createAccessStore = ({ sequelize } = {}) => {
 
   // Roles
   const listRoles = async (transaction = null) => {
+    const retired = (await cp3Ready()) ? `, ${iso("retiredAt")}, retiredBy` : "";
     const roles = await q(
-      `SELECT id, name, description, isSystem, assignable, version, createdBy, ${iso("createdAt")}, updatedBy, ${iso("updatedAt")}
+      `SELECT id, name, description, isSystem, assignable, version, createdBy, ${iso("createdAt")}, updatedBy, ${iso("updatedAt")}${retired}
          FROM accessRoles ORDER BY isSystem DESC, name`,
       {},
       transaction
@@ -117,12 +148,24 @@ const createAccessStore = ({ sequelize } = {}) => {
       createdAt: r.createdAt,
       updatedBy: r.updatedBy === null ? null : Number(r.updatedBy),
       updatedAt: r.updatedAt,
+      retiredAt: r.retiredAt || null,
+      retiredBy: r.retiredBy === null || r.retiredBy === undefined ? null : Number(r.retiredBy),
       permissions: byRole.get(Number(r.id)) || [],
     }));
   };
   const lockRole = async (id, transaction) => {
-    const [row] = await q("SELECT id, name, isSystem, assignable, version FROM accessRoles WHERE id = :id FOR UPDATE", { id }, transaction);
-    return row ? { id: Number(row.id), name: row.name, isSystem: Number(row.isSystem) === 1, assignable: Number(row.assignable) === 1, version: Number(row.version) } : null;
+    const retired = (await cp3Ready()) ? ", retiredAt" : "";
+    const [row] = await q(`SELECT id, name, isSystem, assignable, version${retired} FROM accessRoles WHERE id = :id FOR UPDATE`, { id }, transaction);
+    return row
+      ? {
+          id: Number(row.id),
+          name: row.name,
+          isSystem: Number(row.isSystem) === 1,
+          assignable: Number(row.assignable) === 1,
+          version: Number(row.version),
+          retired: !!row.retiredAt,
+        }
+      : null;
   };
   const createRole = async ({ name, description, permissions }, userId, transaction) => {
     const now = toDb(new Date());
@@ -311,6 +354,213 @@ const createAccessStore = ({ sequelize } = {}) => {
     return { roles, byUser: out };
   };
 
+  // Checkpoint 3 ---------------------------------------------------------------------------------------------------
+
+  /** Raises the access version of these people (in the change's transaction), so every process reloads their access. */
+  const bumpAccessVersions = async (userIds, transaction) => {
+    const ids = [...new Set((userIds || []).map(Number).filter((n) => Number.isInteger(n) && n > 0))];
+    if (!ids.length || !(await cp3Ready())) return;
+    await q("UPDATE Users SET accessVersion = accessVersion + 1 WHERE id IN (:ids)", { ids }, transaction);
+  };
+  /** People holding a role now or later (not taken back). */
+  const roleHolders = async (roleId, transaction = null) =>
+    (await q("SELECT DISTINCT userId FROM accessUserRoles WHERE roleId = :roleId AND removedAt IS NULL", { roleId }, transaction)).map((r) => Number(r.userId));
+
+  // Who is switched over (open rows)
+  const switchedRows = async (transaction = null) => {
+    if (!(await cp3Ready())) return [];
+    const rows = await q(
+      `SELECT e.id, e.userId, e.reason, e.startedBy, ${iso("e.startedAt", "startedAt")}, u.name, u.username
+         FROM accessEnforcement e JOIN Users u ON u.id = e.userId WHERE e.openSlot = 1 ORDER BY e.startedAt`,
+      {},
+      transaction
+    );
+    return rows.map((r) => ({
+      id: Number(r.id),
+      userId: Number(r.userId),
+      name: r.name,
+      username: r.username,
+      reason: r.reason,
+      startedBy: r.startedBy === null ? null : Number(r.startedBy),
+      startedAt: r.startedAt,
+    }));
+  };
+  const lockSwitch = async (userId, transaction) => {
+    const [row] = await q("SELECT id FROM accessEnforcement WHERE userId = :userId AND openSlot = 1 FOR UPDATE", { userId }, transaction);
+    return row ? Number(row.id) : null;
+  };
+  const startSwitch = async (userId, reason, actorId, transaction) =>
+    insert(
+      `INSERT INTO accessEnforcement (userId, openSlot, reason, startedBy, startedAt) VALUES (:userId, 1, :reason, :actorId, :now)`,
+      { userId, reason, actorId, now: toDb(new Date()) },
+      transaction
+    );
+  const endSwitch = async (userId, reason, actorId, transaction) => {
+    await q(
+      `UPDATE accessEnforcement SET openSlot = NULL, endedAt = :now, endedBy = :actorId, endReason = :reason
+        WHERE userId = :userId AND openSlot = 1`,
+      { userId, reason, actorId, now: toDb(new Date()) },
+      transaction
+    );
+  };
+  /** Ends every open row; returns whose. */
+  const endAllSwitches = async (reason, actorId, transaction) => {
+    const ids = (await q("SELECT userId FROM accessEnforcement WHERE openSlot = 1 FOR UPDATE", {}, transaction)).map((r) => Number(r.userId));
+    if (ids.length) {
+      await q(
+        "UPDATE accessEnforcement SET openSlot = NULL, endedAt = :now, endedBy = :actorId, endReason = :reason WHERE openSlot = 1",
+        { reason, actorId, now: toDb(new Date()) },
+        transaction
+      );
+    }
+    return ids;
+  };
+  /** Each person's switch rows, newest first (for their page). */
+  const switchHistoryFor = async (userId) => {
+    if (!(await cp3Ready())) return [];
+    const rows = await q(
+      `SELECT id, reason, startedBy, ${iso("startedAt")}, endedBy, ${iso("endedAt")}, endReason FROM accessEnforcement WHERE userId = :userId ORDER BY id DESC LIMIT 50`,
+      { userId }
+    );
+    return rows.map((r) => ({
+      id: Number(r.id),
+      reason: r.reason,
+      startedBy: r.startedBy === null ? null : Number(r.startedBy),
+      startedAt: r.startedAt,
+      endedBy: r.endedBy === null ? null : Number(r.endedBy),
+      endedAt: r.endedAt,
+      endReason: r.endReason,
+    }));
+  };
+
+  // Grant authority: which roles a person other than the owner may give
+  const grantsFor = async (userIds, transaction = null) => {
+    if (!userIds.length || !(await cp3Ready())) return [];
+    const rows = await q(
+      `SELECT g.id, g.userId, g.roleId, r.name AS roleName, g.reason, g.grantedBy, ${iso("g.grantedAt", "grantedAt")}
+         FROM accessGrantAuthority g JOIN accessRoles r ON r.id = g.roleId
+        WHERE g.userId IN (:userIds) AND g.openSlot = 1 ORDER BY r.name`,
+      { userIds },
+      transaction
+    );
+    return rows.map((r) => ({
+      id: Number(r.id),
+      userId: Number(r.userId),
+      roleId: Number(r.roleId),
+      roleName: r.roleName,
+      reason: r.reason,
+      grantedBy: r.grantedBy === null ? null : Number(r.grantedBy),
+      grantedAt: r.grantedAt,
+    }));
+  };
+  const addGrant = async ({ userId, roleId, reason }, actorId, transaction) =>
+    insert(
+      `INSERT INTO accessGrantAuthority (userId, roleId, openSlot, reason, grantedBy, grantedAt) VALUES (:userId, :roleId, 1, :reason, :actorId, :now)`,
+      { userId, roleId, reason, actorId, now: toDb(new Date()) },
+      transaction
+    );
+  const lockGrant = async (id, transaction) => {
+    const [row] = await q("SELECT id, userId, roleId, openSlot FROM accessGrantAuthority WHERE id = :id FOR UPDATE", { id }, transaction);
+    return row ? { id: Number(row.id), userId: Number(row.userId), roleId: Number(row.roleId), open: row.openSlot !== null } : null;
+  };
+  const revokeGrant = async (id, reason, actorId, transaction) => {
+    await q(
+      "UPDATE accessGrantAuthority SET openSlot = NULL, revokedAt = :now, revokedBy = :actorId, revokeReason = :reason WHERE id = :id AND openSlot = 1",
+      { id, reason, actorId, now: toDb(new Date()) },
+      transaction
+    );
+  };
+  /** Ends every grant authority that names this role (when a role starts giving admin or owner-controlled permissions). */
+  const revokeGrantsForRole = async (roleId, reason, actorId, transaction) => {
+    if (!(await cp3Ready())) return [];
+    const ids = (await q("SELECT userId FROM accessGrantAuthority WHERE roleId = :roleId AND openSlot = 1 FOR UPDATE", { roleId }, transaction)).map((r) => Number(r.userId));
+    if (ids.length) {
+      await q(
+        "UPDATE accessGrantAuthority SET openSlot = NULL, revokedAt = :now, revokedBy = :actorId, revokeReason = :reason WHERE roleId = :roleId AND openSlot = 1",
+        { roleId, reason, actorId, now: toDb(new Date()) },
+        transaction
+      );
+    }
+    return ids;
+  };
+
+  // Retired roles
+  const setRetired = async (id, retired, actorId, transaction) => {
+    await q(
+      `UPDATE accessRoles SET retiredAt = ${retired ? ":now" : "NULL"}, retiredBy = ${retired ? ":actorId" : "NULL"}, updatedBy = :actorId, updatedAt = :now WHERE id = :id`,
+      { id, actorId, now: toDb(new Date()) },
+      transaction
+    );
+  };
+
+  /** Today's ticks (allowed) per person, for the containment rule. */
+  const ticksFor = async (userIds, transaction = null) => {
+    if (!userIds.length) return new Map();
+    const rows = await q(
+      `SELECT up.userId, p.\`key\` AS k FROM UserPermissions up JOIN Permissions p ON p.id = up.permissionId
+        WHERE up.userId IN (:userIds) AND up.allowed = 1`,
+      { userIds },
+      transaction
+    );
+    const out = new Map(userIds.map((id) => [Number(id), []]));
+    for (const r of rows) out.get(Number(r.userId)).push(r.k);
+    return out;
+  };
+
+  /** Security history rows with filters, newest first. before: a seq to page back from. */
+  const securityHistory = async ({ userId = null, event = null, from = null, to = null, before = null, limit = 100 } = {}) => {
+    const where = [];
+    const replacements = {};
+    if (userId) {
+      where.push("(actorUserId = :userId OR (targetType = 'user' AND targetId = :userIdText))");
+      replacements.userId = Number(userId);
+      replacements.userIdText = String(Number(userId));
+    }
+    if (event) {
+      where.push("event LIKE :event");
+      replacements.event = `${String(event).replace(/[%_]/g, "")}%`;
+    }
+    if (from) {
+      where.push("at >= :from");
+      replacements.from = toDb(from);
+    }
+    if (to) {
+      where.push("at < :to");
+      replacements.to = toDb(to);
+    }
+    if (before) {
+      where.push("seq < :before");
+      replacements.before = Number(before);
+    }
+    const n = Math.min(Math.max(Number(limit) || 100, 1), 500);
+    const rows = await q(
+      `SELECT seq, ${iso("at")}, actorUserId, event, targetType, targetId, details, reason, ip
+         FROM securityAudit ${where.length ? `WHERE ${where.join(" AND ")}` : ""}
+        ORDER BY seq DESC LIMIT ${n}`,
+      replacements
+    );
+    return rows.map((r) => ({
+      seq: Number(r.seq),
+      at: r.at,
+      actorUserId: r.actorUserId === null ? null : Number(r.actorUserId),
+      event: r.event,
+      targetType: r.targetType,
+      targetId: r.targetId,
+      details: r.details ? JSON.parse(r.details) : null,
+      reason: r.reason,
+      ip: r.ip,
+    }));
+  };
+  /** History rows about one role (newest first). */
+  const roleHistory = async (roleId) => {
+    const rows = await q(
+      `SELECT seq, ${iso("at")}, actorUserId, event, details, reason FROM securityAudit
+        WHERE targetType = 'role' AND targetId = :id ORDER BY seq DESC LIMIT 200`,
+      { id: String(roleId) }
+    );
+    return rows.map((r) => ({ seq: Number(r.seq), at: r.at, actorUserId: r.actorUserId === null ? null : Number(r.actorUserId), event: r.event, details: r.details ? JSON.parse(r.details) : null, reason: r.reason }));
+  };
+
   /** Recent access-review history rows about one person, from the security history (newest first). */
   const historyFor = async (userId, { limit = 100 } = {}) => {
     try {
@@ -356,6 +606,24 @@ const createAccessStore = ({ sequelize } = {}) => {
     addDecision,
     configsFor,
     historyFor,
+    cp3Ready,
+    bumpAccessVersions,
+    roleHolders,
+    switchedRows,
+    lockSwitch,
+    startSwitch,
+    endSwitch,
+    endAllSwitches,
+    switchHistoryFor,
+    grantsFor,
+    addGrant,
+    lockGrant,
+    revokeGrant,
+    revokeGrantsForRole,
+    setRetired,
+    ticksFor,
+    securityHistory,
+    roleHistory,
     query: q,
   };
 };

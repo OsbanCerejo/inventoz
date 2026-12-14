@@ -17,6 +17,11 @@
 // ACCESS_SHADOW_RETENTION_DAYS (default 30) are removed. Missing tables, a database that can't be written and errors
 // in the judgement never touch the request; they are counted and shown on the owner's page, and a process that stops
 // writing shows as "not reporting".
+//
+// Checkpoint 3: for a person switched over, the new rules decide (core/access/enforce.js), so the comparison runs the
+// other way round: the new rules' answer for the route is compared with what today's checks (their ticks, the
+// Administrator setting, Purchasing areas, the Operating Expenses list) would have said. The outcomes are the same
+// four, with "switched over" in the detail, so a difference still shows on the owner's page.
 
 const crypto = require("crypto");
 const os = require("os");
@@ -25,6 +30,7 @@ const routePolicies = require("./routePolicies");
 const { decideRoute, effectiveAccess } = require("./engine");
 const { createRouteIndex } = require("./routeTable");
 const { toDb } = require("./store");
+const { passes } = require("./rules");
 
 const SETTINGS_MS = 10 * 1000;
 const FLUSH_MS = 30 * 1000;
@@ -77,9 +83,9 @@ const emptyCounters = () => ({
 });
 
 /**
- * deps = { store, purchasing: { evaluate }, env, now, processName, log }
+ * deps = { store, purchasing: { evaluate }, today (createTodayLoader, for switched people), env, now, processName, log }
  */
-const createShadow = ({ store, purchasing, env = process.env, now = () => Date.now(), processName = null, log = console } = {}) => {
+const createShadow = ({ store, purchasing, today = null, env = process.env, now = () => Date.now(), processName = null, log = console } = {}) => {
   const proc = short(processName || `${os.hostname()}:${process.pid}`, 64);
   const forcedOff = () => String(env.ACCESS_SHADOW || "").toLowerCase() === "off";
   const retentionDays = Math.max(1, Math.min(365, Number(env.ACCESS_SHADOW_RETENTION_DAYS) || 30));
@@ -206,6 +212,52 @@ const createShadow = ({ store, purchasing, env = process.env, now = () => Date.n
 
   const elapsedMicros = (start) => Number((process.hrtime.bigint() - start) / 1000n);
 
+  // Today's view of a switched person (ticks, Administrator, areas, list), kept up to 60 seconds.
+  const personCache = new Map();
+  const todayPerson = async (userId) => {
+    const at = now();
+    const kept = personCache.get(userId);
+    if (kept && at - kept.at < ACCESS_TTL_MS) return kept.person;
+    const { people } = await today.load([userId]);
+    const person = people.get(userId) || null;
+    if (personCache.size > 2000) personCache.clear();
+    personCache.set(userId, { at, person });
+    return person;
+  };
+
+  /** A switched person's request: the new rules decided; would today's checks have said the same? */
+  const evaluateSwitched = async (req, res, routeKey) => {
+    const decided = req.accessEnforced;
+    const userId = Number(req.user.id);
+    if (res.statusCode >= 500 || res.statusCode === 429 || !today) {
+      add("skipped");
+      return;
+    }
+    const policy = routePolicies.get(routeKey);
+    add("evaluated");
+    if (!policy) {
+      add("unmapped");
+      recordEvent({ userId, routeKey, outcome: "unmapped", detail: "switched over", configured: true, status: res.statusCode });
+      return;
+    }
+    const person = await todayPerson(userId);
+    const oldAllow = !!person && person.active && passes(policy.today, person) && passes(policy.todayInline, person);
+    const newAllow = !!decided.allow;
+    let outcome;
+    let detail = "switched over";
+    if (oldAllow && newAllow) outcome = "matchedAllow";
+    else if (!oldAllow && !newAllow) outcome = "matchedDeny";
+    else if (oldAllow) {
+      outcome = "oldAllowNewDeny";
+      detail = `switched over; needs ${(decided.missing || []).join(", ") || decided.reason}`;
+    } else {
+      outcome = "oldDenyNewAllow";
+      detail = "switched over; today's checks would refuse";
+    }
+    add(outcome);
+    recordEvent({ userId, routeKey, outcome, detail, configured: true, status: res.statusCode });
+  };
+
   const evaluate = async (req, res, captured, app) => {
     const started = process.hrtime.bigint();
     let routeKey = null;
@@ -214,6 +266,10 @@ const createShadow = ({ store, purchasing, env = process.env, now = () => Date.n
       routeKey = index.keyFor(req.method, req.originalUrl || req.url);
       if (!routeKey) {
         add("notRoute");
+        return;
+      }
+      if (req.accessEnforced && req.accessEnforced.enforced && req.user) {
+        await evaluateSwitched(req, res, routeKey);
         return;
       }
       const old = classifyOld(res.statusCode, captured.body);

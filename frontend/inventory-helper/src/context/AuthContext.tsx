@@ -146,7 +146,7 @@ export const AuthProvider = ({ children }: { children: ReactNode }) => {
     }
   };
 
-  const fetchUserPermissions = async (authToken: string) => {
+  const fetchUserPermissions = async (authToken: string, { keepOnError = false } = {}) => {
     try {
       const controller = new AbortController();
       const timeoutId = window.setTimeout(() => controller.abort(), 5000);
@@ -159,9 +159,23 @@ export const AuthProvider = ({ children }: { children: ReactNode }) => {
       return true;
     } catch (error) {
       console.error("Failed to fetch user permissions:", error);
-      setPermissions(null);
+      if (!keepOnError) setPermissions(null);
       return false;
     }
+  };
+
+  // Checkpoint 3: someone's access can change while their screen is open (the owner switches them over to the new
+  // rules, or changes one of their roles). The menu reloads it after the server refuses something for lack of access,
+  // and when the window gets focus; at most every 15 seconds on focus, every 2 seconds after a refusal. A failed reload
+  // keeps the menu as it was (the server decides every request either way).
+  const lastReloadRef = useRef(0);
+  const reloadPermissions = (afterRefusal: boolean) => {
+    const current = tokenRef.current;
+    if (!current || mfaPendingRef.current) return;
+    const now = Date.now();
+    if (now - lastReloadRef.current < (afterRefusal ? 2000 : 15000)) return;
+    lastReloadRef.current = now;
+    fetchUserPermissions(current, { keepOnError: true });
   };
 
   // Gets a new access token from the refresh cookie. Also tells whether this session still owes the second step.
@@ -260,6 +274,12 @@ export const AuthProvider = ({ children }: { children: ReactNode }) => {
           return Promise.reject(error);
         }
 
+        // Refused for lack of access (or the check couldn't be made): reload what the menu shows.
+        if ((status === 403 && code === "access_denied") || (status === 503 && code === "access_check_failed")) {
+          reloadPermissions(true);
+          return Promise.reject(error);
+        }
+
         // A sensitive action: confirm with a key or code from the last 10 minutes, then the same request is sent again.
         if (status === 403 && code === "mfa_recent_required" && !originalRequest._stepUp) {
           const confirmed = await requestStepUp();
@@ -297,6 +317,22 @@ export const AuthProvider = ({ children }: { children: ReactNode }) => {
       axios.interceptors.response.eject(interceptorId);
     };
   }, []);
+
+  useEffect(() => {
+    if (!isAuthenticated) return undefined;
+    const onFocus = () => reloadPermissions(false);
+    const onVisible = () => {
+      if (document.visibilityState === "visible") reloadPermissions(false);
+    };
+    window.addEventListener("focus", onFocus);
+    document.addEventListener("visibilitychange", onVisible);
+    return () => {
+      window.removeEventListener("focus", onFocus);
+      document.removeEventListener("visibilitychange", onVisible);
+    };
+    // reloadPermissions reads refs only.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [isAuthenticated]);
 
   useEffect(() => {
     if (!isAuthenticated) return;
