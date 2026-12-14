@@ -73,7 +73,7 @@ All run on this branch, on this computer, against throwaway test databases (neve
 | Frontend lint on the new and changed files | clean |
 | Frontend production build | built by the browser tests |
 | The restore-kit check for this checkpoint (`ops/restore/proof/access.js`), tried on a local test copy with made-up people | 13 of 13 checks ok |
-| **Restored-production rehearsal** | **not run yet** (needs a backup file and Docker Desktop: see "Before you deploy") |
+| **Restored-production rehearsal** on the nightly backup of Dec 14, 08:15 UTC (see "Restored-production rehearsal" below) | **the checkpoint 2 step: 13 of 13 checks ok**; migration applied, schema guard current, no errors |
 
 What the tests found and fixed on the way: the Shadow mode tab said "no server process has reported for over 3
 minutes" right after being turned on; it now saves its first report at once and says "starting" for the first 3
@@ -98,8 +98,6 @@ minutes.
    any other. `ACCESS_SHADOW=off` in the backend environment holds it off whatever the page says (needs a restart).
 8. **A quiet week is not enough on its own.** Routes nobody used during the shadow period are listed; the sensitive
    ones get tested on their own before checkpoint 3.
-9. **The restored-production rehearsal** has not been run yet: it needs a fresh backup file and Docker Desktop on
-   this computer (see "Before you deploy").
 
 ## The database change
 
@@ -121,15 +119,37 @@ Draft roles and exceptions are removed with the person if a person is deleted on
 as before). Undo (`down`) removes the 8 tables and nothing else. Tested: up, down and up again on the test database,
 and the server and today's checks working between the deploy and the database change.
 
+## Restored-production rehearsal (Dec 14, 2026)
+
+Run with `node ops/restore/restore.js --dump` on the nightly backup `inventory-20261214-081502Z` (dump completed
+Dec 14, 08:16 UTC; 119 tables, 1,233,888 rows), restored into the kit's isolated Docker network, with jobs, email and
+outbound connections off. The restored copy and the decrypted backup were deleted afterwards.
+
+| Step | Result |
+| --- | --- |
+| Row counts equal the backup file | ok |
+| Nothing outside the restore network reachable (before and with the app running) | ok |
+| This build boots against production data | ok: no errors; schema guard "1 pending migration(s): 20261213_security_030_access_review.js" |
+| `sequelize-cli db:migrate` | applied only `20261213_security_030_access_review` (0.2 s) |
+| Restart | ok: schema guard "schema current" |
+| **Checkpoint 2 (`proof/access.js`)** | **13 of 13 ok**: 8 tables, 13 roles, shadow mode off, draft counter 1; all 15 people compared in 84 ms; exactly one owner; every active person has a suggestion; one person's full comparison; a draft role and exception saved for a real person; today's access (ticks and roles) identical before, after the draft, and after undo and redo; undo removed the 8 tables and left every person |
+| Restore start to serving requests | 0.6 minutes |
+
+Four older kit steps failed, for reasons that have nothing to do with this checkpoint (they were written for the first
+Purchasing release and have not been updated since Purchasing went live):
+- *Business totals against the source copy*: needs a local source copy that only existed for the Dec 4 rehearsal.
+- *Smoke tests before and after the migration*: everything answered as expected except the five invoice attachments,
+  which answer 410 "The stored file is missing" (the uploads folder is not in the backup; the kit still expects the
+  older 404).
+- *Migrated data*: expects Purchasing to be empty and switched off (vendor codes, area switches, triggers, ledger rows),
+  which was true before Purchasing went live.
+
+The schema guard also notes one old migration recorded in production that no build ships
+(`20241201_add_name_to_users.js`); it was there before this branch and changes nothing.
+
 ## Before you deploy
 
-1. **Restored-production rehearsal.** Start Docker Desktop, put a fresh production backup (`.sql`) on this computer,
-   and tell me its path. I run `node ops/restore/restore.js --dump "<path>"`: it restores the copy in an isolated
-   network, applies this migration, starts this build, and checks (new step for this checkpoint) that the 8 tables
-   and 13 roles are there, that every real person is compared without errors, that a draft can be saved for one
-   person, that today's access is exactly the same before and after, and that undo and redo work with real people
-   present. Then `node ops/restore/restore.js --down` deletes the copy.
-2. **Snapshot** the database (RDS → Snapshots → Take snapshot, name `inventoz-before-security-cp2-<date>`), and wait
+1. **Snapshot** the database (RDS → Snapshots → Take snapshot, name `inventoz-before-security-cp2-<date>`), and wait
    until it is Available.
 
 ## Deploy (owner, about 15 minutes)
