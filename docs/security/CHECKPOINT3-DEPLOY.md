@@ -101,7 +101,7 @@ All run on this branch, on this computer, against throwaway test databases (neve
 | Frontend type check (`tsc --noEmit`) | 88 errors, the same 88 as before this branch; none in the new or changed files |
 | Frontend lint on the new files | clean (the changed older files keep only their older warnings) |
 | Restore-kit steps on this session's test database (owner and two staff accounts) | checkpoint 2 step 13 of 13 ok; **checkpoint 3 step 12 of 12 ok** (313 routes compared for one switched person: no difference between the review and the switch) |
-| Restored-production rehearsal | **not run yet**: needs the decrypted nightly backup (see below) |
+| **Restored-production rehearsal** on the nightly backup of Dec 14, 08:15 UTC (see below) | **the checkpoint 3 step: 12 of 12 ok** (313 routes, no difference for a real person switched over); checkpoint 2 step 13 of 13; both database changes applied, schema guard current, no errors |
 
 ## Known limitations
 
@@ -123,7 +123,6 @@ All run on this branch, on this computer, against throwaway test databases (neve
    decide nothing).
 7. **Today's screens show pages from the ticks map.** A page shows if any of the new permissions behind its tick is
    held. The server decides every request either way.
-8. **The restored-production rehearsal for this checkpoint has not run yet** (it needs a decrypted backup; see below).
 
 ## The database change
 
@@ -140,8 +139,8 @@ All run on this branch, on this computer, against throwaway test databases (neve
 
 Undo (`down`) removes exactly these, with switch rows present. Between the deploy and the database change, everything
 works as before and the switch panel says it needs the database change. Tested: up, down and up again on the test
-database; the Access review and Users pages with the change undone; and the same on a copy with real-looking data
-(see below).
+database; the Access review and Users pages with the change undone; and up, down and up again on a restored copy of
+production (see below).
 
 ## Restored-production rehearsal
 
@@ -152,10 +151,35 @@ today's screens answer from the new access; switching back hands them to today's
 undo and redo with a switch row present; today's access (ticks, old roles, active) unchanged. The checkpoint 2 step
 now undoes this change before its own.
 
-Tried on this session's test database with an owner and two staff accounts: **checkpoint 2 step 13 of 13 ok,
-checkpoint 3 step 12 of 12 ok (313 routes compared, no difference).** Not yet run on a production backup: it needs
-the decrypted nightly backup (`.sql.gz`) and Docker Desktop, as on Dec 14. Command, once you give me the path:
-`node ops/restore/restore.js --dump "<path>"`.
+### Run on the production backup (Dec 14, 2026)
+
+Run with `node ops/restore/restore.js --dump` on the nightly backup `inventory-20261214-081502Z` (dump completed
+Dec 14, 08:16 UTC; 119 tables, 1,233,888 rows; the same backup as the checkpoint 2 rehearsal), restored into the kit's
+isolated Docker network, with jobs, email and outbound connections off. The restored copy and the decrypted backup
+were deleted afterwards.
+
+| Step | Result |
+| --- | --- |
+| Row counts equal the backup file | ok |
+| Nothing outside the restore network reachable (before and with the app running) | ok |
+| This build boots against production data | ok: no errors; schema guard "2 pending migration(s): 20261213_security_030_access_review.js, 20261214_security_040_access_enforcement.js" (the backup was taken before checkpoint 2's database change ran in production; in production only the checkpoint 3 one will be pending) |
+| `sequelize-cli db:migrate` | applied `20261213_security_030` (0.2 s) and `20261214_security_040` (0.08 s) |
+| Restart | ok: schema guard "schema current" |
+| Checkpoint 2 (`proof/access.js`), now undoing checkpoint 3's change first | 13 of 13 ok: all 15 people compared in 95 ms; today's access identical throughout |
+| **Checkpoint 3 (`proof/access-switch.js`)** | **12 of 12 ok**: the switch Off, nobody switched, every access number 0; one real person given their suggested role, every difference decided (7 gains, 8 losses), switched over in 9 ms; **313 routes compared under the new rules: exactly what the review showed, no difference**; today's screens answered from the new access (12 areas); switched back and the switch Off again; undo removed the 3 tables and left every person; redo Off with nobody switched; today's access (352 ticks, roles, active) identical at the start and the end |
+| Restore start to serving requests | 0.5 minutes |
+
+The same four older kit steps failed as on Dec 14, for the same reasons, none of them this checkpoint (see the
+checkpoint 2 guide): business totals need a source copy that no longer exists; the smoke tests expect a 404 for the
+five invoice attachments, which now answer 410 "The stored file is missing" (the uploads folder is not in the backup);
+the "migrated data" step expects Purchasing empty and off, as before Purchasing went live.
+
+This backup is from before your Dec 14 changes on the Roles tab (decision 5) and before shadow mode was on, so the
+rehearsal used the roles as seeded. That doesn't change what it proves: the switch gives a person exactly what their
+review shows, whatever the roles hold.
+
+Also tried on this session's test database with an owner and two staff accounts: checkpoint 2 step 13 of 13 ok,
+checkpoint 3 step 12 of 12 ok.
 
 ## Before you deploy
 
