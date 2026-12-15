@@ -36,6 +36,8 @@ export interface InvoiceListItem {
   payableNowCents: number | null;
   overdueCents: number;
   nextDueDate: string | null;
+  /** Why what is open has no due date yet, e.g. "Waiting for received date". */
+  nextDueNote?: string | null;
   status: InvoiceStatus;
   projectedPaymentStatus: string | null;
   balanceUnconfirmed: boolean;

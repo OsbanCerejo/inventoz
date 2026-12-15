@@ -1,6 +1,7 @@
 // Words and status chips for ledger values.
 import type { Status } from "../ui";
-import type { AgingKey, DueBucket, HoldReason, InvoiceStatus, TransactionStatus, TransactionType, VendorBalance } from "./types";
+import type { GoodsFilter } from "./ledgerApi";
+import type { AgingKey, DueBucket, HoldReason, InvoiceListItem, InvoiceStatus, TransactionStatus, TransactionType, VendorBalance } from "./types";
 
 export const invoiceStatus: Record<InvoiceStatus, Status> = {
   not_scheduled: { tone: "neutral", label: "No schedule yet" },
@@ -9,6 +10,27 @@ export const invoiceStatus: Record<InvoiceStatus, Status> = {
   partially_paid: { tone: "info", label: "Partly paid" },
   paid: { tone: "ok", label: "Paid" },
 };
+
+/**
+ * Where an invoice's goods are, as one pill that moves on: Received (it has a received date), Partly inbound (some
+ * lines inbounded), Inbound (every line counted and inbounded). Null before the goods arrive. `receivedOn` is the
+ * received date as the screen shows it.
+ */
+export const arrivalStatus = (i: Pick<InvoiceListItem, "receivedDate" | "inboundStatus">, receivedOn: string): (Status & { title: string }) | null => {
+  const arrived = i.receivedDate ? ` Received ${receivedOn}.` : "";
+  if (i.inboundStatus === "done") return { tone: "ok", label: "Inbound", title: `Every item is counted and inbounded.${arrived}` };
+  if (i.inboundStatus === "partial") return { tone: "warn", label: "Partly inbound", title: `Some items are inbounded, the rest are not yet.${arrived}` };
+  if (i.receivedDate) return { tone: "info", label: "Received", title: `Received ${receivedOn}. Not inbounded yet.` };
+  return null;
+};
+
+/** The invoice list's Goods filter. To inbound holds the Received and Partly inbound pills. */
+export const GOODS_FILTERS: Array<{ value: "" | GoodsFilter; label: string }> = [
+  { value: "", label: "All goods" },
+  { value: "not_received", label: "Not received yet" },
+  { value: "to_inbound", label: "Received, to inbound" },
+  { value: "inbound", label: "Inbound" },
+];
 
 export const INVOICE_VIEWS: Array<{ value: string; label: string }> = [
   { value: "", label: "All" },

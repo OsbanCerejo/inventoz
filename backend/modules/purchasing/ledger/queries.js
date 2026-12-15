@@ -837,7 +837,15 @@ const createLedgerQueries = ({ sequelize, today = () => todayNY() }) => {
 
   const STATUSES = ["not_scheduled", "no_balance", "unpaid", "partially_paid", "paid"];
 
-  /** Invoice Tracker invoices with ledger figures. Filters: vendorId, status, q, archived, overdue; paging. */
+  // Where an invoice's goods are. Every invoice is in exactly one of these; the list's pills use the same facts
+  // (arrivalStatus in the frontend's ledger/format.ts): to_inbound holds the Received and Partly inbound ones.
+  const GOODS_SQL = {
+    not_received: "i.inboundStatus = 'pending' AND i.receivedDate IS NULL",
+    to_inbound: "(i.inboundStatus = 'partial' OR (i.inboundStatus = 'pending' AND i.receivedDate IS NOT NULL))",
+    inbound: "i.inboundStatus = 'done'",
+  };
+
+  /** Invoice Tracker invoices with ledger figures. Filters: vendorId, status, q, archived, overdue, goods; paging. */
   const listInvoices = async (filters = {}, { transaction, scope = od.SHOW_ALL } = {}) => {
     const d = dateOr(filters.asOf, today(), "asOf");
     const page = Math.max(1, Number(filters.page) || 1);
@@ -862,6 +870,10 @@ const createLedgerQueries = ({ sequelize, today = () => todayNY() }) => {
     if (filters.totals !== undefined && filters.totals !== "") {
       if (filters.totals !== "to_check") throw httpError(400, "totals must be to_check.", "bad_filter");
       where.push(bt.toCheckSql("i"));
+    }
+    if (filters.goods !== undefined && filters.goods !== "") {
+      if (!Object.hasOwn(GOODS_SQL, filters.goods)) throw httpError(400, `goods must be one of: ${Object.keys(GOODS_SQL).join(", ")}.`, "bad_filter");
+      where.push(GOODS_SQL[filters.goods]);
     }
     // Old data hidden (OD-9): a search still says how many old invoices it matched.
     let hiddenOld = 0;
@@ -909,6 +921,8 @@ const createLedgerQueries = ({ sequelize, today = () => todayNY() }) => {
         payableNowCents: s ? s.payableNowCents : null,
         overdueCents: s ? s.overdueCents : 0,
         nextDueDate: s && s.nextDue ? s.nextDue.dueDate : null,
+        // Why what is open has no due date yet ("Waiting for received date"); null when it has one or nothing is open.
+        nextDueNote: s && s.nextDue ? s.nextDue.dueNote : null,
         status: s ? s.status : "not_scheduled",
         projectedPaymentStatus: s ? s.legacyProjection.paymentStatus : null,
         balanceUnconfirmed: s ? s.balanceUnconfirmed : false,

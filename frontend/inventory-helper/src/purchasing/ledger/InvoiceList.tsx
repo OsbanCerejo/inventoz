@@ -16,8 +16,8 @@ import { SelectField } from "../shared/fields";
 import { Pager } from "../shared/Pager";
 import { formatDate } from "../shared/dates";
 import { vendorApi } from "../vendors/vendorApi";
-import { ledgerApi } from "./ledgerApi";
-import { INVOICE_VIEWS, invoiceStatus } from "./format";
+import { ledgerApi, type GoodsFilter } from "./ledgerApi";
+import { GOODS_FILTERS, INVOICE_VIEWS, arrivalStatus, invoiceStatus } from "./format";
 import { VendorPicker, type VendorOption } from "./VendorPicker";
 import { PaymentDrawer } from "./drawers/PaymentDrawer";
 import { NotMovedBanner } from "./LedgerNotice";
@@ -42,6 +42,7 @@ export default function InvoiceList() {
   const q = params.get("q") ?? "";
   const vendorId = Number(params.get("vendorId")) || null;
   const archived = (["include", "only"].includes(params.get("archived") ?? "") ? params.get("archived") : "exclude") as "include" | "exclude" | "only";
+  const goods = (GOODS_FILTERS.some((g) => g.value === params.get("goods")) ? params.get("goods") : "") as "" | GoodsFilter;
   const sort = SORTS.some((s) => s.value === params.get("sort")) ? (params.get("sort") as string) : "orderDate.desc";
   const page = Math.max(1, Number(params.get("page")) || 1);
   const [search, setSearch] = useState(q);
@@ -99,12 +100,13 @@ export default function InvoiceList() {
         q: q || undefined,
         vendorId: vendorId ?? undefined,
         archived,
+        goods: goods || undefined,
         sort: sortKey,
         direction,
         page,
         pageSize: PAGE_SIZE,
       }),
-    [view, q, vendorId, archived, sortKey, direction, page]
+    [view, q, vendorId, archived, goods, sortKey, direction, page]
   );
   const list = useLoad(loader);
   const data = list.data;
@@ -152,7 +154,15 @@ export default function InvoiceList() {
         label: "Next due",
         render: (i) => (
           <Box sx={{ whiteSpace: "nowrap" }}>
-            {i.nextDueDate ? formatDate(i.nextDueDate) : "—"}
+            {i.nextDueDate ? (
+              formatDate(i.nextDueDate)
+            ) : i.nextDueNote ? (
+              <Typography variant="caption" sx={{ color: tokens.color.muted }}>
+                {i.nextDueNote}
+              </Typography>
+            ) : (
+              "—"
+            )}
             {i.overdueCents > 0 && (
               <Typography variant="caption" sx={{ display: "block", color: tokens.tone.bad.fg }}>
                 {formatCents(i.overdueCents)} overdue
@@ -164,18 +174,22 @@ export default function InvoiceList() {
       {
         key: "status",
         label: "Status",
-        render: (i) => (
-          <Box sx={{ display: "flex", gap: 0.5, flexWrap: "wrap" }}>
-            <StatusChip {...invoiceStatus[i.status]} />
-            {i.needsResync && !i.isArchived && <StatusChip tone="warn" label="Total changed" title="The total changed after the schedule was set. Open the invoice to decide whether the difference is owed." />}
-            {i.totalsToCheck && (
-              <StatusChip tone="warn" label="Totals to check" title="The items don't add up to the bill's total, and the shipment is received and checked. Open the invoice to check it." />
-            )}
-            {i.balanceUnconfirmed && <StatusChip tone="neutral" label="Balance unconfirmed" />}
-            {i.isArchived && <StatusChip tone="neutral" label="Archived" />}
-            {i.old && <OldTag />}
-          </Box>
-        ),
+        render: (i) => {
+          const arrival = arrivalStatus(i, formatDate(i.receivedDate));
+          return (
+            <Box sx={{ display: "flex", gap: 0.5, flexWrap: "wrap" }}>
+              <StatusChip {...invoiceStatus[i.status]} />
+              {arrival && <StatusChip {...arrival} />}
+              {i.needsResync && !i.isArchived && <StatusChip tone="warn" label="Total changed" title="The total changed after the schedule was set. Open the invoice to decide whether the difference is owed." />}
+              {i.totalsToCheck && (
+                <StatusChip tone="warn" label="Totals to check" title="The items don't add up to the bill's total, and the shipment is received and checked. Open the invoice to check it." />
+              )}
+              {i.balanceUnconfirmed && <StatusChip tone="neutral" label="Balance unconfirmed" />}
+              {i.isArchived && <StatusChip tone="neutral" label="Archived" />}
+              {i.old && <OldTag />}
+            </Box>
+          );
+        },
       },
     ],
     []
@@ -242,6 +256,9 @@ export default function InvoiceList() {
             includeInactive
           />
         </Box>
+        <Box sx={{ width: { xs: "100%", sm: 200 } }}>
+          <SelectField label="Goods" value={goods} onChange={(v) => setParam({ goods: v })} options={GOODS_FILTERS} />
+        </Box>
         <Box sx={{ width: { xs: "100%", sm: 190 } }}>
           <SelectField
             label="Archived"
@@ -270,7 +287,7 @@ export default function InvoiceList() {
             rowKey={(i) => i.invoiceId}
             loading={list.loading && !data}
             onRowClick={(i) => navigate(`/purchasing/invoices/${i.invoiceId}`)}
-            empty={q || vendorId || view ? "No invoices match. Clear the search or pick another view." : entry.open ? "No invoices yet. Add one with New invoice." : "No invoices yet. Invoices entered in the Invoice Tracker appear here."}
+            empty={q || vendorId || view || goods ? "No invoices match. Clear the search or filters, or pick another view." : entry.open ? "No invoices yet. Add one with New invoice." : "No invoices yet. Invoices entered in the Invoice Tracker appear here."}
           />
           <HiddenSearchLine count={data?.hiddenOld} oldData={data?.oldData} />
           {data && <Pager page={data.page} pageSize={data.pageSize} total={data.total} onPage={(p) => setParam({ page: p > 1 ? String(p) : "" })} />}

@@ -9,6 +9,7 @@
 // - Receiving the counted lines adds them to stock once; the line counted short is in Differences (R5-6).
 // - An item found later is added from the page and received without stock (R5-5).
 // - Lines of one SKU at two prices are labelled "line 1 of 2" (R5-3).
+// - Purchasing → Invoices shows Received, then Partly inbound or Inbound, as the goods move on; its Goods filter.
 // - No sideways scrolling on a phone-sized screen.
 // Vendors, invoices, products and amounts are invented.
 
@@ -93,6 +94,56 @@ after(async () => {
   if (stack) await stack.stop();
 });
 
+/** The status pills of one invoice in Purchasing → Invoices: [label, hover text]. */
+const invoicePills = async (number) => {
+  await page.goto(`${stack.appUrl}/purchasing/invoices`);
+  await page.waitFor(`[...document.querySelectorAll('table')].some((t) => t.innerText.includes(${js(number)}))`, { label: `${number} in the invoice list` });
+  return page.evaluate(`[...[...document.querySelectorAll('table tbody tr')].find((r) => r.innerText.includes(${js(number)})).querySelectorAll('td:last-child span')].map((s) => [s.textContent.trim(), s.title])`);
+};
+
+test("Invoices: an ordered invoice has no goods pill; one with a received date shows Received", async () => {
+  await admin.app("POST", "/invoice-tracker", {
+    vendorName: VENDOR,
+    invoiceNumber: "HLF-5002",
+    orderDate: "2026-12-02",
+    shipmentStatus: "order_placed",
+    itemCheckStatus: "not_checked",
+    items: [{ sku: CEDAR, quantity: 1, unitPrice: 20 }],
+    miscellaneousAmount: 0,
+    shippingAmount: 0,
+  });
+  const ordered = await invoicePills("HLF-5002");
+  assert.deepEqual(ordered.map((p) => p[0]), ["Unpaid"]);
+  const arrived = await invoicePills("HLF-5001");
+  assert.deepEqual(arrived.map((p) => p[0]), ["Unpaid", "Received"]);
+  assert.equal(arrived[1][1], "Received Dec 7, 2026. Not inbounded yet.");
+  await shot("invoices-received-pill");
+});
+
+/** Picks an option of the Goods filter by its value, waits for the list to answer, and returns the invoice numbers. */
+const goodsFilter = async (label, expected) => {
+  await P.select(page, "Goods", label);
+  await page.waitFor(`(() => { const t = [...document.querySelectorAll('table')].map((x) => x.innerText).join(' '); return ${js(expected)}.every((n) => t.includes(n)) && !['HLF-5001', 'HLF-5002'].filter((n) => !${js(expected)}.includes(n)).some((n) => t.includes(n)); })()`, { label: `"${label}" shows ${expected.join(", ") || "nothing"}` });
+  return page.evaluate("location.search");
+};
+
+test("Invoices: the Goods filter; Next due says why there is no date", async () => {
+  // Harbor Light has no terms on file, so nothing it is owed has a due date.
+  const due = await page.evaluate(`[...document.querySelectorAll('table tbody tr')].map((r) => r.querySelectorAll('td')[5].innerText.trim())`);
+  assert.deepEqual(due, ["No terms on file", "No terms on file"]);
+  assert.match(await goodsFilter("Not received yet", ["HLF-5002"]), /goods=not_received/);
+  await page.waitForText("1 invoice in this view");
+  assert.match(await goodsFilter("Received, to inbound", ["HLF-5001"]), /goods=to_inbound/);
+  await shot("invoices-goods-filter");
+  assert.match(await goodsFilter("Inbound", []), /goods=inbound/);
+  await page.waitForText("No invoices match. Clear the search or filters, or pick another view.");
+  // The filter is in the address, so a link or a refresh keeps it.
+  await page.goto(`${stack.appUrl}/purchasing/invoices?goods=not_received`);
+  await page.waitForText("HLF-5002");
+  assert.ok(!(await page.evaluate("document.body.innerText")).includes("HLF-5001"));
+  assert.doesNotMatch(await goodsFilter("All goods", ["HLF-5001", "HLF-5002"]), /goods=/);
+});
+
 test("the Receiving tab lists the invoice as ready; its page starts receiving with the stock choice; R5-3 labels", async () => {
   await page.goto(`${stack.appUrl}/purchasing/receiving`);
   await page.waitForText("Count what arrived against the invoice");
@@ -173,6 +224,13 @@ test("count short with a reason; verify all keeps it (R5-4); receive adds the st
   await shot("r5-received");
 });
 
+test("Invoices: once every line is counted and inbounded, Inbound takes the place of Received", async () => {
+  const pills = await invoicePills("HLF-5001");
+  assert.deepEqual(pills.map((p) => p[0]), ["Unpaid", "Inbound"]);
+  assert.equal(pills[1][1], "Every item is counted and inbounded. Received Dec 7, 2026.");
+  await shot("invoices-inbound-pill");
+});
+
 test("R5-6: Differences lists the line counted short", async () => {
   await page.goto(`${stack.appUrl}/purchasing/receiving/differences`);
   await page.waitForText("Received lines where what arrived differs from the invoice");
@@ -201,6 +259,11 @@ test("R5-5: an item found later is added from the page and received without stoc
   let v = await view();
   const amber = v.lines.find((l) => l.sku === AMBER);
   assert.deepEqual([amber.addedLater, amber.status, v.invoice.recordOnly, v.invoice.inboundStatus], [true, "not_counted", false, "partial"]);
+  // A line still to count: the invoice list says so.
+  assert.deepEqual((await invoicePills("HLF-5001")).map((p) => p[0]).slice(0, 2), ["Unpaid", "Partly inbound"]);
+  await shot("invoices-partly-inbound-pill");
+  await page.goto(`${stack.appUrl}/purchasing/receiving/${invoiceId}`);
+  await page.waitFor(`[...document.querySelectorAll('table')].some((t) => t.innerText.includes(${js(AMBER)}))`, { label: "the new line again" });
 
   await P.clickInRow(page, LINES, AMBER, "Count");
   await drawerHas("2 on the invoice");

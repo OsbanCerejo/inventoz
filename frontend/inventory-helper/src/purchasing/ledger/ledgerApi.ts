@@ -39,6 +39,8 @@ export type WhereMoneyGoes =
       leftCents: number;
     };
 
+export type GoodsFilter = "not_received" | "to_inbound" | "inbound";
+
 export interface InvoiceQuery {
   vendorId?: number | string;
   status?: string;
@@ -47,6 +49,8 @@ export interface InvoiceQuery {
   overdue?: "true";
   /** Release 5.2: only invoices whose totals are to check. */
   totals?: "to_check";
+  /** Where the goods are; to_inbound: received, and not all inbounded yet. */
+  goods?: GoodsFilter;
   sort?: string;
   direction?: "asc" | "desc";
   page?: number;

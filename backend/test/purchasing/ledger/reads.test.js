@@ -222,3 +222,47 @@ test("an invoice's page carries its vendor's code (stored, else derived), schedu
   await sequelize.query("UPDATE invoiceTrackerVendors SET vendorCode = 'RV-7' WHERE id = :v", { replacements: { v } });
   assert.equal((await ledger.query.invoiceSummary(inv)).vendorCode, "RV-7");
 });
+
+test("the invoice list by where the goods are: every invoice is in exactly one of the three", async () => {
+  const make = async (number, receivedDate, inboundStatus, extra = {}) => {
+    const id = await createInvoice(sequelize, { vendorId: v, number, receivedDate, totalCents: 1000, ...extra });
+    await sequelize.query("UPDATE invoiceTrackerInvoices SET inboundStatus = :inboundStatus WHERE id = :id", { replacements: { id, inboundStatus } });
+  };
+  await make("G-ORDERED", null, "pending");
+  await make("G-ARRIVED", "2026-12-02", "pending");
+  await make("G-PART", "2026-12-02", "partial");
+  await make("G-DONE", "2026-12-02", "done");
+  await make("G-DONE-NO-DATE", null, "done");
+  await make("G-PART-NO-DATE", null, "partial");
+  await make("G-ARCHIVED", "2026-12-02", "pending", { isArchived: true });
+  const numbers = async (filters) => (await ledger.query.listInvoices({ sort: "invoiceNumber", direction: "asc", ...filters })).items.map((i) => i.invoiceNumber);
+  assert.deepEqual(await numbers({ goods: "not_received" }), ["G-ORDERED"]);
+  assert.deepEqual(await numbers({ goods: "to_inbound" }), ["G-ARRIVED", "G-PART", "G-PART-NO-DATE"]);
+  assert.deepEqual(await numbers({ goods: "inbound" }), ["G-DONE", "G-DONE-NO-DATE"]);
+  assert.equal((await numbers({ goods: "" })).length, 6, "no filter: all that aren't archived");
+  // Together with the other filters, and in the totals above the list.
+  assert.deepEqual(await numbers({ goods: "to_inbound", archived: "only" }), ["G-ARCHIVED"]);
+  assert.deepEqual(await numbers({ goods: "to_inbound", q: "PART" }), ["G-PART", "G-PART-NO-DATE"]);
+  const page = await ledger.query.listInvoices({ goods: "to_inbound", pageSize: 2, page: 2 });
+  assert.deepEqual([page.total, page.items.length], [3, 1]);
+  for (const goods of ["nope", "toString", ["inbound", "to_inbound"]]) {
+    // eslint-disable-next-line no-await-in-loop
+    await assert.rejects(ledger.query.listInvoices({ goods }), (e) => e.status === 400 && e.code === "bad_filter");
+  }
+});
+
+test("the invoice list says why an open amount has no due date, and nothing once it has one or is paid", async () => {
+  const received = { schemaVersion: 1, type: "net", netDays: 30, basis: "received_date" };
+  const waiting = await scheduled(v, 10000, { override: received });
+  const dated = await scheduled(v, 10000, { override: { schemaVersion: 1, type: "net", netDays: 30, basis: "invoice_date" } });
+  const none = await scheduled(v, 10000);
+  const bare = await createInvoice(sequelize, { vendorId: v, totalCents: 700 });
+  const paid = await scheduled(v, 5000, { override: received });
+  await pay(5000, [{ invoiceId: paid, amountCents: 5000 }], { date: "2026-11-20" });
+  const by = new Map((await ledger.query.listInvoices({})).items.map((i) => [i.invoiceId, [i.status, i.nextDueDate, i.nextDueNote]]));
+  assert.deepEqual(by.get(waiting), ["unpaid", null, "Waiting for received date"]);
+  assert.deepEqual(by.get(dated), ["unpaid", "2026-12-01", null]);
+  assert.deepEqual(by.get(none), ["unpaid", null, "No terms on file"]);
+  assert.deepEqual(by.get(bare), ["not_scheduled", null, null]);
+  assert.deepEqual(by.get(paid), ["paid", null, null]);
+});
