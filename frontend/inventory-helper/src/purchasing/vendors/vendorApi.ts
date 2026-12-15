@@ -5,6 +5,7 @@ import type {
   ActivityPage,
   Address,
   Agreement,
+  AgreementEditResult,
   Alias,
   BankAccount,
   BankAuditRow,
@@ -64,6 +65,9 @@ export const vendorApi = {
 
   agreements: (id: number) => get<Agreement[]>(`${one(id)}/agreements`),
   addAgreement: (id: number, body: Record<string, unknown>) => post<{ agreement: Agreement }>(`${one(id)}/agreements`, body),
+  previewAgreementEdit: (id: number, agreementId: number, body: Record<string, unknown>) =>
+    post<AgreementEditResult>(`${one(id)}/agreements/${agreementId}/edit-preview`, body),
+  saveAgreementEdit: (id: number, agreementId: number, body: Record<string, unknown>) => put<AgreementEditResult>(`${one(id)}/agreements/${agreementId}`, body),
   cancelAgreement: (id: number, agreementId: number, reason: string) =>
     post<{ agreement: Agreement; restoredAgreementId: number | null }>(`${one(id)}/agreements/${agreementId}/cancel`, { reason }),
   effective: (id: number, onDate?: string) => get<Effective>(`${one(id)}/effective${qs({ onDate })}`),

@@ -2,11 +2,14 @@
 
 // Effective-dated vendor agreements (terms, credit facilities, ...) and credit confirmations.
 //
-// Agreements are never edited in place. A new terms or credit agreement supersedes the newest one of the same
-// kind: that row gets effectiveTo = the day before the new effectiveFrom and status "superseded"; nothing else on
-// it changes. A superseded row still governs the dates up to its effectiveTo, so "effective on date D" is:
+// A new terms or credit agreement supersedes the newest one of the same kind: that row gets effectiveTo = the day
+// before the new effectiveFrom and status "superseded"; nothing else on it changes. A superseded row still governs
+// the dates up to its effectiveTo, so "effective on date D" is:
 //   status IN ('active','superseded') AND effectiveFrom <= D AND (effectiveTo IS NULL OR effectiveTo >= D)
 // (cancelled rows never count). A future-dated agreement can be cancelled; its predecessor is then restored.
+// Dec 14 (the owner): the agreement in force today, or one that hasn't started, can also be edited in place, with a
+// reason; it then reads as if it always said that, and its old values stay in the history (vendor.agreement_edited).
+// Moving its start date moves the end of the agreement before it. Ended, replaced and cancelled ones stay as they are.
 
 const { httpError, withTransaction, recordEvent } = require("../shared/db");
 const { toDecimal } = require("../shared/money");
@@ -18,6 +21,26 @@ const KINDS = ["terms", "credit_facility", "rebate", "pricing", "other"];
 const SUPERSEDING_KINDS = new Set(["terms", "credit_facility"]);
 
 const conflict = (message, code, details) => Object.assign(httpError(409, message, code), { details });
+
+/** In force today or not started yet (ended, replaced and cancelled agreements stay as they are). */
+const isEditable = (row, today) => row.status !== "cancelled" && (!row.effectiveTo || row.effectiveTo >= today);
+
+/** The fields an edit can change, in the order they are reported. */
+const EDIT_FIELDS = ["effectiveFrom", "termsJson", "creditLimitCents", "exposureBasis", "creditLimitAction", "reviewOn", "expiresOn", "conditions", "documentId"];
+
+/** JSON with sorted keys, so stored terms (MySQL reorders JSON keys) compare equal to the same terms sent again. */
+const stable = (value) => {
+  if (Array.isArray(value)) return `[${value.map(stable).join(",")}]`;
+  if (value && typeof value === "object") {
+    return `{${Object.keys(value)
+      .sort()
+      .map((k) => `${JSON.stringify(k)}:${stable(value[k])}`)
+      .join(",")}}`;
+  }
+  return JSON.stringify(value === undefined ? null : value);
+};
+
+const KIND_TEXT = { terms: "terms", credit_facility: "credit" };
 
 /** "YYYY-MM-DD" from a string or a Date (a Date is read as its UTC calendar day). */
 const dayOf = (value, field = "onDate") => {
@@ -76,6 +99,7 @@ const createAgreementService = ({ sequelize }) => {
     return rows.map((r) => ({
       ...serialize(r),
       effectiveToday: r.status !== "cancelled" && r.effectiveFrom <= d && (!r.effectiveTo || r.effectiveTo >= d),
+      editable: isEditable(r, d),
     }));
   };
 
@@ -238,6 +262,173 @@ const createAgreementService = ({ sequelize }) => {
     });
   };
 
+  /** The stored agreement as the edit form sends it (cents, parsed terms), for comparing field by field. */
+  const editableValues = (row) => ({
+    effectiveFrom: row.effectiveFrom,
+    termsJson: row.kind === "terms" ? parseJson(row.termsJson) : null,
+    creditLimitCents: v.centsFromDb(row.creditLimit),
+    exposureBasis: row.exposureBasis,
+    creditLimitAction: row.creditLimitAction,
+    reviewOn: row.reviewOn,
+    expiresOn: row.expiresOn,
+    conditions: row.conditions,
+    documentId: row.documentId,
+  });
+
+  /**
+   * What an edit makes the agreement: each field sent replaces the stored one (null clears it), a field left out
+   * keeps its value, and the result is checked exactly like a new agreement. The kind can't change.
+   */
+  const parseEdit = (row, body) => {
+    const allowed = new Set([...EDIT_FIELDS, "kind", "reason", "requestId"]);
+    Object.keys(body || {}).forEach((k) => {
+      if (!allowed.has(k)) {
+        throw v.bad(k, k === "effectiveTo" ? "effectiveTo follows from the start date of the next agreement." : `Unknown field: ${k}.`, "unknown_field");
+      }
+    });
+    if (body.kind !== undefined && body.kind !== row.kind) {
+      throw v.bad("kind", "An agreement's kind can't change. Record a new agreement of the other kind instead.", "kind_fixed");
+    }
+    const stored = editableValues(row);
+    const pick = (k) => (body[k] === undefined ? stored[k] : body[k]);
+    const merged = {
+      kind: row.kind,
+      effectiveFrom: pick("effectiveFrom"),
+      reviewOn: pick("reviewOn"),
+      expiresOn: pick("expiresOn"),
+      conditions: pick("conditions"),
+      documentId: pick("documentId"),
+    };
+    if (row.kind === "terms") merged.termsJson = pick("termsJson");
+    if (row.kind === "credit_facility") {
+      merged.creditLimitCents = pick("creditLimitCents");
+      merged.exposureBasis = pick("exposureBasis");
+      merged.creditLimitAction = pick("creditLimitAction");
+    }
+    return parseCreate(merged);
+  };
+
+  /**
+   * Edits an agreement in place (Dec 14): the one in force today or one that hasn't started yet, with a reason of at
+   * least 5 characters. Refused when nothing changes. A new start date must stay after the start of the agreement of
+   * the same kind before it (whose end moves to the day before) and before the start of the next one. Runs in
+   * `transaction` when given (the caller then moves the invoices that follow it, all or nothing).
+   * Returns { agreement, before, changes: [{ field, from, to }], agreementIds, previousMoved }; agreementIds are the
+   * agreements whose dates or contents changed (the invoices that use them may follow).
+   */
+  const update = (vendorId, agreementId, body = {}, actor, { transaction: outer = null } = {}) => {
+    const reasonText = v.reason(body.reason);
+    const work = async (transaction) => {
+      const vendor = await lockVendor(sequelize, vendorId, transaction);
+      assertNotMerged(vendor);
+      const [rows] = await q("SELECT * FROM vendorAgreements WHERE id = :agreementId AND vendorId = :vendorId FOR UPDATE", { agreementId, vendorId: vendor.id }, transaction);
+      if (!rows.length) throw httpError(404, "Agreement not found.", "agreement_not_found");
+      const row = rows[0];
+      const d = await today(transaction);
+      if (row.status === "cancelled") throw conflict("A cancelled agreement can't be edited.", "agreement_cancelled");
+      if (!isEditable(row, d)) {
+        throw conflict("This agreement has ended. Only the one in force today, or one that hasn't started yet, can be edited.", "agreement_ended");
+      }
+      const input = parseEdit(row, body);
+      const before = editableValues(row);
+      const after = {
+        effectiveFrom: input.effectiveFrom,
+        termsJson: input.termsJson,
+        creditLimitCents: input.kind === "credit_facility" ? input.creditLimitCents : null,
+        exposureBasis: input.exposureBasis,
+        creditLimitAction: input.creditLimitAction,
+        reviewOn: input.reviewOn,
+        expiresOn: input.expiresOn,
+        conditions: input.conditions,
+        documentId: input.documentId,
+      };
+      const changes = EDIT_FIELDS.filter((f) => stable(before[f]) !== stable(after[f])).map((f) => ({ field: f, from: before[f], to: after[f] }));
+      if (!changes.length) throw httpError(400, "Nothing was changed.", "nothing_changed");
+      if (after.documentId !== before.documentId) await checkDocument(vendor.id, input.documentId, transaction);
+
+      let previousMoved = null;
+      if (after.effectiveFrom !== before.effectiveFrom && SUPERSEDING_KINDS.has(row.kind)) {
+        const [siblings] = await q(
+          `SELECT * FROM vendorAgreements WHERE vendorId = :vendorId AND kind = :kind AND status IN ('active','superseded') AND id <> :id
+            ORDER BY effectiveFrom, id FOR UPDATE`,
+          { vendorId: vendor.id, kind: row.kind, id: row.id },
+          transaction
+        );
+        const previous = siblings.filter((s) => s.effectiveFrom < row.effectiveFrom).pop() || null;
+        const next = siblings.find((s) => s.effectiveFrom > row.effectiveFrom) || null;
+        const what = KIND_TEXT[row.kind];
+        if (previous && after.effectiveFrom <= previous.effectiveFrom) {
+          throw conflict(
+            `The ${what} agreement before this one starts on ${previous.effectiveFrom}, so this one must start after that.`,
+            "agreement_date_conflict",
+            { previous: serialize(previous) }
+          );
+        }
+        if (next && after.effectiveFrom >= next.effectiveFrom) {
+          throw conflict(`The next ${what} agreement starts on ${next.effectiveFrom}, so this one must start before that.`, "agreement_date_conflict", {
+            next: serialize(next),
+          });
+        }
+        if (previous) {
+          const effectiveTo = v.addDays(after.effectiveFrom, -1);
+          await q("UPDATE vendorAgreements SET effectiveTo = :effectiveTo, updatedAt = NOW() WHERE id = :id", { effectiveTo, id: previous.id }, transaction);
+          await recordEvent(sequelize, transaction, {
+            userId: actor?.id,
+            action: "vendor.agreement_end_moved",
+            entityType: "vendor_agreement",
+            entityId: previous.id,
+            vendorId: vendor.id,
+            before: { effectiveTo: previous.effectiveTo },
+            after: { effectiveTo, becauseAgreementId: row.id },
+            reason: reasonText,
+          });
+          previousMoved = { agreementId: previous.id, effectiveToFrom: previous.effectiveTo, effectiveTo };
+        }
+      }
+
+      await q(
+        `UPDATE vendorAgreements SET effectiveFrom = :effectiveFrom, termsJson = :termsJson, creditLimit = :creditLimit, exposureBasis = :exposureBasis,
+                creditLimitAction = :creditLimitAction, reviewOn = :reviewOn, expiresOn = :expiresOn, conditions = :conditions,
+                documentId = :documentId, updatedAt = NOW()
+          WHERE id = :id`,
+        {
+          id: row.id,
+          effectiveFrom: input.effectiveFrom,
+          termsJson: input.termsJson ? JSON.stringify(input.termsJson) : null,
+          creditLimit: input.creditLimit,
+          exposureBasis: input.exposureBasis,
+          creditLimitAction: input.creditLimitAction,
+          reviewOn: input.reviewOn,
+          expiresOn: input.expiresOn,
+          conditions: input.conditions,
+          documentId: input.documentId,
+        },
+        transaction
+      );
+      const [[fresh]] = await q("SELECT * FROM vendorAgreements WHERE id = :id", { id: row.id }, transaction);
+      const agreement = serialize(fresh);
+      await recordEvent(sequelize, transaction, {
+        userId: actor?.id,
+        action: "vendor.agreement_edited",
+        entityType: "vendor_agreement",
+        entityId: row.id,
+        vendorId: vendor.id,
+        before: serialize(row),
+        after: { ...agreement, changed: changes.map((c) => c.field) },
+        reason: reasonText,
+      });
+      return {
+        agreement: { ...agreement, effectiveToday: fresh.effectiveFrom <= d && (!fresh.effectiveTo || fresh.effectiveTo >= d), editable: isEditable(fresh, d) },
+        before: serialize(row),
+        changes,
+        agreementIds: [row.id, ...(previousMoved ? [previousMoved.agreementId] : [])],
+        previousMoved,
+        reason: reasonText,
+      };
+    };
+    return outer ? work(outer) : withTransaction(sequelize, work);
+  };
+
   const effectiveRow = async (vendorId, kind, onDate, transaction) => {
     const [rows] = await q(
       `SELECT * FROM vendorAgreements
@@ -361,7 +552,7 @@ const createAgreementService = ({ sequelize }) => {
     return { items, latest: items[0] || null };
   };
 
-  return { list, create, cancel, getEffectiveTerms, getCreditFacility, addConfirmation, listConfirmations, getLastCreditConfirmation, KINDS };
+  return { list, create, cancel, update, getEffectiveTerms, getCreditFacility, addConfirmation, listConfirmations, getLastCreditConfirmation, KINDS };
 };
 
 module.exports = { createAgreementService, KINDS };

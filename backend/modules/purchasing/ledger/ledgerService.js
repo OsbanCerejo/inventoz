@@ -43,6 +43,7 @@ const {
 } = require("./core");
 const { planVendor } = require("./creditBucket");
 const { loadCreditLimitData, countedInvoiceIds } = require("./creditLimitData");
+const { planFollow, LEFT_ALONE } = require("./followTerms");
 
 // The credit limit decides what is due (docs/purchasing/build/CREDIT-BUCKET-PLAN.md, Part B). Every command remembers
 // the vendors it locked; before it commits, the rule runs for each of them (settleCreditLimit), so dates and oldest-first
@@ -1801,9 +1802,110 @@ const createLedgerService = (options) => {
       });
     });
 
+  /**
+   * A vendor's terms agreement edited (Dec 14, the owner's choice): every invoice still owing that uses the vendor's
+   * terms, and whose terms come from one of `agreementIds` (before or after the edit), follows the terms now in force
+   * on its order date (followTerms.js plans each one). Paid parts keep their dates; a schedule changed by hand and a
+   * hold on one line keep theirs too, and are listed with why. Archived invoices are left out. The credit-limit rule
+   * runs after it (every command does). Returns { moved, termsOnly, leftAlone }: [{ invoiceId, invoiceNumber, ... }].
+   */
+  const followVendorTerms = (input, actor) =>
+    command("followVendorTerms", input, actor, async (transaction, ctx) => {
+      const vendorId = idOf(input.vendorId, "vendorId");
+      if (!Array.isArray(input.agreementIds) || !input.agreementIds.length) throw httpError(400, "agreementIds must list the agreements that changed.", "bad_agreements");
+      const agreementIds = new Set(input.agreementIds.map((x) => idOf(x, "agreementIds")));
+      const reason = textOf(input.reason, 500, "Reason", { required: true, min: 3 });
+      await lockVendor(sequelize, transaction, vendorId);
+      const ids = (
+        await q(
+          `SELECT i.id FROM invoiceTrackerInvoices i JOIN invoiceTerms it ON it.invoiceId = i.id
+            WHERE i.vendorId = :vendorId AND i.isArchived = 0 AND it.source = 'vendor_default' ORDER BY i.id`,
+          { vendorId },
+          transaction
+        )
+      ).map((r) => r.id);
+      const out = { moved: [], termsOnly: [], leftAlone: [] };
+      if (!ids.length) return out;
+      const invoices = await lockInvoices(sequelize, transaction, ids);
+      const lines = await loadObligations(sequelize, transaction, ids, { lock: true });
+      const lineHoldIds = new Set((await loadActiveHolds(sequelize, transaction, ids)).filter((h) => h.obligationId).map((h) => h.obligationId));
+      const linesBy = new Map();
+      lines.forEach((l) => {
+        if (!linesBy.has(l.invoiceId)) linesBy.set(l.invoiceId, []);
+        linesBy.get(l.invoiceId).push(l);
+      });
+      const date = today();
+      for (const invoiceId of ids) {
+        const invoice = invoices.get(invoiceId);
+        // eslint-disable-next-line no-await-in-loop
+        const captured = await loadTerms(invoiceId, transaction, { lock: true });
+        // eslint-disable-next-line no-await-in-loop
+        const vt = invoice.orderDate ? await vendorTerms.getEffectiveTerms(sequelize, vendorId, invoice.orderDate, { transaction }) : null;
+        if (!agreementIds.has(captured.agreementId) && !(vt && agreementIds.has(vt.agreementId))) continue;
+        let newTerms = null;
+        let termsProblem = null;
+        if (vt) {
+          try {
+            newTerms = terms.validateTerms(vt.terms);
+          } catch (error) {
+            termsProblem = "bad_terms";
+          }
+        }
+        const plan = planFollow({ invoice, captured, lines: linesBy.get(invoiceId) || [], lineHoldIds, newTerms, newAgreementId: vt ? vt.agreementId : null, termsProblem });
+        const head = { invoiceId, invoiceNumber: invoice.invoiceNumber };
+        if (plan.status === "paid" || plan.status === "same") continue;
+        if (plan.status === "left") {
+          out.leftAlone.push({ ...head, why: plan.why, whyText: LEFT_ALONE[plan.why] });
+          continue;
+        }
+        const label = `${terms.describeTerms(captured.terms)} → ${terms.describeTerms(newTerms)}`;
+        const basisDate = terms.basisDateFor(invoice, newTerms).date;
+        // eslint-disable-next-line no-await-in-loop
+        await run(
+          `UPDATE invoiceTerms SET agreementId = :agreementId, termsJson = :termsJson, basisDate = :basisDate, updatedAt = CURRENT_TIMESTAMP(3)
+            WHERE invoiceId = :invoiceId`,
+          { invoiceId, agreementId: vt.agreementId, termsJson: JSON.stringify(newTerms), basisDate },
+          transaction
+        );
+        const detail = { previousAgreementId: captured.agreementId, agreementId: vt.agreementId, previousTerms: captured.terms, terms: newTerms };
+        if (plan.status === "terms_only") {
+          // eslint-disable-next-line no-await-in-loop
+          await event(transaction, ctx, {
+            action: "invoice.terms_followed",
+            entityType: "invoice",
+            entityId: invoiceId,
+            vendorId,
+            invoiceId,
+            before: { agreementId: captured.agreementId, terms: captured.terms },
+            after: { agreementId: vt.agreementId, terms: newTerms, datesChanged: false },
+            reason: `The vendor's terms were edited (${label}); its due dates stay the same: ${reason}`.slice(0, 500),
+          });
+          out.termsOnly.push(head);
+          continue;
+        }
+        const open = (linesBy.get(invoiceId) || []).filter((l) => l.openCents > 0);
+        // eslint-disable-next-line no-await-in-loop
+        const last = await lastScheduleDate(invoice, transaction);
+        // eslint-disable-next-line no-await-in-loop
+        const change = await replaceLines(transaction, ctx, {
+          invoice,
+          affected: open,
+          newRows: plan.rows,
+          cause: "agreement_edited",
+          effectiveOn: date > last ? date : last,
+          reason: `The vendor's terms were edited (${label}): ${reason}`.slice(0, 500),
+          totalCents: plan.scheduledCents,
+          extra: detail,
+        });
+        out.moved.push({ ...head, version: change.version });
+      }
+      return out;
+    });
+
   return {
     recordPayment,
     applyCreditRule,
+    followVendorTerms,
     whereMoneyGoes,
     recordCredit,
     allocate,

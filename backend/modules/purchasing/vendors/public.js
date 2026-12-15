@@ -31,6 +31,15 @@ const createVendorQueries = ({ sequelize }) => {
   };
 };
 
+/**
+ * Dec 14: edits an agreement in place, inside the caller's transaction when one is given (the ledger's agreement edit
+ * moves the invoices that follow it in the same transaction). See agreementService.update.
+ */
+const createAgreementWriter = ({ sequelize }) => {
+  const s = createVendorServices({ sequelize });
+  return { update: (...args) => s.agreements.update(...args) };
+};
+
 let defaultQueries = null;
 const queries = () => {
   if (!defaultQueries) {
@@ -42,6 +51,7 @@ const queries = () => {
 
 module.exports = {
   createVendorQueries,
+  createAgreementWriter,
   assertVendorUsable: (...args) => queries().assertVendorUsable(...args),
   getEffectiveTerms: (...args) => queries().getEffectiveTerms(...args),
   getCreditFacility: (...args) => queries().getCreditFacility(...args),

@@ -15,7 +15,7 @@ const { ADDRESS_TYPES } = require("./addressService");
 const { KINDS } = require("./agreementService");
 const { TERM_TYPES, BASES } = require("./terms");
 
-const createVendorsRouter = ({ featureFlags, sequelize, oldData = null, onCreditFacilityChanged = null }) => {
+const createVendorsRouter = ({ featureFlags, sequelize, oldData = null, onCreditFacilityChanged = null, agreementEdit = null }) => {
   const router = express.Router();
   const s = createVendorServices({ sequelize, oldData });
 
@@ -126,6 +126,16 @@ const createVendorsRouter = ({ featureFlags, sequelize, oldData = null, onCredit
     write(),
     handle(async (req) => afterCredit(vid(req), await s.agreements.create(vid(req), req.body || {}, req.user), req.user), 201)
   );
+  // Dec 14: editing the agreement in force today, or one that hasn't started, in place. The preview does the whole edit
+  // (the agreement, the invoices that follow its terms, the credit-limit rule) and rolls it back, so it shows what saving does.
+  const editAgreement = (dryRun) =>
+    handle(async (req) => {
+      if (!agreementEdit) throw Object.assign(new Error("Editing agreements isn't available here."), { status: 503, code: "agreement_edit_unavailable" });
+      const run = dryRun ? agreementEdit.preview : agreementEdit.save;
+      return run(vid(req), v.id(req.params.agreementId, "Agreement"), req.body || {}, req.user);
+    });
+  router.post("/:id/agreements/:agreementId/edit-preview", write(), editAgreement(true));
+  router.put("/:id/agreements/:agreementId", write(), editAgreement(false));
   router.post(
     "/:id/agreements/:agreementId/cancel",
     write(),

@@ -13,6 +13,7 @@
 // - createCreditsOpening({ sequelize }): opening credits, refunds and holds (Release 3): plan, apply, verify.
 // - createCreditLimitSwitch({ sequelize }): the switch "Credit limit decides what is due" (Release 5.5 Part B):
 //   describe, set, runAll (the nightly run), afterFacilityChange.
+// - createAgreementEdit({ sequelize }): editing a vendor agreement in place (Dec 14): preview, save.
 
 const { createLedgerService } = require("./ledgerService");
 const { createLedgerQueries, projectLegacy } = require("./queries");
@@ -25,6 +26,7 @@ const { createNightlyAlert } = require("./controlAlerts");
 const { createAuthorityRegistry } = require("../flags/authorityRegistry");
 const { todayNY } = require("./dates");
 const creditLimitSwitch = require("./creditLimitSwitch");
+const agreementEdit = require("./agreementEdit");
 
 const createLedger = ({ sequelize, authority = null, today, faults = null, clock = null }) => {
   const service = createLedgerService({ sequelize, authority, faults, ...(today ? { today } : {}), ...(clock ? { clock } : {}) });
@@ -84,4 +86,31 @@ const createPaymentMove = ({ sequelize, today = () => todayNY(), clock = null } 
 const createCreditLimitSwitch = ({ sequelize, today = () => todayNY(), log = console, ledger = null } = {}) =>
   creditLimitSwitch.createCreditLimitSwitch({ sequelize, ledger: ledger || createLedger({ sequelize, authority: createAuthorityRegistry({ sequelize }), today }), today, log });
 
-module.exports = { createLedger, PurchasingQuery, projectLegacy, buildLegacyReport, validateTerms, describeTerms, createPaymentMove, createCreditsOpening, createControlRuns, createNightlyAlert, createCreditLimitSwitch };
+/**
+ * Editing a vendor agreement in place (Dec 14): the agreement, the invoices that follow its terms and the credit-limit
+ * rule in one transaction; preview does the same and rolls it back.
+ */
+const createAgreementEdit = ({ sequelize, today = null, ledger = null } = {}) => {
+  // eslint-disable-next-line global-require
+  const { createAgreementWriter } = require("../vendors/public");
+  return agreementEdit.createAgreementEdit({
+    sequelize,
+    ledger: ledger || createLedger({ sequelize, authority: createAuthorityRegistry({ sequelize }), ...(today ? { today } : {}) }),
+    agreements: createAgreementWriter({ sequelize }),
+  });
+};
+
+module.exports = {
+  createLedger,
+  PurchasingQuery,
+  projectLegacy,
+  buildLegacyReport,
+  validateTerms,
+  describeTerms,
+  createPaymentMove,
+  createCreditsOpening,
+  createControlRuns,
+  createNightlyAlert,
+  createCreditLimitSwitch,
+  createAgreementEdit,
+};

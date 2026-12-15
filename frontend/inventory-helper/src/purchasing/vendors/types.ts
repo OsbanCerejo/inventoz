@@ -194,6 +194,29 @@ export interface Agreement {
   createdBy: number | null;
   createdAt: string | null;
   effectiveToday?: boolean;
+  /** In force today or not started yet: it can be edited in place (Dec 14). */
+  editable?: boolean;
+}
+
+/** One open line of an invoice, before or after an agreement edit. */
+export interface AgreementEditLine {
+  dueDate: string | null;
+  amountCents: number;
+  /** The credit-limit rule made it due on the order date. */
+  overLimit: boolean;
+}
+
+/** What editing an agreement does (the preview) or did (the save). */
+export interface AgreementEditResult {
+  preview: boolean;
+  agreement: Agreement;
+  before: Agreement;
+  changes: { field: string; from: unknown; to: unknown }[];
+  previousMoved: { agreementId: number; effectiveToFrom: string | null; effectiveTo: string } | null;
+  invoices: { invoiceId: number; invoiceNumber: string; orderDate: string | null; before: AgreementEditLine[]; after: AgreementEditLine[] }[];
+  leftAlone: { invoiceId: number; invoiceNumber: string; why: string; whyText: string }[];
+  termsOnly: { invoiceId: number; invoiceNumber: string }[];
+  creditLimit: { ruleOn: boolean; limitCents: number | null } | null;
 }
 
 export interface CreditConfirmation {

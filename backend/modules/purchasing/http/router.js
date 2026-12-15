@@ -15,7 +15,7 @@ const { createCorrectionsRouter } = require("../corrections/router");
 const fieldCipher = require("../../../core/crypto/fieldCipher");
 const { createOldDataSetting, describeScope } = require("../flags/oldDataSetting");
 const { createCreditBucketPreview } = require("../ledger/creditBucketPreview");
-const { createLedger, createCreditLimitSwitch } = require("../ledger/public");
+const { createLedger, createCreditLimitSwitch, createAgreementEdit } = require("../ledger/public");
 
 const createRouter = ({ featureFlags, authority, sequelize, invoices = null, oldData = createOldDataSetting({ sequelize }) }) => {
   const router = express.Router();
@@ -131,7 +131,10 @@ const createRouter = ({ featureFlags, authority, sequelize, invoices = null, old
   };
 
   // Work-package routers. Each checks its own flag area and permissions on every route (shared/access.js).
-  const deps = { featureFlags, authority, sequelize, oldData, onCreditFacilityChanged };
+  // Dec 14: editing an agreement in place moves the invoices that follow it and runs the credit-limit rule, all or nothing.
+  const agreementEdit = createAgreementEdit({ sequelize, ledger: createLedger({ sequelize, authority }) });
+
+  const deps = { featureFlags, authority, sequelize, oldData, onCreditFacilityChanged, agreementEdit };
   router.use("/vendors", createVendorsRouter(deps));
   router.use("/documents", createDocumentsRouter(deps));
   router.use("/receiving", createReceivingRouter(deps));

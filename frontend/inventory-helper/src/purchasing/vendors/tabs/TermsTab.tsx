@@ -1,5 +1,6 @@
-// Terms and credit: what is in force today, the dated agreement history (never edited in place), and what the
-// vendor last confirmed as available credit, with its age. Credit used comes from the ledger (R2.2).
+// Terms and credit: what is in force today, the dated agreement history, and what the vendor last confirmed as
+// available credit, with its age. Credit used comes from the ledger (R2.2). Dec 14: the agreement in force today, or one
+// that hasn't started, can be edited in place (the invoices that use its terms follow; the drawer shows them first).
 import { useCallback, useState } from "react";
 import { Alert, Box, Button, Typography } from "@mui/material";
 import AddIcon from "@mui/icons-material/Add";
@@ -19,7 +20,7 @@ import { AgreementDrawer } from "../drawers/AgreementDrawer";
 import { usePurchasingAccess } from "../../context";
 import { ledgerApi } from "../../ledger/ledgerApi";
 import type { VendorTabProps } from "../VendorDetail";
-import type { Agreement, CreditConfirmation } from "../types";
+import type { Agreement, AgreementEditResult, CreditConfirmation } from "../types";
 
 const agreementSummary = (a: Agreement): string => {
   if (a.kind === "terms") return termsText(a.terms);
@@ -36,7 +37,10 @@ export function TermsTab({ vendor, canEdit, onTermsChanged }: VendorTabProps & {
   const agreements = useLoad(agreementsLoader);
   const confirmationsLoader = useCallback(() => vendorApi.confirmations(vendor.id), [vendor.id]);
   const confirmations = useLoad(confirmationsLoader);
-  const [open, setOpen] = useState<null | "agreement" | "confirmation" | { cancel: Agreement }>(null);
+  const [open, setOpen] = useState<null | "agreement" | "confirmation" | { cancel: Agreement } | { edit: Agreement }>(null);
+  const [edited, setEdited] = useState<AgreementEditResult | null>(null);
+  const cancelling = open !== null && typeof open === "object" && "cancel" in open ? open.cancel : null;
+  const editingAgreement = open !== null && typeof open === "object" && "edit" in open ? open.edit : null;
   const access = usePurchasingAccess();
   const balanceLoader = useCallback(() => ledgerApi.vendorBalance(vendor.id), [vendor.id]);
   const balance = useLoad(access.read("payments") ? balanceLoader : null);
@@ -85,10 +89,19 @@ export function TermsTab({ vendor, canEdit, onTermsChanged }: VendorTabProps & {
       key: "act",
       label: "",
       render: (a) =>
-        canEdit && a.status === "active" && a.effectiveFrom > today ? (
-          <Button size="small" color="error" onClick={() => setOpen({ cancel: a })}>
-            Cancel
-          </Button>
+        canEdit ? (
+          <Box sx={{ display: "flex", gap: 0.5, justifyContent: "flex-end", whiteSpace: "nowrap" }}>
+            {(a.editable ?? (a.status !== "cancelled" && (!a.effectiveTo || a.effectiveTo >= today))) && (
+              <Button size="small" onClick={() => setOpen({ edit: a })}>
+                Edit
+              </Button>
+            )}
+            {a.status === "active" && a.effectiveFrom > today && (
+              <Button size="small" color="error" onClick={() => setOpen({ cancel: a })}>
+                Cancel
+              </Button>
+            )}
+          </Box>
         ) : null,
     },
   ];
@@ -159,7 +172,7 @@ export function TermsTab({ vendor, canEdit, onTermsChanged }: VendorTabProps & {
 
       <Panel
         title="Agreement history"
-        subtitle="Agreements are never edited. A new one replaces the current one of the same kind from its start date."
+        subtitle="Edit fixes an agreement as if it always said that. A new agreement replaces the current one of the same kind from its start date."
         flush
         actions={
           canEdit && (
@@ -170,6 +183,17 @@ export function TermsTab({ vendor, canEdit, onTermsChanged }: VendorTabProps & {
         }
       >
         <Box sx={{ p: 1.5 }}>
+          {edited && (
+            <Alert severity="success" sx={{ mb: 1.5 }} onClose={() => setEdited(null)} data-testid="agreement-edited">
+              Agreement saved.{" "}
+              {edited.invoices.length
+                ? `${edited.invoices.length} invoice${edited.invoices.length === 1 ? "" : "s"} got new due dates.`
+                : edited.agreement.kind === "terms" || edited.agreement.kind === "credit_facility"
+                  ? "No invoice's due dates changed."
+                  : ""}
+              {edited.leftAlone.length ? ` ${edited.leftAlone.length} kept ${edited.leftAlone.length === 1 ? "its" : "their"} dates.` : ""}
+            </Alert>
+          )}
           {agreements.error && <ErrorState error={agreements.error} onRetry={agreements.reload} title="Agreements could not be loaded." />}
           {!(agreements.error && !agreements.data) && (
             <DataTable
@@ -214,6 +238,7 @@ export function TermsTab({ vendor, canEdit, onTermsChanged }: VendorTabProps & {
       </Panel>
 
       <AgreementDrawer open={open === "agreement"} vendorId={vendor.id} onClose={() => setOpen(null)} onSaved={changed} />
+      <AgreementDrawer open={editingAgreement !== null} vendorId={vendor.id} editing={editingAgreement} onClose={() => setOpen(null)} onSaved={changed} onEdited={setEdited} />
       <ConfirmationDrawer
         open={open === "confirmation"}
         vendorId={vendor.id}
@@ -224,16 +249,16 @@ export function TermsTab({ vendor, canEdit, onTermsChanged }: VendorTabProps & {
         }}
       />
       <ActionDrawer
-        open={typeof open === "object" && open !== null}
+        open={cancelling !== null}
         title="Cancel agreement"
-        subtitle={typeof open === "object" && open !== null ? `${AGREEMENT_KIND_LABELS[open.cancel.kind]} starting ${formatDate(open.cancel.effectiveFrom)}` : undefined}
+        subtitle={cancelling ? `${AGREEMENT_KIND_LABELS[cancelling.kind]} starting ${formatDate(cancelling.effectiveFrom)}` : undefined}
         description="Only agreements that haven't started can be cancelled. The agreement it would have replaced stays in force."
         confirmLabel="Cancel agreement"
         danger
         onClose={() => setOpen(null)}
         onConfirm={async (reason) => {
-          if (typeof open === "object" && open !== null) {
-            await vendorApi.cancelAgreement(vendor.id, open.cancel.id, reason);
+          if (cancelling) {
+            await vendorApi.cancelAgreement(vendor.id, cancelling.id, reason);
             changed();
           }
         }}
