@@ -109,6 +109,19 @@ const MFA_MESSAGES = {
 };
 
 /**
+ * The check itself failed (the database couldn't be asked): refused, but not as "not signed in". The screens sign a
+ * person out on a 401, so a database hiccup of a few seconds would send everyone back to the login page. A wrong,
+ * expired or ended sign-in never comes here: authenticate() answers null for those, and that stays a 401.
+ */
+const checkFailed = (res, error) => {
+  console.error('Sign-in check failed:', error && error.message);
+  return res.status(503).json({
+    error: "Your sign-in couldn't be checked just now. Try again in a moment.",
+    code: 'auth_check_failed',
+  });
+};
+
+/**
  * Signed in, and, where two-step sign-in applies to this person, confirmed in this session. Until then every route
  * answers 403 { code: "mfa_required" } except the two-step routes themselves (authAllowingPendingMfa).
  */
@@ -128,7 +141,7 @@ const auth = async (req, res, next) => {
     if (!(await applySwitch(req, res))) return undefined;
     return next();
   } catch (error) {
-    return res.status(401).json({ error: 'Please authenticate.' });
+    return checkFailed(res, error);
   }
 };
 
@@ -141,7 +154,7 @@ const authAllowingPendingMfa = async (req, res, next) => {
     if (!(await applySwitch(req, res))) return undefined;
     return next();
   } catch (error) {
-    return res.status(401).json({ error: 'Please authenticate.' });
+    return checkFailed(res, error);
   }
 };
 

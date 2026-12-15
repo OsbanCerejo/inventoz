@@ -20,6 +20,11 @@ const securityHistoryCheckCron = require("./cron/securityHistoryCheck");
 const tiktokAnalyticsSummary = require("./Services/TikTokAnalyticsSummary");
 const { aggregateSalesSummary } = require("./cron/salesSummary");
 const path = require("path");
+const { installAsyncErrors, answerAsyncErrors } = require("./core/http/asyncErrors");
+const { zipAnswers } = require("./core/http/zipAnswers");
+
+// A request that fails unexpectedly answers "try again" instead of stopping the server (core/http/asyncErrors.js).
+installAsyncErrors();
 
 app.use(express.json({ limit: '5mb' }));
 
@@ -62,6 +67,9 @@ const corsOptions = {
 
 app.use(cors(corsOptions));
 app.options('*', cors(corsOptions));
+
+// JSON answers go out zipped to browsers that accept it. ZIP_ANSWERS=off turns it off (core/http/zipAnswers.js).
+app.use(zipAnswers());
 
 // Permissions redesign, checkpoints 2 and 3: the new access rules. Shadow mode watches each finished request and
 // counts where the new rules would answer differently (off until the owner turns it on; it never changes an answer).
@@ -239,6 +247,9 @@ app.get('/test-cors', (req, res) => {
     origin: req.headers.origin
   });
 });
+
+// After the last route: answers requests that failed unexpectedly (see installAsyncErrors above).
+app.use(answerAsyncErrors);
 
 // Start server even if database connection fails
 const startServer = () => {

@@ -13,6 +13,7 @@ const {
 } = require("../models");
 const { auth } = require("../middleware/auth");
 const { checkPermission } = require("../middleware/permissions");
+const { passAsyncErrors } = require("../core/http/asyncErrors");
 
 const router = express.Router();
 const SALES_INVOICE_UPLOAD_DIR = path.join(__dirname, "../uploads/sales-invoices");
@@ -626,8 +627,8 @@ router.post(
   "/:id/invoice-attachment",
   auth,
   checkPermission("sales", "edit"),
-  (req, res) => {
-    salesInvoiceUpload.single("file")(req, res, async (uploadError) => {
+  (req, res, next) => {
+    salesInvoiceUpload.single("file")(req, res, passAsyncErrors(req, next, async (uploadError) => {
       const uploadedPath = req.file?.path || null;
       if (uploadError) {
         console.error("Error uploading sales invoice attachment:", uploadError);
@@ -685,7 +686,7 @@ router.post(
         console.error("Error saving sales invoice attachment:", error);
         return res.status(error.status || 500).json({ error: error.message || "Failed to save invoice attachment" });
       }
-    });
+    }));
   }
 );
 

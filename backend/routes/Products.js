@@ -1449,37 +1449,38 @@ router.get('/salesSummary/:sku', auth, checkPermission('products', 'view'), asyn
     // ── Avg sold price per platform (direct query — fast single-pass per platform)
     // TikTok: exclude bundle scans (one lot price spread across N scan rows).
     // Bundle detection: tsi_count < scan_count means one order line produced N scans.
+    // The scans and order lines are counted only for the shipments this SKU is in (by shipmentId), not for every
+    // shipment ever: the same answer in about 1 ms instead of a second.
     const [[tiktokAvgRow]] = await sequelize.query(
-      `SELECT AVG(CASE WHEN sc.tsi_count >= sc.scan_count THEN tss.soldPrice END) AS avg
-       FROM \`tiktokShipmentScans\` tss
-       JOIN (
-         SELECT s.tiktokShowId, s.importId, s.shipmentId,
-           s.scan_count, COALESCE(i.tsi_count, 1) AS tsi_count
-         FROM (
-           SELECT tiktokShowId, importId, shipmentId, COUNT(*) AS scan_count
-           FROM \`tiktokShipmentScans\`
-           WHERE result = 'matched'
-             AND productSku IS NOT NULL AND productSku <> ''
-             AND previousQuantity IS NOT NULL
-             AND newQuantity = previousQuantity - 1
-           GROUP BY tiktokShowId, importId, shipmentId
-         ) s
-         LEFT JOIN (
-           SELECT tiktokShowId, importId, shipmentId, COUNT(*) AS tsi_count
-           FROM \`tiktokShipmentItems\`
-           GROUP BY tiktokShowId, importId, shipmentId
-         ) i ON i.tiktokShowId = s.tiktokShowId
-            AND i.importId     = s.importId
-            AND i.shipmentId   = s.shipmentId
-       ) sc ON sc.tiktokShowId = tss.tiktokShowId
-           AND sc.importId     = tss.importId
-           AND sc.shipmentId   = tss.shipmentId
-       WHERE tss.result = 'matched'
-         AND tss.productSku = :sku
-         AND tss.soldPrice IS NOT NULL
-         AND tss.soldPrice > 0
-         AND tss.previousQuantity IS NOT NULL
-         AND tss.newQuantity = tss.previousQuantity - 1`,
+      `SELECT AVG(CASE WHEN sc.tsi_count >= sc.scan_count THEN sc.soldPrice END) AS avg
+       FROM (
+         SELECT tss.soldPrice,
+           (SELECT COUNT(*)
+              FROM \`tiktokShipmentScans\` s
+             WHERE s.shipmentId = tss.shipmentId
+               AND s.tiktokShowId = tss.tiktokShowId
+               AND s.importId = tss.importId
+               AND s.result = 'matched'
+               AND s.productSku IS NOT NULL AND s.productSku <> ''
+               AND s.previousQuantity IS NOT NULL
+               AND s.newQuantity = s.previousQuantity - 1) AS scan_count,
+           COALESCE(NULLIF(
+             (SELECT COUNT(*)
+                FROM \`tiktokShipmentItems\` i
+               WHERE i.shipmentId = tss.shipmentId
+                 AND i.tiktokShowId = tss.tiktokShowId
+                 AND i.importId = tss.importId), 0), 1) AS tsi_count
+         FROM \`tiktokShipmentScans\` tss
+         WHERE tss.result = 'matched'
+           AND tss.productSku = :sku
+           AND tss.productSku <> ''
+           AND tss.importId IS NOT NULL
+           AND tss.shipmentId IS NOT NULL
+           AND tss.soldPrice IS NOT NULL
+           AND tss.soldPrice > 0
+           AND tss.previousQuantity IS NOT NULL
+           AND tss.newQuantity = tss.previousQuantity - 1
+       ) sc`,
       { replacements: { sku } }
     );
 

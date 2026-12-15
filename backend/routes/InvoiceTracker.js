@@ -20,6 +20,7 @@ const {
 } = require("../Services/InvoiceTrackerPaymentReminderService");
 const { auth } = require("../middleware/auth");
 const { checkPermission } = require("../middleware/permissions");
+const { passAsyncErrors } = require("../core/http/asyncErrors");
 
 const router = express.Router();
 
@@ -824,8 +825,8 @@ router.post(
   auth,
   checkPermission("invoiceTracker", "edit"),
   filesInPurchasing("proof.add"),
-  (req, res) => {
-    paymentProofUpload.single("file")(req, res, async (uploadError) => {
+  (req, res, next) => {
+    paymentProofUpload.single("file")(req, res, passAsyncErrors(req, next, async (uploadError) => {
       const uploadedPath = req.file?.path || null;
       if (uploadError) {
         console.error("Error uploading payment proof:", uploadError);
@@ -882,7 +883,7 @@ router.post(
         console.error("Error saving payment proof image:", error);
         return res.status(error.status || 500).json({ error: error.message || "Failed to save payment proof image" });
       }
-    });
+    }));
   }
 );
 
@@ -960,8 +961,8 @@ router.get("/:id/payment-proofs/:proofId", auth, checkPermission("invoiceTracker
   }
 });
 
-router.post("/:id/payment-proofs", auth, checkPermission("invoiceTracker", "edit"), filesInPurchasing("proofs.add"), (req, res) => {
-  paymentProofUpload.array("files")(req, res, async (uploadError) => {
+router.post("/:id/payment-proofs", auth, checkPermission("invoiceTracker", "edit"), filesInPurchasing("proofs.add"), (req, res, next) => {
+  paymentProofUpload.array("files")(req, res, passAsyncErrors(req, next, async (uploadError) => {
     const uploadedPaths = Array.isArray(req.files) ? req.files.map((file) => file.path).filter(Boolean) : [];
     if (uploadError) {
       console.error("Error uploading payment proofs:", uploadError);
@@ -1021,7 +1022,7 @@ router.post("/:id/payment-proofs", auth, checkPermission("invoiceTracker", "edit
       console.error("Error saving invoice tracker payment proofs:", error);
       return res.status(error.status || 500).json({ error: error.message || "Failed to save payment proofs" });
     }
-  });
+  }));
 });
 
 router.delete("/:id/payment-proofs/:proofId", auth, checkPermission("invoiceTracker", "edit"), filesInPurchasing("proof.delete"), async (req, res) => {
@@ -1104,8 +1105,8 @@ router.post(
   auth,
   checkPermission("invoiceTracker", "edit"),
   filesInPurchasing("attachment.put"),
-  (req, res) => {
-    invoiceAttachmentUpload.single("file")(req, res, async (uploadError) => {
+  (req, res, next) => {
+    invoiceAttachmentUpload.single("file")(req, res, passAsyncErrors(req, next, async (uploadError) => {
       const uploadedPath = req.file?.path || null;
       if (uploadError) {
         console.error("Error uploading invoice attachment:", uploadError);
@@ -1163,7 +1164,7 @@ router.post(
         console.error("Error saving invoice attachment:", error);
         return res.status(error.status || 500).json({ error: error.message || "Failed to save invoice attachment" });
       }
-    });
+    }));
   }
 );
 
