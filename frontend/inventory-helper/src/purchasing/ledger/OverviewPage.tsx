@@ -11,7 +11,7 @@ import { ErrorState, LoadingState } from "../shared/states";
 import { Panel, SectionHeader } from "../shared/Panel";
 import { formatDate } from "../shared/dates";
 import { ledgerApi } from "./ledgerApi";
-import { BUCKETS, BUCKET_LABELS } from "./format";
+import { BUCKETS, BUCKET_LABELS, limitStatus } from "./format";
 import { NightlyLine } from "./NightlyChecks";
 import type { DueBucket, VendorBalance } from "./types";
 
@@ -55,20 +55,21 @@ export default function OverviewPage() {
       {
         key: "limit",
         label: "Credit used",
-        render: (v) =>
-          v.creditLimitCents === null ? (
-            "—"
-          ) : (
+        render: (v) => {
+          if (v.creditLimitCents === null) return "—";
+          const status = limitStatus(v);
+          return (
             <Box sx={{ whiteSpace: "nowrap" }}>
               {v.utilizationPct}% of {formatCents(v.creditLimitCents)}{" "}
-              {v.over ? <StatusChip tone="bad" label="Over limit" /> : v.warn ? <StatusChip tone="warn" label="Near limit" /> : null}
+              {status && <StatusChip tone={status.tone} label={status.label} />}
               {(v.overLimitCents ?? 0) > 0 && (
                 <Typography variant="caption" sx={{ display: "block", color: tokens.tone.bad.fg }}>
                   Over limit, due now: {formatCents(v.overLimitCents ?? 0)}
                 </Typography>
               )}
             </Box>
-          ),
+          );
+        },
         sortValue: (v) => v.utilizationPct,
       },
       { key: "next", label: "Next due", render: (v) => (v.nextDue ? <Box sx={{ whiteSpace: "nowrap" }}>{formatDate(v.nextDue.dueDate)}</Box> : "—"), sortValue: (v) => v.nextDue?.dueDate ?? null },

@@ -133,6 +133,18 @@ test("a payment put on invoice 2 goes oldest first, and the form says where", as
   assert.deepEqual(await openLines(ids.i2), [["2027-01-08", 50000, "terms"]]);
 });
 
+test("exactly at the limit: the Overview and the vendor's tabs say At limit, not near", async () => {
+  await page.goto(`${stack.appUrl}/purchasing`);
+  await page.waitForText("100% of $50,000.00");
+  await page.waitForText("At limit");
+  assert.equal(await page.evaluate("document.body.innerText.includes('Near limit')"), false);
+  await P.shot(page, "credit-at-limit");
+  await page.goto(`${stack.appUrl}/purchasing/vendors/${ids.abc}/financial`);
+  await page.waitForText("At the credit limit: no credit is left.");
+  await page.goto(`${stack.appUrl}/purchasing/vendors/${ids.abc}/terms`);
+  await page.waitForText("100% of the limit");
+});
+
 test("this invoice only (vendor asked): a reason is required and the money stays on invoice 2", async () => {
   await page.goto(`${stack.appUrl}/purchasing/invoices/${ids.i2}`);
   await page.waitForText("Pay this invoice"); // the page loads its data after opening

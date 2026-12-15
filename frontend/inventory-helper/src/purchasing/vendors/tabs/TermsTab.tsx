@@ -20,6 +20,7 @@ import { AgreementDrawer } from "../drawers/AgreementDrawer";
 import { DeleteAgreementDrawer } from "../drawers/DeleteAgreementDrawer";
 import { usePurchasingAccess } from "../../context";
 import { ledgerApi } from "../../ledger/ledgerApi";
+import { limitStatus } from "../../ledger/format";
 import type { VendorTabProps } from "../VendorDetail";
 import type { Agreement, AgreementEffects, CreditConfirmation } from "../types";
 
@@ -38,6 +39,7 @@ export function TermsTab({ vendor, canEdit, onTermsChanged }: VendorTabProps & {
   const balanceLoader = useCallback(() => ledgerApi.vendorBalance(vendor.id), [vendor.id]);
   const balance = useLoad(access.read("payments") ? balanceLoader : null);
   const used = balance.data;
+  const limitTone = used ? limitStatus(used)?.tone : undefined;
 
   const changed = () => {
     effective.reload();
@@ -139,9 +141,9 @@ export function TermsTab({ vendor, canEdit, onTermsChanged }: VendorTabProps & {
                     label="Credit used"
                     value={formatCents(used.exposureCents)}
                     note={`${used.utilizationPct}% of the limit, ${used.exposureBasis === "gross" ? "gross" : "net of unused credits"}`}
-                    tone={used.over ? "bad" : used.warn ? "warn" : undefined}
+                    tone={limitTone}
                   />
-                  <KpiTile label="Still available" value={used.availableCents === null ? "—" : formatCents(used.availableCents)} note="Limit minus credit used" tone={used.over ? "bad" : undefined} />
+                  <KpiTile label="Still available" value={used.availableCents === null ? "—" : formatCents(used.availableCents)} note="Limit minus credit used" tone={limitTone === "bad" ? "bad" : undefined} />
                   {/* Release 5.5 Part B: what the credit-limit rule made due on order dates. */}
                   {(used.overLimitCents ?? 0) > 0 && (
                     <KpiTile label="Over the limit (due now)" value={formatCents(used.overLimitCents ?? 0)} note="Doesn't fit in the limit, so due on the order dates" tone="bad" />

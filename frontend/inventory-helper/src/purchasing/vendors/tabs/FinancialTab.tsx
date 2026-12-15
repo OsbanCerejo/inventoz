@@ -11,7 +11,7 @@ import { EmptyState, ErrorState, LoadingState } from "../../shared/states";
 import { DetailList, Panel } from "../../shared/Panel";
 import { ageText, formatDate } from "../../shared/dates";
 import { ledgerApi } from "../../ledger/ledgerApi";
-import { BUCKETS, BUCKET_LABELS } from "../../ledger/format";
+import { BUCKETS, BUCKET_LABELS, limitStatus } from "../../ledger/format";
 import type { DuePick } from "../../ledger/types";
 import type { VendorTabProps } from "../VendorDetail";
 
@@ -31,6 +31,7 @@ export function FinancialTab({ vendor }: VendorTabProps) {
   if (balance.error && !balance.data) return <ErrorState error={balance.error} onRetry={balance.reload} title="The balance could not be loaded." />;
   if (!balance.data) return <LoadingState label="Loading the balance" />;
   const b = balance.data;
+  const limit = limitStatus(b);
   const due = (p: DuePick | null) =>
     p ? (
       access.read("invoices") ? (
@@ -59,8 +60,7 @@ export function FinancialTab({ vendor }: VendorTabProps) {
             </Typography>
           ) : (
             <>
-              {b.over && <Alert severity="error" sx={{ mb: 1.5 }}>Over the credit limit.</Alert>}
-              {!b.over && b.warn && <Alert severity="warning" sx={{ mb: 1.5 }}>Near the credit limit.</Alert>}
+              {limit && <Alert severity={limit.tone === "bad" ? "error" : "warning"} sx={{ mb: 1.5 }}>{limit.sentence}</Alert>}
               {b.creditReviewDue && <Alert severity="warning" sx={{ mb: 1.5 }}>The credit facility is due for review.</Alert>}
               <DetailList
                 items={[

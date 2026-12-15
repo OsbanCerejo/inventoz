@@ -1,6 +1,6 @@
 // Words and status chips for ledger values.
 import type { Status } from "../ui";
-import type { AgingKey, DueBucket, HoldReason, InvoiceStatus, TransactionStatus, TransactionType } from "./types";
+import type { AgingKey, DueBucket, HoldReason, InvoiceStatus, TransactionStatus, TransactionType, VendorBalance } from "./types";
 
 export const invoiceStatus: Record<InvoiceStatus, Status> = {
   not_scheduled: { tone: "neutral", label: "No schedule yet" },
@@ -38,6 +38,17 @@ export const bucketStatus: Record<DueBucket, Status> = {
   d30: { tone: "info", label: "Due this month" },
   later: { tone: "neutral", label: "Due later" },
   nodate: { tone: "neutral", label: "No due date" },
+};
+
+/**
+ * How full a vendor's credit limit is: over it, exactly at it (nothing left, so the next invoice goes over), near it
+ * (the server warns from 80%), or null when there is room or no limit.
+ */
+export const limitStatus = (v: Pick<VendorBalance, "over" | "warn" | "availableCents">): (Status & { tone: "bad" | "warn"; sentence: string }) | null => {
+  if (v.over) return { tone: "bad", label: "Over limit", sentence: "Over the credit limit." };
+  if (v.availableCents === 0) return { tone: "bad", label: "At limit", sentence: "At the credit limit: no credit is left." };
+  if (v.warn) return { tone: "warn", label: "Near limit", sentence: "Near the credit limit." };
+  return null;
 };
 
 export const AGING_LABELS: Record<AgingKey, string> = {
