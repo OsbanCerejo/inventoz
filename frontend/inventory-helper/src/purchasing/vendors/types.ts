@@ -198,7 +198,7 @@ export interface Agreement {
   editable?: boolean;
 }
 
-/** One open line of an invoice, before or after an agreement edit. */
+/** One open line of an invoice, before or after an agreement is edited or deleted. */
 export interface AgreementEditLine {
   dueDate: string | null;
   amountCents: number;
@@ -206,17 +206,25 @@ export interface AgreementEditLine {
   overLimit: boolean;
 }
 
-/** What editing an agreement does (the preview) or did (the save). */
-export interface AgreementEditResult {
+/** What editing or deleting an agreement does to the vendor's invoices (the preview) or did (once saved). */
+export interface AgreementEffects {
   preview: boolean;
   agreement: Agreement;
-  before: Agreement;
-  changes: { field: string; from: unknown; to: unknown }[];
-  previousMoved: { agreementId: number; effectiveToFrom: string | null; effectiveTo: string } | null;
   invoices: { invoiceId: number; invoiceNumber: string; orderDate: string | null; before: AgreementEditLine[]; after: AgreementEditLine[] }[];
   leftAlone: { invoiceId: number; invoiceNumber: string; why: string; whyText: string }[];
   termsOnly: { invoiceId: number; invoiceNumber: string }[];
   creditLimit: { ruleOn: boolean; limitCents: number | null } | null;
+}
+
+export interface AgreementEditResult extends AgreementEffects {
+  before: Agreement;
+  changes: { field: string; from: unknown; to: unknown }[];
+  previousMoved: { agreementId: number; effectiveToFrom: string | null; effectiveTo: string } | null;
+}
+
+/** Deleting an agreement (Dec 15): replacedBy is the one before it, which takes over its dates, or null. */
+export interface AgreementDeleteResult extends AgreementEffects {
+  replacedBy: Agreement | null;
 }
 
 export interface CreditConfirmation {

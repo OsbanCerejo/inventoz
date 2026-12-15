@@ -115,7 +115,8 @@ const createVendorsRouter = ({ featureFlags, sequelize, oldData = null, onCredit
 
   // ---- agreements and credit ----
   router.get("/:id/agreements", read(), handle((req) => s.agreements.list(vid(req), { kind: req.query.kind })));
-  // A credit limit added, changed or cancelled: the credit-limit rule reworks that vendor's dates now (plan rule 10).
+  // A credit limit added: the credit-limit rule reworks that vendor's dates now (plan rule 10). Editing and deleting one
+  // run the rule themselves.
   const afterCredit = async (vendorId, out, actor) => {
     const kind = out?.agreement?.kind ?? out?.kind;
     if (kind === "credit_facility" && onCreditFacilityChanged) await onCreditFacilityChanged(vendorId, actor);
@@ -128,19 +129,16 @@ const createVendorsRouter = ({ featureFlags, sequelize, oldData = null, onCredit
   );
   // Dec 14: editing the agreement in force today, or one that hasn't started, in place. The preview does the whole edit
   // (the agreement, the invoices that follow its terms, the credit-limit rule) and rolls it back, so it shows what saving does.
-  const editAgreement = (dryRun) =>
+  // Dec 15: deleting one works the same way, for any agreement that isn't deleted yet.
+  const changeAgreement = (work) =>
     handle(async (req) => {
-      if (!agreementEdit) throw Object.assign(new Error("Editing agreements isn't available here."), { status: 503, code: "agreement_edit_unavailable" });
-      const run = dryRun ? agreementEdit.preview : agreementEdit.save;
-      return run(vid(req), v.id(req.params.agreementId, "Agreement"), req.body || {}, req.user);
+      if (!agreementEdit) throw Object.assign(new Error("Changing agreements isn't available here."), { status: 503, code: "agreement_edit_unavailable" });
+      return work(vid(req), v.id(req.params.agreementId, "Agreement"), req);
     });
-  router.post("/:id/agreements/:agreementId/edit-preview", write(), editAgreement(true));
-  router.put("/:id/agreements/:agreementId", write(), editAgreement(false));
-  router.post(
-    "/:id/agreements/:agreementId/cancel",
-    write(),
-    handle(async (req) => afterCredit(vid(req), await s.agreements.cancel(vid(req), v.id(req.params.agreementId, "Agreement"), req.body || {}, req.user), req.user))
-  );
+  router.post("/:id/agreements/:agreementId/edit-preview", write(), changeAgreement((id, agreementId, req) => agreementEdit.preview(id, agreementId, req.body, req.user)));
+  router.put("/:id/agreements/:agreementId", write(), changeAgreement((id, agreementId, req) => agreementEdit.save(id, agreementId, req.body, req.user)));
+  router.post("/:id/agreements/:agreementId/delete-preview", write(), changeAgreement((id, agreementId, req) => agreementEdit.previewDelete(id, agreementId, req.user)));
+  router.delete("/:id/agreements/:agreementId", write(), changeAgreement((id, agreementId, req) => agreementEdit.remove(id, agreementId, req.body, req.user)));
   router.get(
     "/:id/effective",
     read(),

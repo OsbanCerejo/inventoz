@@ -13,7 +13,8 @@ import { formatDate, todayIso } from "../../shared/dates";
 import { useOpenReset } from "../../shared/useOpenReset";
 import { vendorApi } from "../vendorApi";
 import { AGREEMENT_KIND_LABELS, BASIS_LABELS, TERM_TYPE_LABELS, termsText } from "../format";
-import type { Agreement, AgreementEditLine, AgreementEditResult, Terms } from "../types";
+import { InvoiceEffects } from "./InvoiceEffects";
+import type { Agreement, AgreementEditResult, Terms } from "../types";
 
 const EMPTY = {
   kind: "terms",
@@ -378,16 +379,8 @@ const valueText = (field: string, value: unknown): string => {
   }
 };
 
-const linesText = (lines: AgreementEditLine[]): string =>
-  lines.length
-    ? lines.map((l) => `${formatCents(l.amountCents)} ${l.dueDate ? `due ${formatDate(l.dueDate)}` : "with no due date yet"}${l.overLimit ? " (over the credit limit)" : ""}`).join("; ")
-    : "nothing open";
-
 /** What saving the edit does, worked out by the server (nothing is saved yet). */
 function EditPreview({ result }: { result: AgreementEditResult }) {
-  const kind = result.agreement.kind;
-  const moves = kind === "terms" || kind === "credit_facility";
-  const n = result.invoices.length;
   return (
     <Box sx={{ display: "grid", gap: 2 }} data-testid="agreement-edit-preview">
       <Alert severity="info">Nothing is saved yet. Check what changes, then save or go back.</Alert>
@@ -413,55 +406,7 @@ function EditPreview({ result }: { result: AgreementEditResult }) {
           )}
         </Box>
       </Box>
-      {moves && (
-        <Box>
-          <Typography variant="subtitle2" sx={{ mb: 0.5 }}>
-            {n ? `${n} invoice${n === 1 ? "" : "s"} get new due dates` : "Due dates"}
-          </Typography>
-          {kind === "credit_facility" && result.creditLimit && !result.creditLimit.ruleOn ? (
-            <Typography variant="body2">The credit-limit rule is off in Purchasing Settings, so no due dates change.</Typography>
-          ) : n === 0 ? (
-            <Typography variant="body2">No invoice&apos;s due dates change.</Typography>
-          ) : (
-            <Box sx={{ display: "grid", gap: 1 }}>
-              {result.invoices.map((i) => (
-                <Box key={i.invoiceId} sx={{ p: 1.25, border: `1px solid ${tokens.color.line}`, borderRadius: `${tokens.radius}px` }}>
-                  <Typography variant="body2" sx={{ fontWeight: 600 }}>
-                    Invoice {i.invoiceNumber}
-                    {i.orderDate ? `, ordered ${formatDate(i.orderDate)}` : ""}
-                  </Typography>
-                  <Typography variant="body2" sx={{ color: tokens.color.muted }}>
-                    Now: {linesText(i.before)}
-                  </Typography>
-                  <Typography variant="body2">After: {linesText(i.after)}</Typography>
-                </Box>
-              ))}
-            </Box>
-          )}
-        </Box>
-      )}
-      {result.leftAlone.length > 0 && (
-        <Box>
-          <Typography variant="subtitle2" sx={{ mb: 0.5 }}>
-            These keep their dates
-          </Typography>
-          <Box component="ul" sx={{ m: 0, pl: 2.5 }}>
-            {result.leftAlone.map((l) => (
-              <li key={l.invoiceId}>
-                <Typography variant="body2">
-                  Invoice {l.invoiceNumber}: {l.whyText}
-                </Typography>
-              </li>
-            ))}
-          </Box>
-        </Box>
-      )}
-      {kind === "terms" && (
-        <Typography variant="body2" sx={{ color: tokens.color.muted }}>
-          Paid parts keep their dates. Invoices with a due date typed on them, or terms set just for them, don&apos;t use the vendor&apos;s terms and stay as they are.
-        </Typography>
-      )}
-      {!moves && <Typography variant="body2">This kind of agreement doesn&apos;t change any invoice.</Typography>}
+      <InvoiceEffects result={result} />
     </Box>
   );
 }

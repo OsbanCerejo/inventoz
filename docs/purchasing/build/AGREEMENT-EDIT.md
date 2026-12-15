@@ -1,6 +1,9 @@
-# Edit a vendor agreement (Dec 14 2026)
+# Edit or delete a vendor agreement (Dec 14 and 15 2026)
 
-Status: **built Dec 14 on `purchasing/edit-agreements`, from `production` `b141a71`; not deployed. No migration.**
+Status: **Edit: live Dec 15 (`production` `2268b5f`, together with Returns release 1). Delete: built Dec 15 on
+`purchasing/delete-agreements`, from `2268b5f`; not deployed. No migration.**
+
+Delete is described at the end.
 
 The owner asked on Dec 14 for a way to edit vendor agreements: recording a new agreement to replace a wrong one
 ("overriding") was not convenient. Before this, an agreement could never be changed once it had started. The only way
@@ -96,3 +99,49 @@ Not run: the full browser suite.
 ## Go-live
 
 No migration and no switch: it is live for everyone who can edit vendors once the backend and frontend are deployed.
+
+## Delete an agreement (Dec 15)
+
+The owner asked on Dec 15 for a way to delete a vendor agreement. Before this, only an agreement that hadn't started
+could be removed (*Cancel*). **Delete** replaces Cancel and works on every agreement: the one in force, one that
+hasn't started, and old ones.
+
+1. **Delete** opens a panel that works out what deleting does and shows it: what applies to its dates instead, every
+   invoice that gets new due dates (now and after), and the invoices that keep theirs, with why. Nothing is deleted yet.
+2. With a reason (at least 5 characters), **Delete agreement** does it all at once, or nothing if anything fails.
+
+What it does:
+
+- The agreement stops counting for every date, as if it had never been recorded, and leaves the list. Its row stays in
+  the database as `cancelled`, because invoices and history refer to it. The vendor's *Notes and activity* keeps
+  "Agreement deleted" with the reason, and the event keeps what the agreement said (`vendor.agreement_deleted`).
+- The agreement of the same kind that ended the day before it started takes over its dates. Example: Net 30 until
+  Nov 30, then Net 60 from Dec 1. Deleting Net 60 puts Net 30 in force again with no end.
+- Invoices still owing that used it follow the terms now in force on their order date, with the same rules as an edit
+  (the owner's Dec 14 decision).
+- **If no terms are left for an invoice's order date, the invoice keeps its due dates**, and the panel lists it. Chosen
+  without asking the owner. When the terms are only wrong, Edit is better (the panel says so).
+- A credit limit deleted: the credit-limit rule runs in the same save. A part that was due on the order date because it
+  was over the limit goes back to its terms dates.
+- Rebate, pricing and other agreements: deleting one changes no invoice.
+- Who can delete: the same people who can add or edit an agreement (vendors, edit).
+- There is no undo. A deleted agreement can be recorded again with *New agreement*; that doesn't move open invoices.
+
+Agreements cancelled before this also leave the list; they never counted.
+
+Code: `agreementService.remove` (replaces `cancel`), `agreementEdit.previewDelete` and `remove`,
+`POST /vendors/:id/agreements/:agreementId/delete-preview`, `DELETE /vendors/:id/agreements/:agreementId` (the
+`/cancel` route is gone), `DeleteAgreementDrawer.tsx`, `InvoiceEffects.tsx` (shared with the edit preview).
+
+Fixed on the way: with the credit-limit rule on, editing a credit limit so that none is in force any more (an expiry
+date in the past) said the rule was off.
+
+### Checks run (Dec 15, local test MySQL)
+
+| Check | Result |
+| --- | --- |
+| Server tests for agreements (5 new for delete) | Pass |
+| Full backend suite | 724/725. The one failure, `payment-move.test.js` (an older test), happens only on Dec 15, 2026: its made-up invoice is due that day |
+| New browser test for delete | Pass |
+| Full browser suite | 168/170 in the full run. The other two, both agreement tests, clicked before the table had loaded; fixed to wait for the row, they then passed in 5 runs of 5 (not re-run in the full suite) |
+| Frontend Purchasing tests (26), lint of Purchasing vendors, type check (no errors in Purchasing), production build | Pass |

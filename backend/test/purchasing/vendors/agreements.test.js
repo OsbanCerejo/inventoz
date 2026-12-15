@@ -155,7 +155,7 @@ test("a new agreement must start after the newest one; effectiveTo can't be set 
   assert.equal(await h.count(db, "SELECT COUNT(*) AS n FROM vendorAgreements"), 1);
 });
 
-test("a future-dated agreement can be cancelled and its predecessor governs again; a started one can't", async () => {
+test("a future-dated agreement can be deleted and its predecessor governs again; so can one that started", async () => {
   const current = (await api.post(A(), { kind: "terms", effectiveFrom: "2026-01-01", termsJson: NET30 })).body.agreement;
   const future = (await api.post(A(), { kind: "terms", effectiveFrom: "2099-01-01", termsJson: NET60 })).body.agreement;
   assert.equal((await row(current.id)).effectiveTo, "2098-12-31");
@@ -164,24 +164,32 @@ test("a future-dated agreement can be cancelled and its predecessor governs agai
   assert.equal((await vendorsPublic.getEffectiveTerms(vendor.id, today)).agreementId, current.id);
   assert.equal((await vendorsPublic.getEffectiveTerms(vendor.id, "2099-01-01")).agreementId, future.id);
 
-  const noReason = await api.post(`${A()}/${future.id}/cancel`, {});
+  const noReason = await api.del(`${A()}/${future.id}`, {});
   assert.equal(noReason.status, 400);
-  const cancelled = await api.post(`${A()}/${future.id}/cancel`, { reason: "vendor withdrew the offer" });
-  assert.equal(cancelled.status, 200);
-  assert.equal(cancelled.body.agreement.status, "cancelled");
-  assert.equal(cancelled.body.restoredAgreementId, current.id);
+  const deleted = await api.del(`${A()}/${future.id}`, { reason: "vendor withdrew the offer" });
+  assert.equal(deleted.status, 200, JSON.stringify(deleted.body));
+  assert.equal(deleted.body.agreement.status, "cancelled");
+  assert.equal(deleted.body.replacedBy.id, current.id);
   const restored = await row(current.id);
   assert.equal(restored.status, "active");
   assert.equal(restored.effectiveTo, null);
   assert.equal((await vendorsPublic.getEffectiveTerms(vendor.id, "2099-06-01")).agreementId, current.id);
 
-  const started = await api.post(`${A()}/${current.id}/cancel`, { reason: "trying to cancel history" });
-  assert.equal(started.status, 409);
-  assert.equal(started.body.code, "agreement_started");
-  const twice = await api.post(`${A()}/${future.id}/cancel`, { reason: "cancel it again" });
-  assert.equal(twice.body.code, "agreement_not_active");
-  // After a cancellation the next agreement may start again any time after the restored one.
-  assert.equal((await api.post(A(), { kind: "terms", effectiveFrom: "2027-01-01", termsJson: NET60 })).status, 201);
+  const twice = await api.del(`${A()}/${future.id}`, { reason: "delete it again" });
+  assert.equal(twice.status, 409);
+  assert.equal(twice.body.code, "agreement_deleted");
+  // After a deletion the next agreement may start again any time after the restored one.
+  const next = await api.post(A(), { kind: "terms", effectiveFrom: "2027-01-01", termsJson: NET60 });
+  assert.equal(next.status, 201);
+
+  // The one that started: the next one is left as it is, and nothing covers the days before it.
+  const started = await api.del(`${A()}/${current.id}`, { reason: "recorded by mistake" });
+  assert.equal(started.status, 200, JSON.stringify(started.body));
+  assert.equal(started.body.replacedBy, null);
+  assert.equal(await vendorsPublic.getEffectiveTerms(vendor.id, "2026-06-01"), null);
+  assert.equal((await vendorsPublic.getEffectiveTerms(vendor.id, "2027-01-01")).agreementId, next.body.agreement.id);
+  assert.equal((await row(next.body.agreement.id)).supersedesId, null);
+  assert.deepEqual((await api.get(A())).body.map((a) => a.id), [next.body.agreement.id], "deleted agreements leave the list");
 });
 
 test("credit facilities: limit in cents, supersession, expiry, review flag; history kept", async () => {

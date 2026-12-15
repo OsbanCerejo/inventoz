@@ -14,6 +14,8 @@ export interface ActionDrawerProps {
   description?: ReactNode;
   confirmLabel: string;
   danger?: boolean;
+  /** Keeps the action's button off, for example while what it does is still loading. */
+  confirmDisabled?: boolean;
   /** "required": at least 5 characters (the server's rule); "optional"; "none": no reason field. */
   reason?: "required" | "optional" | "none";
   reasonLabel?: string;
@@ -31,6 +33,7 @@ export function ActionDrawer({
   description,
   confirmLabel,
   danger = false,
+  confirmDisabled = false,
   reason = "required",
   reasonLabel = "Reason",
   reasonHelp,
@@ -74,7 +77,7 @@ export function ActionDrawer({
       onClose={onClose}
       width={460}
       actions={
-        <Button variant="contained" color={danger ? "error" : "primary"} disabled={busy || tooShort} onClick={submit}>
+        <Button variant="contained" color={danger ? "error" : "primary"} disabled={busy || tooShort || confirmDisabled} onClick={submit}>
           {busy ? "Working…" : confirmLabel}
         </Button>
       }

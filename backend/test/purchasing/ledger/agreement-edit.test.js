@@ -5,6 +5,8 @@
 // chose "move open invoices"): paid parts keep their dates, a schedule changed by hand and a hold on one line keep
 // theirs (listed with why). Moving the start date moves the end of the agreement before it. A credit limit edited
 // runs the credit-limit rule in the same save. The preview does the same work and rolls it back.
+// Deleting one (Dec 15, the owner) works the same way: the agreement before it takes over its dates, and invoices still
+// owing follow it; with nothing left for their order date, they keep their dates.
 
 require("../../support/env");
 const { test, before, after, beforeEach } = require("node:test");
@@ -76,6 +78,8 @@ const due = async (invoiceId) =>
 const path = (agreementId = ids.terms) => `${h.V}/${ids.v}/agreements/${agreementId}`;
 const preview = (body, agreementId) => api.post(`${path(agreementId)}/edit-preview`, body);
 const save = (body, agreementId) => api.put(path(agreementId), body);
+const previewDelete = (agreementId) => api.post(`${path(agreementId)}/delete-preview`, {});
+const del = (agreementId, reason = "Recorded by mistake") => api.del(path(agreementId), { reason });
 const parsed = (v) => (typeof v === "string" ? JSON.parse(v) : v);
 const agreementRow = (id) => one(sequelize, "SELECT * FROM vendorAgreements WHERE id = :id", { id });
 
@@ -259,7 +263,7 @@ test("moving the start date: the agreement before it ends the day before, and in
   assert.equal(ended.body.code, "agreement_ended");
 });
 
-test("refused: nothing changed, another kind, no reason, effectiveTo, a cancelled agreement; the list says what can be edited", async () => {
+test("refused: nothing changed, another kind, no reason, effectiveTo, a deleted agreement; the list says what can be edited", async () => {
   const same = await save({ termsJson: NET30, reason: "Nothing really changes" });
   assert.equal(same.status, 400);
   assert.equal(same.body.code, "nothing_changed");
@@ -285,12 +289,12 @@ test("refused: nothing changed, another kind, no reason, effectiveTo, a cancelle
       [f, true],
     ]
   );
-  await api.post(`${path(f)}/cancel`, { reason: "Not happening after all" });
-  const cancelled = await save({ termsJson: NET45, reason: "Too late for this one" }, f);
-  assert.equal(cancelled.status, 409);
-  assert.equal(cancelled.body.code, "agreement_cancelled");
+  assert.equal((await del(f, "Not happening after all")).status, 200);
+  const deleted = await save({ termsJson: NET45, reason: "Too late for this one" }, f);
+  assert.equal(deleted.status, 409);
+  assert.equal(deleted.body.code, "agreement_deleted");
   list = (await api.get(`${h.V}/${ids.v}/agreements`)).body;
-  assert.equal(list.find((a) => a.id === f).editable, false);
+  assert.deepEqual(list.map((a) => a.id), [ids.terms]);
 
   // Someone who can only see vendors can't edit.
   const viewer = h.client(app, await h.makeUser(db, ["vendors.view"]));
@@ -329,6 +333,144 @@ test("a credit limit edited: the credit-limit rule runs in the same save (off: n
     ["2027-01-08", 21000, "terms"],
   ]);
   assert.equal(Number((await agreementRow(facility)).creditLimit), 50000);
+});
+
+const agreement = async (body) => {
+  const res = await api.post(`${h.V}/${ids.v}/agreements`, body);
+  assert.equal(res.status, 201, JSON.stringify(res.body));
+  return res.body.agreement.id;
+};
+
+test("delete the agreement in force: the one before it is in force again and open invoices follow it; the preview changed nothing", async () => {
+  const b = await agreement({ kind: "terms", effectiveFrom: "2026-12-01", termsJson: NET60 });
+  const d1 = await invoice("D-1", "2026-12-05", 500);
+  const d2 = await invoice("D-2", "2026-12-02", 1000);
+  await pay(d2, 400);
+  const old = await invoice("O-1", "2026-11-10", 300);
+  assert.deepEqual(await due(d1), [["2027-02-03", 500, "terms"]]);
+
+  const snapshot = await ledgerSnapshot(sequelize);
+  const rows = await rowsOf(sequelize, "SELECT * FROM vendorAgreements ORDER BY id");
+  const events = await count(sequelize, "purchasingEvents", "1 = 1");
+  const expected = [
+    ["D-1", [["2027-02-03", 500]], [["2027-01-04", 500]]],
+    ["D-2", [["2027-01-31", 600]], [["2027-01-01", 600]]],
+  ];
+  const p = await previewDelete(b);
+  assert.equal(p.status, 200, JSON.stringify(p.body));
+  assert.equal(p.body.preview, true);
+  assert.deepEqual(reported(p.body), expected);
+  assert.equal(p.body.replacedBy.id, ids.terms);
+  assert.equal(p.body.replacedBy.effectiveTo, null);
+  assert.equal(await ledgerSnapshot(sequelize), snapshot);
+  assert.deepEqual(await rowsOf(sequelize, "SELECT * FROM vendorAgreements ORDER BY id"), rows);
+  assert.equal(await count(sequelize, "purchasingEvents", "1 = 1"), events);
+
+  const s = await del(b, "Net 60 was never agreed");
+  assert.equal(s.status, 200, JSON.stringify(s.body));
+  assert.equal(s.body.preview, false);
+  assert.deepEqual(reported(s.body), expected);
+  assert.deepEqual(await due(d1), [["2027-01-04", 500, "terms"]]);
+  assert.deepEqual(await due(d2), [["2027-01-01", 600, "terms"]]);
+  assert.deepEqual(await due(old), [["2026-12-10", 300, "terms"]]);
+  const first = await agreementRow(ids.terms);
+  assert.deepEqual([first.status, first.effectiveTo], ["active", null]);
+  assert.equal((await agreementRow(b)).status, "cancelled");
+  assert.equal((await one(sequelize, "SELECT agreementId FROM invoiceTerms WHERE invoiceId = :id", { id: d1 })).agreementId, ids.terms);
+  // History: what it said and why it went; the invoice's schedule says why it moved.
+  const ev = await one(sequelize, "SELECT beforeJson, reason FROM purchasingEvents WHERE action = 'vendor.agreement_deleted' AND entityId = :id", { id: String(b) });
+  assert.equal(parsed(ev.beforeJson).terms.netDays, 60);
+  assert.equal(ev.reason, "Net 60 was never agreed");
+  const sc = await one(sequelize, "SELECT afterJson, reason FROM purchasingEvents WHERE action = 'schedule.changed' AND invoiceId = :id ORDER BY id DESC LIMIT 1", { id: d1 });
+  assert.equal(parsed(sc.afterJson).cause, "agreement_deleted");
+  assert.equal(sc.reason, "The vendor's agreement was deleted (Net 60 from invoice date → Net 30 from invoice date): Net 60 was never agreed");
+});
+
+test("delete an old agreement, or the only one: invoices with no terms left for their order date keep their dates", async () => {
+  const b = await agreement({ kind: "terms", effectiveFrom: "2026-12-01", termsJson: NET60 });
+  const nov = await invoice("N-1", "2026-11-10", 300);
+  const dec = await invoice("D-1", "2026-12-05", 500);
+  const s = await del(ids.terms, "The old one was wrong");
+  assert.equal(s.status, 200, JSON.stringify(s.body));
+  assert.equal(s.body.replacedBy, null);
+  assert.deepEqual(s.body.invoices, []);
+  assert.deepEqual(s.body.leftAlone.map((l) => [l.invoiceNumber, l.why]), [["N-1", "no_terms"]]);
+  assert.deepEqual(await due(nov), [["2026-12-10", 300, "terms"]]);
+  assert.deepEqual(await due(dec), [["2027-02-03", 500, "terms"]]);
+  // The one left can now start earlier, and the invoice follows it.
+  const earlier = await save({ effectiveFrom: "2020-01-01", reason: "Net 60 from the start" }, b);
+  assert.equal(earlier.status, 200, JSON.stringify(earlier.body));
+  assert.deepEqual(reported(earlier.body), [["N-1", [["2026-12-10", 300]], [["2027-01-09", 300]]]]);
+
+  const last = await del(b, "No terms with this vendor");
+  assert.equal(last.status, 200, JSON.stringify(last.body));
+  assert.deepEqual(last.body.leftAlone.map((l) => l.invoiceNumber), ["N-1", "D-1"]);
+  assert.deepEqual(await due(nov), [["2027-01-09", 300, "terms"]]);
+  assert.deepEqual((await api.get(`${h.V}/${ids.v}/agreements`)).body, []);
+  // With none left, a new one can start on any date.
+  await agreement({ kind: "terms", effectiveFrom: "2019-01-01", termsJson: NET45 });
+});
+
+test("delete one in the middle: the one before it runs up to the next one", async () => {
+  const b = await agreement({ kind: "terms", effectiveFrom: "2026-11-01", termsJson: NET60 });
+  const c = await agreement({ kind: "terms", effectiveFrom: "2026-12-01", termsJson: NET45 });
+  const nov = await invoice("N-1", "2026-11-10", 300);
+  assert.deepEqual(await due(nov), [["2027-01-09", 300, "terms"]]);
+  const s = await del(b);
+  assert.equal(s.status, 200, JSON.stringify(s.body));
+  const a = await agreementRow(ids.terms);
+  assert.deepEqual([a.status, a.effectiveTo], ["superseded", "2026-11-30"]);
+  assert.equal((await agreementRow(c)).supersedesId, ids.terms);
+  assert.deepEqual(await due(nov), [["2026-12-10", 300, "terms"]]);
+  // Then deleting the newest puts the first one back in force for good.
+  assert.equal((await del(c)).body.replacedBy.id, ids.terms);
+  assert.equal((await agreementRow(ids.terms)).effectiveTo, null);
+});
+
+test("delete a credit limit: what was over it goes back to its terms dates", async () => {
+  const facility = await addFacility(sequelize, ids.v, { limitCents: 50000 * D });
+  await invoice("1", "2026-12-04", 29000);
+  const i2 = await invoice("2", "2026-12-09", 65000);
+  const sw = createCreditLimitSwitch({ sequelize, ledger, today: () => ledger.clock.today, log: quiet });
+  await sw.set({ on: true, reason: "Start using the credit limits" }, ADMIN);
+  const over = [["2026-12-09", 44000, "credit_limit"], ["2027-01-08", 21000, "terms"]];
+  assert.deepEqual(await due(i2), over);
+
+  const p = await previewDelete(facility);
+  assert.equal(p.status, 200, JSON.stringify(p.body));
+  assert.deepEqual(p.body.invoices.map((i) => i.invoiceNumber), ["2"]);
+  assert.deepEqual(await due(i2), over);
+  const s = await del(facility, "They don't give us credit");
+  assert.equal(s.status, 200, JSON.stringify(s.body));
+  assert.equal(s.body.creditLimit.ruleOn, true);
+  assert.equal((await due(i2)).reduce((n, [, dollars]) => n + dollars, 0), 65000);
+  assert.ok((await due(i2)).every(([on, , source]) => on === "2027-01-08" && source === "terms"), JSON.stringify(await due(i2)));
+
+  // Nothing over a limit: nothing moves, and the rule still reads as on.
+  const other = await addFacility(sequelize, ids.v, { limitCents: 900000 * D });
+  const quietly = await del(other);
+  assert.deepEqual(quietly.body.invoices, []);
+  assert.equal(quietly.body.creditLimit.ruleOn, true);
+});
+
+test("delete, refused: no reason, deleted already, another vendor's, someone who can only see vendors; other kinds move nothing", async () => {
+  const noReason = await api.del(path(), {});
+  assert.equal(noReason.status, 400);
+  assert.equal(noReason.body.code, "reason_required");
+  const other = await createVendor(sequelize, { name: "Other Supply" });
+  assert.equal((await api.del(`${h.V}/${other}/agreements/${ids.terms}`, { reason: "Not theirs to delete" })).status, 404);
+  const viewer = h.client(app, await h.makeUser(db, ["vendors.view"]));
+  assert.equal((await viewer.post(`${path()}/delete-preview`, {})).status, 403);
+  assert.equal((await viewer.del(path(), { reason: "Not allowed to" })).status, 403);
+  assert.equal((await agreementRow(ids.terms)).status, "active");
+
+  const rebate = await agreement({ kind: "rebate", effectiveFrom: "2026-01-01", conditions: "2% back in January" });
+  const r = await del(rebate);
+  assert.equal(r.status, 200, JSON.stringify(r.body));
+  assert.deepEqual([r.body.replacedBy, r.body.invoices, r.body.creditLimit], [null, [], null]);
+  const twice = await del(rebate);
+  assert.equal(twice.status, 409);
+  assert.equal(twice.body.code, "agreement_deleted");
 });
 
 test("planFollow: installments partly paid, and terms waiting for the received date", () => {

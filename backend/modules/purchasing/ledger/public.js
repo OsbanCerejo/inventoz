@@ -13,7 +13,8 @@
 // - createCreditsOpening({ sequelize }): opening credits, refunds and holds (Release 3): plan, apply, verify.
 // - createCreditLimitSwitch({ sequelize }): the switch "Credit limit decides what is due" (Release 5.5 Part B):
 //   describe, set, runAll (the nightly run), afterFacilityChange.
-// - createAgreementEdit({ sequelize }): editing a vendor agreement in place (Dec 14): preview, save.
+// - createAgreementEdit({ sequelize }): editing a vendor agreement in place, or deleting it (Dec 14 and 15): preview, save,
+//   previewDelete, remove.
 
 const { createLedgerService } = require("./ledgerService");
 const { createLedgerQueries, projectLegacy } = require("./queries");

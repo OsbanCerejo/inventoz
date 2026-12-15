@@ -6,10 +6,12 @@
 // before the new effectiveFrom and status "superseded"; nothing else on it changes. A superseded row still governs
 // the dates up to its effectiveTo, so "effective on date D" is:
 //   status IN ('active','superseded') AND effectiveFrom <= D AND (effectiveTo IS NULL OR effectiveTo >= D)
-// (cancelled rows never count). A future-dated agreement can be cancelled; its predecessor is then restored.
+// (cancelled rows never count).
 // Dec 14 (the owner): the agreement in force today, or one that hasn't started, can also be edited in place, with a
 // reason; it then reads as if it always said that, and its old values stay in the history (vendor.agreement_edited).
-// Moving its start date moves the end of the agreement before it. Ended, replaced and cancelled ones stay as they are.
+// Moving its start date moves the end of the agreement before it. Ended, replaced and deleted ones stay as they are.
+// Dec 15 (the owner): any agreement can be deleted, with a reason. Its row stays as "cancelled" and never counts again;
+// the agreement before it takes over its dates (vendor.agreement_deleted).
 
 const { httpError, withTransaction, recordEvent } = require("../shared/db");
 const { toDecimal } = require("../shared/money");
@@ -22,7 +24,7 @@ const SUPERSEDING_KINDS = new Set(["terms", "credit_facility"]);
 
 const conflict = (message, code, details) => Object.assign(httpError(409, message, code), { details });
 
-/** In force today or not started yet (ended, replaced and cancelled agreements stay as they are). */
+/** In force today or not started yet (ended, replaced and deleted agreements stay as they are). */
 const isEditable = (row, today) => row.status !== "cancelled" && (!row.effectiveTo || row.effectiveTo >= today);
 
 /** The fields an edit can change, in the order they are reported. */
@@ -88,17 +90,18 @@ const createAgreementService = ({ sequelize }) => {
     return documentId;
   };
 
+  /** The vendor's agreements, newest first within each kind; deleted ones are left out (they stay in the activity). */
   const list = async (vendorId, { kind } = {}) => {
     await requireVendor(sequelize, vendorId);
     if (kind) v.oneOf(kind, "kind", KINDS);
     const [rows] = await q(
-      `SELECT * FROM vendorAgreements WHERE vendorId = :vendorId ${kind ? "AND kind = :kind" : ""} ORDER BY kind, effectiveFrom DESC, id DESC`,
+      `SELECT * FROM vendorAgreements WHERE vendorId = :vendorId AND status <> 'cancelled' ${kind ? "AND kind = :kind" : ""} ORDER BY kind, effectiveFrom DESC, id DESC`,
       { vendorId, kind }
     );
     const d = await today();
     return rows.map((r) => ({
       ...serialize(r),
-      effectiveToday: r.status !== "cancelled" && r.effectiveFrom <= d && (!r.effectiveTo || r.effectiveTo >= d),
+      effectiveToday: r.effectiveFrom <= d && (!r.effectiveTo || r.effectiveTo >= d),
       editable: isEditable(r, d),
     }));
   };
@@ -162,7 +165,7 @@ const createAgreementService = ({ sequelize }) => {
         previous = rows[0] || null;
         if (previous && previous.effectiveFrom >= input.effectiveFrom) {
           throw conflict(
-            `A ${input.kind.replace("_", " ")} agreement already starts on ${previous.effectiveFrom}. A new one must start later (cancel a future agreement first if it is wrong).`,
+            `A ${input.kind.replace("_", " ")} agreement already starts on ${previous.effectiveFrom}. A new one must start later (if that one is wrong, edit or delete it first).`,
             "agreement_date_conflict",
             { latest: serialize(previous) }
           );
@@ -213,53 +216,71 @@ const createAgreementService = ({ sequelize }) => {
     });
   };
 
-  /** Cancels an agreement that has not started yet; the agreement it superseded governs again. */
-  const cancel = (vendorId, agreementId, { reason: why } = {}, actor) => {
-    const reasonText = v.reason(why);
-    return withTransaction(sequelize, async (transaction) => {
+  /**
+   * Deletes an agreement recorded by mistake (Dec 15, the owner), with a reason of at least 5 characters: the one in
+   * force, one that hasn't started, or an old one. It stops counting for every date, as if it had never been recorded:
+   * the row stays as "cancelled" (invoices and history refer to it) and leaves the list. The agreement of the same kind
+   * that ended the day before it started takes over its dates (its end becomes the deleted one's end; none: in force
+   * again). Runs in `transaction` when given (the caller then moves the invoices that used it, all or nothing).
+   * Returns { agreement, replacedBy, agreementIds, reason }: replacedBy is the agreement that takes over, or null.
+   */
+  const remove = (vendorId, agreementId, body = {}, actor, { transaction: outer = null } = {}) => {
+    const reasonText = v.reason(body.reason);
+    const work = async (transaction) => {
       const vendor = await lockVendor(sequelize, vendorId, transaction);
       assertNotMerged(vendor);
       const [rows] = await q("SELECT * FROM vendorAgreements WHERE id = :agreementId AND vendorId = :vendorId FOR UPDATE", { agreementId, vendorId: vendor.id }, transaction);
       if (!rows.length) throw httpError(404, "Agreement not found.", "agreement_not_found");
       const row = rows[0];
-      const d = await today(transaction);
-      if (row.status !== "active") throw conflict("Only an active agreement can be cancelled.", "agreement_not_active");
-      if (row.effectiveFrom <= d) {
-        throw conflict("This agreement has already started. Record a new agreement instead of cancelling it.", "agreement_started");
-      }
+      if (row.status === "cancelled") throw conflict("This agreement was already deleted.", "agreement_deleted");
       await q("UPDATE vendorAgreements SET status = 'cancelled', updatedAt = NOW() WHERE id = :id", { id: row.id }, transaction);
-      let restored = null;
-      if (row.supersedesId) {
-        const [prevRows] = await q("SELECT * FROM vendorAgreements WHERE id = :id FOR UPDATE", { id: row.supersedesId }, transaction);
-        const prev = prevRows[0];
-        if (prev && prev.status === "superseded" && prev.effectiveTo === v.addDays(row.effectiveFrom, -1)) {
-          await q("UPDATE vendorAgreements SET status = 'active', effectiveTo = NULL, updatedAt = NOW() WHERE id = :id", { id: prev.id }, transaction);
-          restored = prev.id;
+
+      let replacedBy = null;
+      if (SUPERSEDING_KINDS.has(row.kind)) {
+        const [[previous]] = await q(
+          `SELECT * FROM vendorAgreements WHERE vendorId = :vendorId AND kind = :kind AND status IN ('active','superseded') AND effectiveTo = :dayBefore
+            ORDER BY effectiveFrom DESC, id DESC LIMIT 1 FOR UPDATE`,
+          { vendorId: vendor.id, kind: row.kind, dayBefore: v.addDays(row.effectiveFrom, -1) },
+          transaction
+        );
+        await q("UPDATE vendorAgreements SET supersedesId = :previousId WHERE supersedesId = :id", { previousId: previous ? previous.id : null, id: row.id }, transaction);
+        if (previous) {
+          await q(
+            "UPDATE vendorAgreements SET status = :status, effectiveTo = :effectiveTo, updatedAt = NOW() WHERE id = :id",
+            { status: row.status, effectiveTo: row.effectiveTo, id: previous.id },
+            transaction
+          );
           await recordEvent(sequelize, transaction, {
             userId: actor?.id,
-            action: "vendor.agreement_restored",
+            action: row.effectiveTo ? "vendor.agreement_end_moved" : "vendor.agreement_restored",
             entityType: "vendor_agreement",
-            entityId: prev.id,
+            entityId: previous.id,
             vendorId: vendor.id,
-            before: { status: prev.status, effectiveTo: prev.effectiveTo },
-            after: { status: "active", effectiveTo: null },
+            before: { status: previous.status, effectiveTo: previous.effectiveTo },
+            after: { status: row.status, effectiveTo: row.effectiveTo, becauseAgreementId: row.id },
             reason: reasonText,
           });
+          replacedBy = serialize({ ...previous, status: row.status, effectiveTo: row.effectiveTo });
         }
       }
       await recordEvent(sequelize, transaction, {
         userId: actor?.id,
-        action: "vendor.agreement_cancelled",
+        action: "vendor.agreement_deleted",
         entityType: "vendor_agreement",
         entityId: row.id,
         vendorId: vendor.id,
-        before: { status: row.status },
-        after: { status: "cancelled", restoredAgreementId: restored },
+        before: serialize(row),
+        after: { status: "cancelled", replacedByAgreementId: replacedBy ? replacedBy.id : null },
         reason: reasonText,
       });
-      const [[fresh]] = await q("SELECT * FROM vendorAgreements WHERE id = :id", { id: row.id }, transaction);
-      return { agreement: serialize(fresh), restoredAgreementId: restored };
-    });
+      return {
+        agreement: { ...serialize(row), status: "cancelled" },
+        replacedBy,
+        agreementIds: [row.id, ...(replacedBy ? [replacedBy.id] : [])],
+        reason: reasonText,
+      };
+    };
+    return outer ? work(outer) : withTransaction(sequelize, work);
   };
 
   /** The stored agreement as the edit form sends it (cents, parsed terms), for comparing field by field. */
@@ -325,7 +346,7 @@ const createAgreementService = ({ sequelize }) => {
       if (!rows.length) throw httpError(404, "Agreement not found.", "agreement_not_found");
       const row = rows[0];
       const d = await today(transaction);
-      if (row.status === "cancelled") throw conflict("A cancelled agreement can't be edited.", "agreement_cancelled");
+      if (row.status === "cancelled") throw conflict("This agreement was deleted, so it can't be edited.", "agreement_deleted");
       if (!isEditable(row, d)) {
         throw conflict("This agreement has ended. Only the one in force today, or one that hasn't started yet, can be edited.", "agreement_ended");
       }
@@ -552,7 +573,7 @@ const createAgreementService = ({ sequelize }) => {
     return { items, latest: items[0] || null };
   };
 
-  return { list, create, cancel, update, getEffectiveTerms, getCreditFacility, addConfirmation, listConfirmations, getLastCreditConfirmation, KINDS };
+  return { list, create, update, remove, getEffectiveTerms, getCreditFacility, addConfirmation, listConfirmations, getLastCreditConfirmation, KINDS };
 };
 
 module.exports = { createAgreementService, KINDS };

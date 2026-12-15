@@ -5,6 +5,7 @@ import type {
   ActivityPage,
   Address,
   Agreement,
+  AgreementDeleteResult,
   AgreementEditResult,
   Alias,
   BankAccount,
@@ -68,8 +69,8 @@ export const vendorApi = {
   previewAgreementEdit: (id: number, agreementId: number, body: Record<string, unknown>) =>
     post<AgreementEditResult>(`${one(id)}/agreements/${agreementId}/edit-preview`, body),
   saveAgreementEdit: (id: number, agreementId: number, body: Record<string, unknown>) => put<AgreementEditResult>(`${one(id)}/agreements/${agreementId}`, body),
-  cancelAgreement: (id: number, agreementId: number, reason: string) =>
-    post<{ agreement: Agreement; restoredAgreementId: number | null }>(`${one(id)}/agreements/${agreementId}/cancel`, { reason }),
+  previewAgreementDelete: (id: number, agreementId: number) => post<AgreementDeleteResult>(`${one(id)}/agreements/${agreementId}/delete-preview`, {}),
+  deleteAgreement: (id: number, agreementId: number, reason: string) => del<AgreementDeleteResult>(`${one(id)}/agreements/${agreementId}`, { reason }),
   effective: (id: number, onDate?: string) => get<Effective>(`${one(id)}/effective${qs({ onDate })}`),
   confirmations: (id: number) => get<{ items: CreditConfirmation[]; latest: CreditConfirmation | null }>(`${one(id)}/credit-confirmations`),
   addConfirmation: (id: number, body: Record<string, unknown>) => post<{ confirmation: CreditConfirmation }>(`${one(id)}/credit-confirmations`, body),

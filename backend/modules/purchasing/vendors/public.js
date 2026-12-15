@@ -32,12 +32,12 @@ const createVendorQueries = ({ sequelize }) => {
 };
 
 /**
- * Dec 14: edits an agreement in place, inside the caller's transaction when one is given (the ledger's agreement edit
- * moves the invoices that follow it in the same transaction). See agreementService.update.
+ * Dec 14 and 15: edits an agreement in place or deletes it, inside the caller's transaction when one is given (the
+ * ledger's agreement edit moves the invoices that follow it in the same transaction). See agreementService.update, remove.
  */
 const createAgreementWriter = ({ sequelize }) => {
   const s = createVendorServices({ sequelize });
-  return { update: (...args) => s.agreements.update(...args) };
+  return { update: (...args) => s.agreements.update(...args), remove: (...args) => s.agreements.remove(...args) };
 };
 
 let defaultQueries = null;

@@ -876,6 +876,7 @@
    ],
    "routes": [
     "DELETE /api/purchasing/documents/:id",
+    "DELETE /api/purchasing/vendors/:id/agreements/:agreementId",
     "DELETE /api/purchasing/vendors/:id/aliases/:aliasId",
     "DELETE /api/purchasing/vendors/:id/notes/:noteId",
     "GET /api/purchasing/balances/vendors/:id",
@@ -898,7 +899,7 @@
     "GET /api/purchasing/vendors/lookups",
     "POST /api/purchasing/vendors/",
     "POST /api/purchasing/vendors/:id/agreements",
-    "POST /api/purchasing/vendors/:id/agreements/:agreementId/cancel",
+    "POST /api/purchasing/vendors/:id/agreements/:agreementId/delete-preview",
     "POST /api/purchasing/vendors/:id/agreements/:agreementId/edit-preview",
     "POST /api/purchasing/vendors/:id/aliases",
     "POST /api/purchasing/vendors/:id/bank-accounts",

@@ -1,6 +1,6 @@
 // Words for vendor screens: statuses, terms, phone numbers, document kinds, history entries. Display only.
-import type { Status } from "../ui";
-import type { BankAccount, Sensitivity, Terms, VendorStatus } from "./types";
+import { formatCents, type Status } from "../ui";
+import type { Agreement, BankAccount, Sensitivity, Terms, VendorStatus } from "./types";
 
 export const vendorStatus: Record<VendorStatus, Status> = {
   active: { tone: "ok", label: "Active" },
@@ -234,4 +234,13 @@ export const actionLabel = (action: string): string => {
 export const keyLabel = (key: string): string => {
   const spaced = key.replace(/Cents$/, "").replace(/([a-z0-9])([A-Z])/g, "$1 $2").replace(/_/g, " ").toLowerCase();
   return spaced.charAt(0).toUpperCase() + spaced.slice(1);
+};
+
+/** An agreement in a few words: its terms, its credit limit, or its conditions. */
+export const agreementSummary = (a: Agreement): string => {
+  if (a.kind === "terms") return termsText(a.terms);
+  if (a.kind === "credit_facility" && a.creditLimitCents !== null) {
+    return `Limit ${formatCents(a.creditLimitCents)}, measured ${a.exposureBasis === "gross" ? "gross" : "net of unused credits"}${a.creditLimitAction === "require_reason" ? ", reason needed above it" : ""}`;
+  }
+  return a.conditions || AGREEMENT_KIND_LABELS[a.kind];
 };

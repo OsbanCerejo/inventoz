@@ -434,10 +434,12 @@ const POLICIES = {
   "PUT /api/purchasing/vendors/:id/profile": pur("vendors/write", "purchasing.vendors.edit", "pur:vendors/write/vendors.edit"),
   "GET /api/purchasing/vendors/:id/agreements": pur("vendors/read", "purchasing.vendors.view", "pur:vendors/read/vendors.view"),
   "POST /api/purchasing/vendors/:id/agreements": pur("vendors/write", "purchasing.vendors.edit", "pur:vendors/write/vendors.edit"),
-  "POST /api/purchasing/vendors/:id/agreements/:agreementId/cancel": pur("vendors/write", "purchasing.vendors.edit", "pur:vendors/write/vendors.edit"),
   // Dec 14: editing an agreement in place (the preview rolls back; saving also moves the invoices that follow it).
   "POST /api/purchasing/vendors/:id/agreements/:agreementId/edit-preview": pur("vendors/write", "purchasing.vendors.edit", "pur:vendors/write/vendors.edit"),
   "PUT /api/purchasing/vendors/:id/agreements/:agreementId": pur("vendors/write", "purchasing.vendors.edit", "pur:vendors/write/vendors.edit"),
+  // Dec 15: deleting one works the same way.
+  "POST /api/purchasing/vendors/:id/agreements/:agreementId/delete-preview": pur("vendors/write", "purchasing.vendors.edit", "pur:vendors/write/vendors.edit"),
+  "DELETE /api/purchasing/vendors/:id/agreements/:agreementId": pur("vendors/write", "purchasing.vendors.edit", "pur:vendors/write/vendors.edit"),
   "GET /api/purchasing/vendors/:id/effective": pur("vendors/read", "purchasing.vendors.view", "pur:vendors/read/vendors.view"),
   "GET /api/purchasing/vendors/:id/credit-confirmations": pur("vendors/read", "purchasing.vendors.view", "pur:vendors/read/vendors.view"),
   "POST /api/purchasing/vendors/:id/credit-confirmations": pur("vendors/write", "purchasing.vendors.edit", "pur:vendors/write/vendors.edit"),

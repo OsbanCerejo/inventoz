@@ -586,12 +586,12 @@ const createLedgerService = (options) => {
     };
   };
 
-  /** Runs the rule for one vendor now (switching on, a credit limit added or changed, the nightly run). */
+  /** Runs the rule for one vendor now (switching on, a credit limit added or changed, the nightly run). off: the switch is off. */
   const applyCreditRule = (input, actor) =>
     command("applyCreditRule", input, actor, async (transaction, ctx) => {
       const vendorId = idOf(input.vendorId, "vendorId");
       await lockVendorRow(sequelize, transaction, vendorId);
-      return (await settleCreditLimit(transaction, ctx, vendorId)) || { vendorId, limitCents: null, applied: [], changed: [], off: true };
+      return (await settleCreditLimit(transaction, ctx, vendorId)) || { vendorId, limitCents: null, applied: [], changed: [], off: !(await ruleIsOn(transaction)) };
     });
 
   // ---------- money commands ----------
@@ -1803,9 +1803,9 @@ const createLedgerService = (options) => {
     });
 
   /**
-   * A vendor's terms agreement edited (Dec 14, the owner's choice): every invoice still owing that uses the vendor's
-   * terms, and whose terms come from one of `agreementIds` (before or after the edit), follows the terms now in force
-   * on its order date (followTerms.js plans each one). Paid parts keep their dates; a schedule changed by hand and a
+   * A vendor's terms agreement edited (Dec 14, the owner's choice) or deleted (Dec 15: `deleted`): every invoice still
+   * owing that uses the vendor's terms, and whose terms come from one of `agreementIds` (before or after), follows the
+   * terms now in force on its order date (followTerms.js plans each one). Paid parts keep their dates; a schedule changed by hand and a
    * hold on one line keep theirs too, and are listed with why. Archived invoices are left out. The credit-limit rule
    * runs after it (every command does). Returns { moved, termsOnly, leftAlone }: [{ invoiceId, invoiceNumber, ... }].
    */
@@ -1815,6 +1815,7 @@ const createLedgerService = (options) => {
       if (!Array.isArray(input.agreementIds) || !input.agreementIds.length) throw httpError(400, "agreementIds must list the agreements that changed.", "bad_agreements");
       const agreementIds = new Set(input.agreementIds.map((x) => idOf(x, "agreementIds")));
       const reason = textOf(input.reason, 500, "Reason", { required: true, min: 3 });
+      const what = input.deleted ? "The vendor's agreement was deleted" : "The vendor's terms were edited";
       await lockVendor(sequelize, transaction, vendorId);
       const ids = (
         await q(
@@ -1878,7 +1879,7 @@ const createLedgerService = (options) => {
             invoiceId,
             before: { agreementId: captured.agreementId, terms: captured.terms },
             after: { agreementId: vt.agreementId, terms: newTerms, datesChanged: false },
-            reason: `The vendor's terms were edited (${label}); its due dates stay the same: ${reason}`.slice(0, 500),
+            reason: `${what} (${label}); its due dates stay the same: ${reason}`.slice(0, 500),
           });
           out.termsOnly.push(head);
           continue;
@@ -1891,9 +1892,9 @@ const createLedgerService = (options) => {
           invoice,
           affected: open,
           newRows: plan.rows,
-          cause: "agreement_edited",
+          cause: input.deleted ? "agreement_deleted" : "agreement_edited",
           effectiveOn: date > last ? date : last,
-          reason: `The vendor's terms were edited (${label}): ${reason}`.slice(0, 500),
+          reason: `${what} (${label}): ${reason}`.slice(0, 500),
           totalCents: plan.scheduledCents,
           extra: detail,
         });
