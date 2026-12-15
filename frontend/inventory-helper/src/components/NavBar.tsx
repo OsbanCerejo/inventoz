@@ -21,6 +21,7 @@ const ORDERS_ITEMS: NavItem[] = [
 const FULFILMENT_ITEMS: NavItem[] = [
   { key: "whatnot-fulfillment", menuKey: "whatnotFulfillment", label: "Whatnot Fulfillment", path: "/whatnot-fulfillment" },
   { key: "tiktok-fulfillment", menuKey: "tiktokFulfillment", label: "TikTok Fulfillment", path: "/tiktok-fulfillment" },
+  { key: "returns", menuKey: "returns", label: "Returns", path: "/returns" },
 ];
 
 const ANALYTICS_ITEMS: NavItem[] = [

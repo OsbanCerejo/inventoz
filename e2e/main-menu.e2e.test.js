@@ -1,7 +1,7 @@
 "use strict";
 
 // End-to-end: the main menu's sections (Dec 10, 2026). Orders holds Marketplace Orders and HBA Orders, Fulfilment holds
-// Whatnot and TikTok Fulfillment, and Utilities (Customer Service, Brands, Label Generator, SKU Merge, Audit Log) sits
+// Whatnot and TikTok Fulfillment (and Returns, Dec 14), and Utilities (Customer Service, Brands, Label Generator, SKU Merge, Audit Log) sits
 // between Analytics and Tools. A link shows only for people with its own menu key, whichever section it is in; admins
 // see every link, and a section with no link for the person is not shown at all.
 
@@ -65,7 +65,7 @@ test("an admin sees every section in order, each with its links", async () => {
   assert.deepEqual(await menuBar(), ["Products", "Orders", "Fulfilment", "Analytics", "Utilities", "Tools"]);
 
   assert.deepEqual(await openSection("Orders"), ["Marketplace Orders", "HBA Orders"]);
-  assert.deepEqual(await openSection("Fulfilment"), ["Whatnot Fulfillment", "TikTok Fulfillment"]);
+  assert.deepEqual(await openSection("Fulfilment"), ["Whatnot Fulfillment", "TikTok Fulfillment", "Returns"]);
   assert.deepEqual(await openSection("Utilities"), ["Customer Service", "Brands", "Label Generator", "SKU Merge", "Audit Log"]);
   await page.screenshot(path.join(__dirname, ".build", "main-menu-utilities.png"));
   assert.deepEqual(await openSection("Tools"), [

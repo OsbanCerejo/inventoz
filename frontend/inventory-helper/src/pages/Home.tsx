@@ -1,4 +1,7 @@
+import { useEffect, useState } from "react";
 import { useNavigate } from "react-router-dom";
+import axios from "axios";
+import { getApiUrl } from "../config/api";
 import { Box, Grid, Card, CardContent, Typography, Button } from "@mui/material";
 import { 
   Inventory as InventoryIcon,
@@ -17,12 +20,27 @@ import {
   BrandingWatermark as BrandsIcon,
   QrCodeScanner as PriceScannerIcon,
   AssignmentTurnedIn as HbaOrdersIcon,
+  AssignmentReturn as ReturnsIcon,
 } from '@mui/icons-material';
 import { useAuth } from "../context/AuthContext";
 
 function Home() {
   const navigate = useNavigate();
   const { hasMenuAccess, permissions } = useAuth();
+  const showReturns = hasMenuAccess("returns");
+  // Returns tile: how many boxes wait to be opened and how many items wait on the hold shelf.
+  const [returnsCounts, setReturnsCounts] = useState<{ waiting: number; heldUnits: number } | null>(null);
+  useEffect(() => {
+    if (!showReturns) return;
+    let live = true;
+    axios
+      .get<{ waiting: number; heldUnits: number }>(getApiUrl("returns/summary"))
+      .then((r) => live && setReturnsCounts(r.data))
+      .catch(() => live && setReturnsCounts(null));
+    return () => {
+      live = false;
+    };
+  }, [showReturns]);
 
   const tileConfig: Record<string, {
     title: string;
@@ -143,6 +161,15 @@ function Home() {
       path: "/invoice-tracker",
       color: "#efebe9"
     },
+    returns: {
+      title: "Returns",
+      description: returnsCounts
+        ? `Waiting to open: ${returnsCounts.waiting} · On the hold shelf: ${returnsCounts.heldUnits}`
+        : "Receive returned packages, decide held items, find a return by tracking number",
+      icon: <ReturnsIcon sx={{ fontSize: 40, color: '#c62828' }} />,
+      path: "/returns",
+      color: "#ffebee"
+    },
     brands: {
       title: "Brands",
       description: "Manage SKU brand codes and next serial numbers",
@@ -162,6 +189,7 @@ function Home() {
     "whatnotAnalytics",
     "sortingAnalytics",
     "whatnotFulfillment",
+    "returns",
     "pricelist",
     "priceScanner",
     "users",
