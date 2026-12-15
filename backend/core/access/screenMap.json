@@ -921,6 +921,65 @@
    ]
   },
   {
+   "id": "/returns",
+   "name": "Returns",
+   "file": "returns/ReturnsPage.tsx",
+   "guard": {
+    "menuItem": "returns"
+   },
+   "loads": [
+    "GET /returns/",
+    "GET /returns/hold-shelf",
+    "GET /returns/meta",
+    "GET /returns/products",
+    "GET /returns/summary"
+   ],
+   "routes": [
+    "DELETE /returns/:id/items/:itemId",
+    "GET /returns/",
+    "GET /returns/:id",
+    "GET /returns/hold-shelf",
+    "GET /returns/meta",
+    "GET /returns/products",
+    "GET /returns/summary",
+    "PATCH /returns/:id",
+    "POST /returns/",
+    "POST /returns/:id/finish",
+    "POST /returns/:id/items",
+    "POST /returns/:id/open",
+    "POST /returns/:id/reopen",
+    "POST /returns/items/:itemId/decide",
+    "POST /returns/items/:itemId/undo",
+    "POST /returns/scan"
+   ]
+  },
+  {
+   "id": "/returns/:id",
+   "name": "A return's page",
+   "file": "returns/ReturnDetailPage.tsx",
+   "guard": {
+    "menuItem": "returns"
+   },
+   "loads": [
+    "GET /returns/:id",
+    "GET /returns/meta",
+    "GET /returns/products"
+   ],
+   "routes": [
+    "DELETE /returns/:id/items/:itemId",
+    "GET /returns/:id",
+    "GET /returns/meta",
+    "GET /returns/products",
+    "PATCH /returns/:id",
+    "POST /returns/:id/finish",
+    "POST /returns/:id/items",
+    "POST /returns/:id/open",
+    "POST /returns/:id/reopen",
+    "POST /returns/items/:itemId/decide",
+    "POST /returns/items/:itemId/undo"
+   ]
+  },
+  {
    "id": "/sales",
    "name": "Sales Tracker",
    "file": "pages/Sales.tsx",

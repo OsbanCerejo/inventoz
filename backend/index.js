@@ -168,6 +168,10 @@ app.use("/sku-merge", skuMergeRouter);
 const checklistRouter = require("./routes/Checklist");
 app.use("/api/checklist", checklistRouter);
 
+// Returns: customer returns coming back into the warehouse (docs/returns/RETURNS-PLAN.md)
+const returnsRouter = require("./routes/Returns");
+app.use("/returns", returnsRouter);
+
 // Purchasing (new section, separate from the Invoice Tracker). Every route checks the schema guard,
 // its feature flag and the user's permission on the server. All areas start off.
 const purchasing = require("./modules/purchasing");

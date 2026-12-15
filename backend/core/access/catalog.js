@@ -34,6 +34,7 @@ const MODULES = Object.freeze({
   listings: "Marketplace listings",
   customerService: "Customer service",
   checklist: "Daily checklist",
+  returns: "Returns",
   invoiceTracker: "Invoice Tracker (old screen)",
   purchasing: "Purchasing",
   opex: "Operating Expenses",
@@ -171,6 +172,17 @@ const ENTRIES = [
 
   // Daily checklist
   ["checklist.daily.use", "operation", "Fill in the daily checklist"],
+
+  // Returns (Dec 15; docs/returns/RETURNS-PLAN.md). Each job opens the Returns screens it works on by itself.
+  ["returns.packages.view", "page", "See returns", { help: "Search returns, a return's page, the waiting list and the hold shelf (read only)" }],
+  ["returns.packages.receive", "operation", "Receive returns", {
+    requires: [],
+    help: "Scan return packages, add what was in the box and its condition; sealed items go straight back into stock",
+  }],
+  ["returns.items.decide", "operation", "Decide returned items", {
+    requires: [],
+    help: "Hold shelf: back into stock (same or another SKU), throw away, send to market; undo; reopen a finished return",
+  }],
 
   // Invoice Tracker (old screen)
   ["invoiceTracker.invoices.view", "page", "See Invoice Tracker invoices", { sensitive: "costs" }],

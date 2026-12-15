@@ -48,6 +48,8 @@ const NAMES = {
   "/daily-checklist": "Daily Checklist",
   "/label-generator": "Label Generator",
   "/customer-service": "Customer Service",
+  "/returns": "Returns",
+  "/returns/:id": "A return's page",
   "/invoice-tracker": "Invoice Tracker",
   "/brands": "Brands",
   "/sku-merge": "SKU Merge",

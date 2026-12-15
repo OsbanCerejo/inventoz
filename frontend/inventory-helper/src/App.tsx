@@ -34,6 +34,8 @@ import BarcodeScan from "./pages/BarcodeScan";
 import PackingAnalytics from "./pages/PackingAnalytics";
 import LabelGenerator from "./pages/LabelGenerator";
 import CustomerService from "./pages/CustomerService";
+import ReturnsPage from "./returns/ReturnsPage";
+import ReturnDetailPage from "./returns/ReturnDetailPage";
 import InvoiceTracker from "./pages/InvoiceTracker";
 import Login from "./pages/Login";
 import { LoginSetup, LoginVerify } from "./pages/LoginSecondStep";
@@ -450,6 +452,22 @@ function AppContent() {
               element={
                 <ProtectedRoute resource="customerService" action="view" menuItem="customerService">
                   <CustomerService />
+                </ProtectedRoute>
+              }
+            />
+            <Route
+              path="/returns"
+              element={
+                <ProtectedRoute menuItem="returns">
+                  <ReturnsPage />
+                </ProtectedRoute>
+              }
+            />
+            <Route
+              path="/returns/:id"
+              element={
+                <ProtectedRoute menuItem="returns">
+                  <ReturnDetailPage />
                 </ProtectedRoute>
               }
             />

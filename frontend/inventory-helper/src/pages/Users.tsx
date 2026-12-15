@@ -246,6 +246,16 @@ const MODULE_CONFIG: Record<string, ModuleConfig> = {
       archive: { label: 'Archive', description: 'Archive or cancel tickets' },
     },
   },
+  returns: {
+    label: 'Returns',
+    resources: ['returns'],
+    menuLabel: 'Show Returns in menu',
+    actions: {
+      view:   { label: 'View',    description: 'Search returns and see the waiting list and the hold shelf' },
+      create: { label: 'Receive', description: 'Scan return packages and add what was in them; sealed items go straight back into stock' },
+      edit:   { label: 'Decide',  description: 'Decide hold-shelf items (back into stock, throw away, send to market), undo, reopen' },
+    },
+  },
   users: {
     label: 'User Management',
     resources: ['users'],

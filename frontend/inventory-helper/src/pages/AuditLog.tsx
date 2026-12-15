@@ -49,6 +49,9 @@ const ACTION_META: Record<string, { label: string; color: "success" | "warning" 
   create: { label: "CREATE", color: "success", icon: <AddCircleOutlineIcon fontSize="small" /> },
   update: { label: "UPDATE", color: "warning", icon: <EditIcon fontSize="small" /> },
   delete: { label: "DELETE", color: "error", icon: <DeleteOutlineIcon fontSize="small" /> },
+  restock: { label: "RETURNED TO STOCK", color: "success", icon: <AddCircleOutlineIcon fontSize="small" /> },
+  restock_undone: { label: "RETURN UNDONE", color: "warning", icon: <EditIcon fontSize="small" /> },
+  restock_removed: { label: "RETURN REMOVED", color: "warning", icon: <DeleteOutlineIcon fontSize="small" /> },
 };
 
 const ENTITY_LABELS: Record<string, string> = {
@@ -58,6 +61,7 @@ const ENTITY_LABELS: Record<string, string> = {
   inbound: "Inbound",
   sales: "Sales",
   invoice: "Invoice",
+  return: "Return",
 };
 
 function formatDate(ts: string) {
