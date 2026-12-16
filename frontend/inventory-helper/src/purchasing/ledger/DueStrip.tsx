@@ -1,5 +1,5 @@
 // "When it is due" on the Overview: everything outstanding as one bar, split by when it falls due, with each amount
-// under it. One thin strip across the page, so the vendor table below gets the full width.
+// under it. Thin, so the vendor table below keeps the page; narrow when it shares the row with the weekly chart.
 import { Box, Tooltip, Typography } from "@mui/material";
 import { formatCents, tokens } from "../ui";
 import { BUCKETS, BUCKET_LABELS } from "./format";
@@ -15,7 +15,7 @@ const COLORS: Record<DueBucket, string> = {
   nodate: "#98a3b5",
 };
 
-export function DueStrip({ buckets, totalCents }: { buckets: Record<DueBucket, number>; totalCents: number }) {
+export function DueStrip({ buckets, totalCents, narrow = false }: { buckets: Record<DueBucket, number>; totalCents: number; narrow?: boolean }) {
   const share = (cents: number) => (totalCents > 0 ? `${Math.round((cents / totalCents) * 1000) / 10}%` : "0%");
   const parts = BUCKETS.filter((b) => buckets[b] > 0);
   return (
@@ -37,7 +37,7 @@ export function DueStrip({ buckets, totalCents }: { buckets: Record<DueBucket, n
           ))}
         </Box>
       )}
-      <Box component="dl" sx={{ m: 0, display: "grid", columnGap: 2, rowGap: 1, gridTemplateColumns: { xs: "repeat(2, minmax(0, 1fr))", sm: "repeat(3, minmax(0, 1fr))", md: "repeat(6, minmax(0, 1fr))" } }}>
+      <Box component="dl" sx={{ m: 0, display: "grid", columnGap: 2, rowGap: 1, gridTemplateColumns: { xs: "repeat(2, minmax(0, 1fr))", sm: "repeat(3, minmax(0, 1fr))", md: "repeat(6, minmax(0, 1fr))", ...(narrow ? { lg: "repeat(3, minmax(0, 1fr))" } : {}) } }}>
         {BUCKETS.map((b) => (
           <Box key={b} data-bucket={b}>
             <Typography component="dt" variant="caption" sx={{ display: "flex", alignItems: "center", gap: 0.75, color: tokens.color.muted }}>

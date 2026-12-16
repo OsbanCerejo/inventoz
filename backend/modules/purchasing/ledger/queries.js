@@ -19,7 +19,7 @@ const { httpError } = require("../shared/db");
 const { todayNY, addDays, daysBetween, isDate } = require("./dates");
 const termsLib = require("./terms");
 const vendorTerms = require("./vendorTerms");
-const { duePartsOf, dueSummary, DUE_VIEWS } = require("./dueParts");
+const { duePartsOf, dueSummary, DUE_VIEWS, payWeeksOf } = require("./dueParts");
 const {
   cents,
   json,
@@ -427,6 +427,7 @@ const createLedgerQueries = ({ sequelize, today = () => todayNY() }) => {
       paidSince: since,
       paidDays: days,
       openInvoices: new Set(rows.map((r) => r.invoiceId)).size,
+      payWeeks: payWeeksOf(rows, d),
       // Release 5.2 (TT-7): invoices whose bill and items differ once received and checked, not checked yet.
       totalsToCheck: await bt.countToCheck(sequelize, {
         transaction,

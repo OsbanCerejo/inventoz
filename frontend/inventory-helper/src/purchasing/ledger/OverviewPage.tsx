@@ -12,6 +12,7 @@ import { formatDate } from "../shared/dates";
 import { ledgerApi } from "./ledgerApi";
 import { limitStatus } from "./format";
 import { DueStrip } from "./DueStrip";
+import { PayWeeksChart } from "./PayWeeksChart";
 import { NightlyLine } from "./NightlyChecks";
 import type { VendorBalance } from "./types";
 
@@ -81,6 +82,7 @@ export default function OverviewPage() {
   if (!dash.data) return <LoadingState label="Loading the overview" />;
   const d = dash.data;
   const toInvoices = (query: string) => (invoicesReadable ? () => navigate(`/purchasing/invoices${query}`) : undefined);
+  const nameOf = (vendorId: number) => d.vendors.find((v) => v.vendorId === vendorId)?.vendorName ?? "Unknown vendor";
   const vendors = [...d.vendors].filter((v) => v.outstandingCents || v.creditsCents || v.advancesCents).sort((a, b) => b.outstandingCents - a.outstandingCents);
 
   return (
@@ -118,8 +120,9 @@ export default function OverviewPage() {
           bill&apos;s total now that the shipment is received and checked.
         </Alert>
       )}
-      <Box sx={{ mt: 2 }}>
-        <DueStrip buckets={d.buckets} totalCents={d.outstandingCents} />
+      <Box sx={{ mt: 2, display: "grid", gap: 2, gridTemplateColumns: d.payWeeks ? { xs: "minmax(0, 1fr)", lg: "minmax(0, 5fr) minmax(0, 8fr)" } : "minmax(0, 1fr)" }}>
+        <DueStrip buckets={d.buckets} totalCents={d.outstandingCents} narrow={Boolean(d.payWeeks)} />
+        {d.payWeeks && <PayWeeksChart weeks={d.payWeeks} nameOf={nameOf} />}
       </Box>
       <Box sx={{ mt: 2 }}>
         <Panel title="By vendor" flush>

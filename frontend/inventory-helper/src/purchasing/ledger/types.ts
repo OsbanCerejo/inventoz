@@ -379,6 +379,24 @@ export interface VendorBalance extends OldDataAware {
   openInvoices: number;
 }
 
+/** One column of "What to pay each week": its amount and each vendor's part, largest first. */
+export interface PayPart {
+  cents: number;
+  vendors: Array<{ vendorId: number; cents: number }>;
+}
+
+/**
+ * What to pay each week. overdue + weeks + later + noDateCents + heldCents = outstanding. Weeks run Monday to Sunday;
+ * the first starts today.
+ */
+export interface PayWeeks {
+  overdue: PayPart;
+  weeks: Array<PayPart & { from: string; to: string }>;
+  later: PayPart;
+  noDateCents: number;
+  heldCents: number;
+}
+
 export interface Dashboard extends OldDataAware {
   today: string;
   outstandingCents: number;
@@ -396,6 +414,7 @@ export interface Dashboard extends OldDataAware {
   paidSince: string;
   paidDays: number;
   openInvoices: number;
+  payWeeks?: PayWeeks;
   /** Release 5.2: invoices whose bill and items differ once received and checked, not checked yet. */
   totalsToCheck?: number;
   vendors: VendorBalance[];

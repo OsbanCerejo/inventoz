@@ -1,12 +1,14 @@
 "use strict";
 
 // What is due, and when, for the invoice list (Purchasing → Invoices): the "Due now" and "Coming up" columns, the
-// boxes above the list and its due views. Pure functions, no database.
+// boxes above the list and its due views; and for the Overview's chart of what to pay each week. Pure functions, no
+// database.
 //
 // Due now is what is overdue or due today. Amounts on hold are never due: they are kept from being paid. So for one
 // invoice, and for the boxes, always: open = due now + next 7 days + later + on hold.
 
 const { bucketOf } = require("./core");
+const { addDays } = require("./dates");
 
 const sum = (list, f) => list.reduce((s, x) => s + f(x), 0);
 
@@ -71,4 +73,37 @@ const DUE_VIEWS = {
   held: (i) => i.heldCents > 0,
 };
 
-module.exports = { duePartsOf, dueSummary, DUE_VIEWS };
+/**
+ * What to pay each week, for the Overview's chart, from open schedule lines ({ vendorId, dueDate, openCents, heldCents }).
+ * Weeks run Monday to Sunday; the first starts today and ends this Sunday. Each part is { cents, vendors: [{ vendorId,
+ * cents }] }, largest vendor first:
+ *   overdue (due before today), weeks ([{ from, to, ... }]), later (after the last week); noDateCents, heldCents.
+ * Always: overdue + weeks + later + noDateCents + heldCents = everything open.
+ */
+const payWeeksOf = (lines, asOf, count = 6) => {
+  const weekday = new Date(`${asOf}T00:00:00Z`).getUTCDay(); // 0 = Sunday
+  const firstTo = addDays(asOf, (7 - weekday) % 7);
+  const part = () => ({ cents: 0, by: new Map() });
+  const overdue = part();
+  const later = part();
+  const weeks = Array.from({ length: count }, (_, i) => ({ from: i === 0 ? asOf : addDays(firstTo, 7 * i - 6), to: addDays(firstTo, 7 * i), ...part() }));
+  let noDateCents = 0;
+  let heldCents = 0;
+  lines.forEach((l) => {
+    const held = l.heldCents || 0;
+    const cents = l.openCents - held;
+    heldCents += held;
+    if (cents <= 0) return;
+    if (!l.dueDate) {
+      noDateCents += cents;
+      return;
+    }
+    const p = l.dueDate < asOf ? overdue : weeks.find((w) => l.dueDate <= w.to) || later;
+    p.cents += cents;
+    p.by.set(l.vendorId, (p.by.get(l.vendorId) || 0) + cents);
+  });
+  const done = ({ by, ...p }) => ({ ...p, vendors: [...by].map(([vendorId, cents]) => ({ vendorId, cents })).sort((a, b) => b.cents - a.cents || a.vendorId - b.vendorId) });
+  return { overdue: done(overdue), weeks: weeks.map(done), later: done(later), noDateCents, heldCents };
+};
+
+module.exports = { duePartsOf, dueSummary, DUE_VIEWS, payWeeksOf };

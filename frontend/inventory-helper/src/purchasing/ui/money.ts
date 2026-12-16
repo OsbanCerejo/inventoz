@@ -32,6 +32,15 @@ export const formatCents = (cents: Cents, { showPlus = false }: { showPlus?: boo
   return `${sign}$${dollars}.${rest}`;
 };
 
+/** A short amount for narrow spaces: $950, $63.2K, $1.2M. The exact amount must be shown or reachable beside it. */
+export const compactCents = (cents: Cents): string => {
+  assertCents(cents);
+  const dollars = Math.abs(cents) / 100;
+  const short = (n: number) => String(Math.round(n * 10) / 10);
+  const text = dollars < 999.5 ? String(Math.round(dollars)) : dollars < 999950 ? `${short(dollars / 1000)}K` : `${short(dollars / 1000000)}M`;
+  return `${cents < 0 ? "−" : ""}$${text}`;
+};
+
 export const sumCents = (values: readonly Cents[]): Cents =>
   values.reduce((total, v) => {
     assertCents(v);

@@ -2,8 +2,9 @@
 // The invoice list's words for what is due and when (src/purchasing/ledger/dueWords.ts).
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { boxNotes, comingUpCell, dueNowCell, paidWords, whenDue } from "../../src/purchasing/ledger/dueWords.ts";
-import type { DueSummary, InvoiceDue } from "../../src/purchasing/ledger/types.ts";
+import { boxNotes, comingUpCell, dayRange, dueNowCell, notInWeeks, paidWords, payColumns, whenDue } from "../../src/purchasing/ledger/dueWords.ts";
+import type { DueSummary, InvoiceDue, PayWeeks } from "../../src/purchasing/ledger/types.ts";
+import { compactCents } from "../../src/purchasing/ui/money.ts";
 
 const TODAY = "2026-12-16";
 const due = (over: Partial<InvoiceDue>): InvoiceDue => ({
@@ -76,4 +77,37 @@ test("the line under each box", () => {
   assert.equal(boxNotes(s({ dueNowCents: 400000, lateCents: 400000 }), TODAY).now, "All of it late");
   assert.equal(boxNotes(s({ dueNowCents: 500000 }), TODAY).now, "None of it late");
   assert.equal(boxNotes(s({ laterCents: 2852400, noDateCents: 200000 }), TODAY).later, "$2,000.00 of it waiting for a date");
+});
+
+test("what to pay each week: the columns' names, and what has no week", () => {
+  assert.deepEqual([dayRange("2026-12-21", "2026-12-27"), dayRange("2026-12-28", "2027-01-03"), dayRange("2026-12-20", "2026-12-20")], ["Dec 21–27", "Dec 28–Jan 3", "Dec 20"]);
+  const none = { cents: 0, vendors: [] };
+  const w: PayWeeks = {
+    overdue: { cents: 6316760, vendors: [{ vendorId: 7, cents: 6316760 }] },
+    weeks: [
+      { ...none, from: "2026-12-16", to: "2026-12-20" },
+      { cents: 1652400, vendors: [{ vendorId: 22, cents: 1652400 }], from: "2026-12-21", to: "2026-12-27" },
+      { ...none, from: "2026-12-28", to: "2027-01-03" },
+    ],
+    later: none,
+    noDateCents: 10567350,
+    heldCents: 0,
+  };
+  assert.deepEqual(
+    payColumns(w).map((c) => [c.label, c.sub, c.title, c.cents, c.late]),
+    [
+      ["Overdue", undefined, "Overdue", 6316760, true],
+      ["This week", "Dec 16–20", "This week, Dec 16–20", 0, false],
+      ["Next week", "Dec 21–27", "Next week, Dec 21–27", 1652400, false],
+      ["Dec 28–Jan 3", undefined, "Dec 28–Jan 3", 0, false],
+    ]
+  );
+  assert.deepEqual(payColumns({ ...w, later: { cents: 5, vendors: [{ vendorId: 1, cents: 5 }] } }).at(-1)?.label, "After Jan 3");
+  assert.equal(notInWeeks(w), "Not in the chart: $105,673.50 has no due date yet");
+  assert.equal(notInWeeks({ ...w, heldCents: 34800 }), "Not in the chart: $105,673.50 has no due date yet, $348.00 is on hold");
+  assert.equal(notInWeeks({ ...w, noDateCents: 0 }), "");
+});
+
+test("short amounts for phones", () => {
+  assert.deepEqual([0, 95000, 99949, 100000, 6316760, 99994999, 100000000, 123456789, -250000].map(compactCents), ["$0", "$950", "$999", "$1K", "$63.2K", "$999.9K", "$1M", "$1.2M", "−$2.5K"]);
 });

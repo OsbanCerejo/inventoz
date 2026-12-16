@@ -1,9 +1,9 @@
 // The words for what is due and when in the invoice list: the Due now and Coming up columns, what was paid, and the
-// boxes above the list. Kept apart from the screen so the words are tested directly (test/purchasing/dueWords.test.ts).
+// boxes above the list; and for the Overview's chart of what to pay each week. Kept apart from the screen so the words are tested directly (test/purchasing/dueWords.test.ts).
 // The amounts come from the server (backend/modules/purchasing/ledger/dueParts.js).
 import { daysBetween, formatDate, shortDay } from "../shared/dates.ts";
 import { formatCents } from "../ui/money.ts";
-import type { DueSummary, InvoiceDue, InvoiceListItem } from "./types";
+import type { DueSummary, InvoiceDue, InvoiceListItem, PayPart, PayWeeks } from "./types";
 
 /** "today", "tomorrow", "in 10 days", "1 day late", "6 days late", counted from asOf. */
 export const whenDue = (asOf: string, dueDate: string): string => {
@@ -69,3 +69,40 @@ export const boxNotes = (s: DueSummary, asOf: string) => ({
   next7: `${shortDay(plusDays(asOf, 1))} to ${shortDay(plusDays(asOf, 7))}`,
   later: s.noDateCents > 0 ? `${formatCents(s.noDateCents)} of it waiting for a date` : `After ${shortDay(plusDays(asOf, 7))}`,
 });
+
+/** "Dec 21–27", "Dec 28–Jan 3", one day "Dec 20". */
+export const dayRange = (from: string, to: string): string => {
+  if (from === to) return shortDay(from);
+  return from.slice(0, 7) === to.slice(0, 7) ? `${shortDay(from)}–${Number(to.slice(8, 10))}` : `${shortDay(from)}–${shortDay(to)}`;
+};
+
+export interface PayColumn extends PayPart {
+  key: string;
+  /** Under the column, with sub on a second line. */
+  label: string;
+  sub?: string;
+  /** In full, for the list of vendors and screen readers. */
+  title: string;
+  late: boolean;
+}
+
+/** The chart's columns: overdue, each week, and what comes after them only when there is something. */
+export const payColumns = (w: PayWeeks): PayColumn[] => {
+  const columns: PayColumn[] = [{ ...w.overdue, key: "overdue", label: "Overdue", title: "Overdue", late: true }];
+  w.weeks.forEach(({ from, to, cents, vendors }, i) => {
+    const range = dayRange(from, to);
+    const name = i === 0 ? "This week" : i === 1 ? "Next week" : null;
+    columns.push({ cents, vendors, key: from, label: name ?? range, sub: name ? range : undefined, title: name ? `${name}, ${range}` : range, late: false });
+  });
+  if (w.later.cents > 0 && w.weeks.length) {
+    const after = `After ${shortDay(w.weeks[w.weeks.length - 1].to)}`;
+    columns.push({ ...w.later, key: "later", label: after, title: after, late: false });
+  }
+  return columns;
+};
+
+/** What has no week, so the chart leaves it out. Empty when there is none. */
+export const notInWeeks = (w: PayWeeks): string => {
+  const parts = [w.noDateCents > 0 ? `${formatCents(w.noDateCents)} has no due date yet` : "", w.heldCents > 0 ? `${formatCents(w.heldCents)} is on hold` : ""].filter(Boolean);
+  return parts.length ? `Not in the chart: ${parts.join(", ")}` : "";
+};

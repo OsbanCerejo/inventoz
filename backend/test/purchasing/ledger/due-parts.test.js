@@ -7,7 +7,7 @@ require("../../support/env");
 const { test, before, after, beforeEach } = require("node:test");
 const assert = require("node:assert/strict");
 const { prepareDatabase, reset, loadModels } = require("../../support/db");
-const { duePartsOf } = require("../../../modules/purchasing/ledger/dueParts");
+const { duePartsOf, payWeeksOf } = require("../../../modules/purchasing/ledger/dueParts");
 const { rid, ADMIN, makeLedger, createVendor, createInvoice } = require("./support/fixtures");
 
 const TODAY = "2026-12-16";
@@ -73,6 +73,46 @@ test("amounts on hold are never due; a line all on hold is left out", () => {
   assert.deepEqual([none.nowCents, none.since, none.next], [0, null, null]);
 });
 
+test("each week: overdue, this week from today to Sunday, then Monday to Sunday; held and undated amounts apart", () => {
+  // Dec 16, 2026 is a Wednesday.
+  const v1 = { vendorId: 1 };
+  const v2 = { vendorId: 2 };
+  const lines = [
+    line("2026-12-15", 100, v1),
+    line("2026-12-01", 250, v2),
+    line("2026-12-16", 10, v1),
+    line("2026-12-20", 20, v1),
+    line("2026-12-21", 30, v1),
+    line("2026-12-27", 40, v2),
+    line("2026-12-28", 50, v1),
+    line("2027-01-24", 60, v1),
+    line("2027-01-25", 70, v1),
+    line(null, 80, v2),
+    line("2026-12-26", 1000, { ...v1, heldCents: 900 }),
+    line("2026-12-26", 500, { ...v1, heldCents: 500 }),
+  ];
+  const w = payWeeksOf(lines, TODAY);
+  assert.deepEqual(w.overdue, { cents: 350, vendors: [{ vendorId: 2, cents: 250 }, { vendorId: 1, cents: 100 }] });
+  assert.deepEqual(
+    w.weeks.map((x) => [x.from, x.to, x.cents]),
+    [
+      ["2026-12-16", "2026-12-20", 30],
+      ["2026-12-21", "2026-12-27", 170],
+      ["2026-12-28", "2027-01-03", 50],
+      ["2027-01-04", "2027-01-10", 0],
+      ["2027-01-11", "2027-01-17", 0],
+      ["2027-01-18", "2027-01-24", 60],
+    ]
+  );
+  assert.deepEqual(w.weeks[1].vendors, [{ vendorId: 1, cents: 130 }, { vendorId: 2, cents: 40 }]);
+  assert.deepEqual([w.later.cents, w.noDateCents, w.heldCents], [70, 80, 1400]);
+  const total = w.overdue.cents + w.weeks.reduce((s, x) => s + x.cents, 0) + w.later.cents + w.noDateCents + w.heldCents;
+  assert.equal(total, lines.reduce((s, l) => s + l.openCents, 0));
+  // On a Sunday this week is that one day; on a Monday it is the whole week.
+  assert.deepEqual(payWeeksOf([], "2026-12-20").weeks.slice(0, 2).map((x) => [x.from, x.to]), [["2026-12-20", "2026-12-20"], ["2026-12-21", "2026-12-27"]]);
+  assert.deepEqual(payWeeksOf([], "2026-12-21").weeks.slice(0, 2).map((x) => [x.from, x.to]), [["2026-12-21", "2026-12-27"], ["2026-12-28", "2027-01-03"]]);
+});
+
 const fixed = (date) => ({ schemaVersion: 1, type: "fixed_date", fixedDate: date });
 const make = async (number, totalCents, override, extra = {}) => {
   const id = await createInvoice(sequelize, { vendorId: v, number, orderDate: "2026-12-01", totalCents, ...extra });
@@ -107,7 +147,12 @@ test("the list: the boxes add up to Open, stay the same in every view, and each 
   });
   const s = all.summary;
   assert.equal(s.dueNowCents + s.next7Cents + s.laterCents + s.heldCents, s.openCents);
-  assert.equal(s.openCents, (await ledger.query.dashboard({ today: TODAY })).outstandingCents, "the same as the Overview");
+  const dash = await ledger.query.dashboard({ today: TODAY });
+  assert.equal(s.openCents, dash.outstandingCents, "the same as the Overview");
+  // The Overview's weeks: the same amounts by the week they fall due.
+  const w = dash.payWeeks;
+  assert.deepEqual([w.overdue.cents, w.weeks.map((x) => x.cents), w.later.cents, w.noDateCents, w.heldCents], [295000, [50000 + 30000, 1652400, 0, 0, 0, 0], 0, 200000, 34800]);
+  assert.deepEqual(w.overdue.vendors, [{ vendorId: v, cents: 295000 }]);
 
   const by = new Map(all.items.map((i) => [i.invoiceNumber, i]));
   assert.deepEqual([by.get("D-LATE").appliedCents, by.get("D-LATE").creditedCents], [105000, 5000]);

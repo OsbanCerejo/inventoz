@@ -104,8 +104,24 @@ test("the Overview and the invoice show what is over the limit", async () => {
   await page.waitForText("Over the credit limit, due on the order date");
 });
 
-test("the Overview's vendor table shows every column, with the over-limit words, on a tablet, a laptop and the owner's screen", async () => {
+test("the Overview's weekly chart: $44,000 overdue and the rest in its weeks, like the API; a column lists its vendors", async () => {
+  const { payWeeks: w, outstandingCents } = await admin.get("/dashboard");
+  assert.equal([w.overdue, ...w.weeks, w.later].reduce((s, p) => s + p.cents, 0) + w.noDateCents + w.heldCents, outstandingCents);
+  assert.equal(w.overdue.cents, 4400000);
+  await page.goto(`${stack.appUrl}/purchasing`);
+  await page.waitFor("!!document.querySelector('[data-testid=pay-weeks]')", { label: "the weekly chart" });
+  const drawn = await page.evaluate("[...document.querySelectorAll('[data-testid=pay-weeks] [data-week]')].map((x) => [x.dataset.week, Number(x.querySelector('[data-amount]').dataset.amount)])");
+  assert.deepEqual(drawn, [["overdue", w.overdue.cents], ...w.weeks.map((x) => [x.from, x.cents]), ...(w.later.cents ? [["later", w.later.cents]] : [])]);
+  assert.match(await P.textOf(page, "[data-week=overdue]"), /\$44,000\.00[^]*Overdue/);
+  assert.equal(await page.evaluate("!!document.querySelector('[data-testid=pay-weeks-apart]')"), false, "nothing is on hold or undated");
+  await page.evaluate("document.querySelector('[data-week=overdue]').dispatchEvent(new MouseEvent('mouseover', { bubbles: true }))");
+  await page.waitFor("[...document.querySelectorAll('[role=tooltip]')].some((t) => /Overdue: \\$44,000\\.00[^]*ABC Supply/.test(t.innerText))", { label: "the column's vendors" });
+  await P.shot(page, "overview-weeks-tooltip");
+});
+
+test("the Overview's vendor table shows every column, with the over-limit words, on a tablet, a laptop and the owner's screen; a phone only fits the page", async () => {
   for (const [w, h] of [
+    [390, 844],
     [1024, 768],
     [1366, 900],
     [1745, 1260],
@@ -122,7 +138,7 @@ test("the Overview's vendor table shows every column, with the over-limit words,
     await P.shot(page, `overview-over-limit-${w}`);
     // eslint-disable-next-line no-await-in-loop
     const hidden = await page.evaluate("(() => { const t = document.querySelector('table').parentElement; return [t.scrollWidth - t.clientWidth, t.scrollHeight - t.clientHeight]; })()");
-    assert.ok(hidden.every((x) => x <= 1), `at ${w}: ${hidden}`);
+    if (w >= 1024) assert.ok(hidden.every((x) => x <= 1), `at ${w}: ${hidden}`);
     // eslint-disable-next-line no-await-in-loop
     assert.ok((await page.horizontalOverflow()) <= 1, `no sideways scroll at ${w}`);
   }
