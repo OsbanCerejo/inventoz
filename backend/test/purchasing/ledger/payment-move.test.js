@@ -21,6 +21,8 @@ const { createVendor, createInvoice, addTermsAgreement, rowsOf, one, count, rid,
 // The real New York date. It was fixed at 2026-12-04, but MV-PARTIAL is entered through the real route, so its first
 // payment is dated with the day the test runs: from Dec 5 on the move rightly refused it as "dated after today".
 const TODAY = todayNY();
+// MV-PARTIAL's due date: always ahead, so its first payment (entered today) is never dated after it.
+const PARTIAL_DUE = new Date(Date.parse(`${TODAY}T00:00:00Z`) + 30 * 86400000).toISOString().slice(0, 10);
 let db;
 let sequelize;
 let app;
@@ -65,7 +67,7 @@ before(async () => {
   const base = { vendorName: "Move Fragrance Supply", orderDate: "2026-10-01", items: [{ sku: "TST-ROSE-100", quantity: 10, unitPrice: 10 }], shippingAmount: 0, miscellaneousAmount: 0 };
 
   // Through the real routes ($100 each).
-  const partial = await post("", { ...base, invoiceNumber: "MV-PARTIAL", paymentStatus: "partial", partialPaymentAmount: 30, paymentDueBy: "2026-12-15" });
+  const partial = await post("", { ...base, invoiceNumber: "MV-PARTIAL", paymentStatus: "partial", partialPaymentAmount: 30, paymentDueBy: PARTIAL_DUE });
   assert.equal(partial.status, 201, JSON.stringify(partial.body));
   ids.partial = partial.body.id;
   ids.credit = (await post("", { ...base, invoiceNumber: "MV-CREDIT", paymentStatus: "credit", paymentDueBy: "2026-12-20" })).body.id;
@@ -121,7 +123,7 @@ test("--dry-run writes nothing and predicts every invoice", async () => {
     [7000, "2026-10-30"],
   ]);
   assert.deepEqual(at(ids.paidRows).changes, []);
-  assert.deepEqual(at(ids.partial).expected, { paymentStatus: "partial", paymentDate: null, paymentDueBy: "2026-12-15", partialPaymentAmountCents: 3000 });
+  assert.deepEqual(at(ids.partial).expected, { paymentStatus: "partial", paymentDate: null, paymentDueBy: PARTIAL_DUE, partialPaymentAmountCents: 3000 });
   assert.deepEqual(at(ids.partial).changes, []);
   assert.deepEqual(at(ids.credit).changes, []);
   // "credit" with a payment row becomes "partial" (the Invoice Tracker kept "credit"); amount and due date are kept.
@@ -138,13 +140,13 @@ test("--dry-run writes nothing and predicts every invoice", async () => {
   assert.deepEqual(at(ids.zeroPaid).expected.paymentStatus, "paid");
   assert.deepEqual(at(ids.zeroPaid).changes, []);
   assert.deepEqual(at(ids.archived).changes, []);
-  // The route dated MV-PARTIAL's first payment with its due date (2026-12-15); the move uses the day it was entered.
+  // The route dated MV-PARTIAL's first payment with its due date; the move uses the day it was entered.
   // The New York day it was entered (stored at the app's fixed -04:00 offset, so after 11 PM in winter the stored
   // date is the next day).
   const stored = (await one(sequelize, "SELECT DATE_FORMAT(createdAt, '%Y-%m-%dT%H:%i:%s') AS d FROM invoiceTrackerPartialPayments WHERE invoiceId = :id", { id: ids.partial })).d;
   const entered = nyDateOfStored(stored, sequelize.options.timezone);
   assert.deepEqual(at(ids.partial).settlements.map((x) => [x.amountCents, x.date]), [[3000, entered]]);
-  assert.match(at(ids.partial).notes[0], /dated .*, the day it was entered, not the due date 2026-12-15/);
+  assert.match(at(ids.partial).notes[0], new RegExp(`dated .*, the day it was entered, not the due date ${PARTIAL_DUE}`));
   assert.equal(plan.settlements, 5);
   assert.equal(plan.settlementCents, 50000 + 2000 + 7000 + 3000 + 2500);
   assert.equal(plan.changed, 2);

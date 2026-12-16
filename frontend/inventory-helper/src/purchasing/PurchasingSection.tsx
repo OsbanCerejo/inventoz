@@ -107,7 +107,10 @@ export default function PurchasingSection() {
 
   const shell = (content: ReactNode) => (
     <ThemeProvider theme={purchasingTheme}>
-      <Box sx={{ bgcolor: tokens.color.bg, minHeight: "100%", px: { xs: 2, md: 3 }, py: 3, color: tokens.color.ink, minWidth: 0 }}>{content}</Box>
+      {/* purchasing-page: the whole window's width (App.css). */}
+      <Box className="purchasing-page" sx={{ bgcolor: tokens.color.bg, minHeight: "100%", px: { xs: 2, md: 3 }, pt: 1, pb: 3, color: tokens.color.ink, minWidth: 0 }}>
+        {content}
+      </Box>
     </ThemeProvider>
   );
   const spinner = (
@@ -179,10 +182,10 @@ export default function PurchasingSection() {
   return shell(
     <PurchasingContext.Provider value={access}>
       <AuthorityContext.Provider value={authority}>
-        <PageHeader
-          title="Purchasing"
-          description="Vendors, invoices, receiving and payments."
-        />
+        {/* The menu and the tabs already say where you are; the heading is for screen readers only. */}
+        <Typography component="h1" sx={{ position: "absolute", width: "1px", height: "1px", overflow: "hidden", clip: "rect(0 0 0 0)", whiteSpace: "nowrap" }}>
+          Purchasing
+        </Typography>
         <Tabs value={current} variant="scrollable" allowScrollButtonsMobile sx={{ mb: 2, borderBottom: `1px solid ${tokens.color.line}` }}>
           {tabs.map((a) => (
             <Tab key={a} value={a} label={LABELS[a].label} component={RouterLink} to={`/purchasing/${LABELS[a].path}`} sx={{ textTransform: "none" }} />

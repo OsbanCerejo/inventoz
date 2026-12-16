@@ -61,9 +61,11 @@ test("before any night has run: Reports says so, the Overview shows no nightly l
   await page.waitForText("Nightly checks");
   await page.waitFor("!!document.querySelector('[data-testid=nightly-empty]')", { label: "the empty nightly panel" });
   assert.match(await P.textOf(page, "[data-testid=nightly-empty]"), /No nightly result yet/);
+  // The Overview speaks of the checks only when something is wrong.
   await page.goto(`${stack.appUrl}/purchasing`);
-  await page.waitForText("All integrity checks pass.");
-  assert.equal(await page.evaluate("!!document.querySelector('[data-testid=nightly-summary]')"), false);
+  await page.waitForText("When it is due");
+  await P.sleep(500);
+  assert.equal(await page.evaluate("!!document.querySelector('[data-testid=nightly-summary], [data-testid=controls-failing]')"), false);
 });
 
 test("four nights after the move, the last two failing: the Overview says what fails and since when", async () => {
@@ -134,9 +136,16 @@ test("Reports lists every night, newest first, with the failing check and its de
 test("once fixed, the live check passes at once; the nightly line stays red until the next night passes", async () => {
   await setStatus("credit");
   await page.goto(`${stack.appUrl}/purchasing`);
-  await page.waitForText("All integrity checks pass.");
   await page.waitFor("!!document.querySelector('[data-testid=nightly-summary]')", { label: "the nightly line" });
   assert.match(await P.textOf(page, "[data-testid=nightly-summary]"), /1 check failing/);
+  await P.sleep(500);
+  assert.equal(await page.evaluate("!!document.querySelector('[data-testid=controls-failing]')"), false);
+  // The next night passes: the Overview says nothing again.
+  assert.equal((await runs(addDays(TODAY, 1)).runNightly()).result, "passed");
+  await page.goto(`${stack.appUrl}/purchasing`);
+  await page.waitForText("When it is due");
+  await P.sleep(500);
+  assert.equal(await page.evaluate("!!document.querySelector('[data-testid=nightly-summary], [data-testid=controls-failing]')"), false);
 });
 
 test("no server errors and no uncaught page errors during these flows", () => {

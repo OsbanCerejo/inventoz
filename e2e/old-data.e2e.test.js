@@ -129,11 +129,11 @@ test("hidden: the Overview counts only the new invoice, like the API", async () 
   const dash = await admin.get("/dashboard");
   assert.equal(dash.outstandingCents, 9000);
   await page.goto(`${stack.appUrl}/purchasing`);
-  await page.waitFor("!!document.querySelector('[data-testid=old-data-hidden]')", { label: "hidden note on the Overview" });
   await page.waitFor(`(() => { const p = [...document.querySelectorAll('p')].find((x) => x.innerText.trim() === 'Outstanding'); return p && p.nextElementSibling && p.nextElementSibling.innerText.trim() === ${JSON.stringify(P.money(9000))}; })()`, {
     label: "Outstanding $90.00",
   });
-  await page.waitForText("The checks always cover old data too.");
+  // The owner took the note off the Overview (Dec 16); the lists and Reports still carry it.
+  assert.equal(await page.evaluate("!!document.querySelector('[data-testid=old-data-hidden]')"), false);
 });
 
 test("hidden: the old invoice still opens from its link, marked old", async () => {

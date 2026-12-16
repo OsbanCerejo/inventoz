@@ -41,7 +41,7 @@ export function KpiTile({ label, value, note, tone, onClick }: KpiTileProps) {
     borderTop: tone ? `3px solid ${tokens.tone[tone].fg}` : `1px solid ${tokens.color.line}`,
   } as const;
   return onClick ? (
-    <ButtonBase onClick={onClick} sx={{ ...frame, display: "block", "&:focus-visible": { outline: `2px solid ${tokens.color.accent}` } }}>
+    <ButtonBase onClick={onClick} sx={{ ...frame, display: "flex", alignItems: "flex-start", "&:focus-visible": { outline: `2px solid ${tokens.color.accent}` } }}>
       {body}
     </ButtonBase>
   ) : (

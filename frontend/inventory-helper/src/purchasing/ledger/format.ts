@@ -1,6 +1,6 @@
 // Words and status chips for ledger values.
 import type { Status } from "../ui";
-import type { GoodsFilter } from "./ledgerApi";
+import type { DueView, GoodsFilter } from "./ledgerApi";
 import type { AgingKey, DueBucket, HoldReason, InvoiceListItem, InvoiceStatus, TransactionStatus, TransactionType, VendorBalance } from "./types";
 
 export const invoiceStatus: Record<InvoiceStatus, Status> = {
@@ -32,11 +32,20 @@ export const GOODS_FILTERS: Array<{ value: "" | GoodsFilter; label: string }> = 
   { value: "inbound", label: "Inbound" },
 ];
 
-export const INVOICE_VIEWS: Array<{ value: string; label: string }> = [
+/**
+ * The invoice list's views. `due` ones list the invoices behind a box above the list, due soonest first; the ones with
+ * `box` are opened from their box, so their tab shows only while they are open.
+ */
+export const INVOICE_VIEWS: Array<{ value: string; label: string; due?: DueView; box?: true }> = [
   { value: "", label: "All" },
+  { value: "open", label: "Open", due: "open", box: true },
+  { value: "due_now", label: "Due now", due: "now" },
+  { value: "next7", label: "Next 7 days", due: "next7" },
+  { value: "later", label: "Later", due: "later", box: true },
+  { value: "on_hold", label: "On hold", due: "held", box: true },
+  { value: "overdue", label: "Overdue" },
   { value: "unpaid", label: "Unpaid" },
   { value: "partially_paid", label: "Partly paid" },
-  { value: "overdue", label: "Overdue" },
   { value: "paid", label: "Paid" },
   { value: "not_scheduled", label: "No schedule yet" },
   // Release 5.2 (TT-7): the bill and the items differ once received and checked, and nobody checked it yet.

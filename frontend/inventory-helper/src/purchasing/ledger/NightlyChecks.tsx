@@ -32,16 +32,15 @@ export const nightlySummary = (n: NightlyChecks): { tone: "ok" | "warn" | "bad";
   return { tone: "bad", text: `Nightly check ${formatDate(l.runDate)}: ${names.length} ${names.length === 1 ? "check" : "checks"} failing${earlier ? ` since ${earlier}` : ""}: ${names.join("; ")}.` };
 };
 
-/** One line under the Overview's figures. Shows nothing until the first night has run. */
+/** One line under the Overview's figures, only when the latest night needs attention (Reports has every night). */
 export function NightlyLine() {
   const loader = useCallback(() => ledgerApi.nightlyChecks(1), []);
   const nightly = useLoad(loader);
   const s = nightly.data ? nightlySummary(nightly.data) : null;
-  if (!s) return null;
+  if (!s || s.tone === "ok") return null;
   return (
     <Typography variant="body2" data-testid="nightly-summary" sx={{ mt: 0.5, color: tokens.tone[s.tone].fg }}>
-      {s.text}
-      {s.tone !== "ok" && " See Reports."}
+      {s.text} See Reports.
     </Typography>
   );
 }

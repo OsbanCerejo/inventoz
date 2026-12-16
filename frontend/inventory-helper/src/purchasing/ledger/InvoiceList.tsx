@@ -18,6 +18,7 @@ import { formatDate } from "../shared/dates";
 import { vendorApi } from "../vendors/vendorApi";
 import { ledgerApi, type GoodsFilter } from "./ledgerApi";
 import { GOODS_FILTERS, INVOICE_VIEWS, arrivalStatus, invoiceStatus } from "./format";
+import { boxNotes, comingUpCell, dueNowCell, paidWords, type DueCell } from "./dueWords";
 import { VendorPicker, type VendorOption } from "./VendorPicker";
 import { PaymentDrawer } from "./drawers/PaymentDrawer";
 import { NotMovedBanner } from "./LedgerNotice";
@@ -34,16 +35,35 @@ const SORTS = [
 ];
 const PAGE_SIZE = 50;
 
+/** An amount with short lines under it (Due now, Coming up); a dash when there is nothing. */
+function DueAmount({ cell, strong = false }: { cell: DueCell | null; strong?: boolean }) {
+  if (!cell) return <>—</>;
+  const color = strong ? (cell.late ? tokens.tone.bad.fg : tokens.tone.warn.fg) : undefined;
+  return (
+    <Box title={cell.title} sx={{ whiteSpace: "nowrap" }}>
+      <Box sx={{ fontWeight: strong ? 600 : undefined, color }}>{cell.amount}</Box>
+      {cell.lines.map((line) => (
+        <Typography key={line} variant="caption" sx={{ display: "block", color: color ?? tokens.color.muted }}>
+          {line}
+        </Typography>
+      ))}
+    </Box>
+  );
+}
+
 export default function InvoiceList() {
   const access = usePurchasingAccess();
   const navigate = useNavigate();
   const [params, setParams] = useSearchParams();
-  const view = INVOICE_VIEWS.some((v) => v.value === params.get("view")) ? (params.get("view") as string) : "";
+  const viewDef = INVOICE_VIEWS.find((v) => v.value === params.get("view")) ?? INVOICE_VIEWS[0];
+  const view = viewDef.value;
   const q = params.get("q") ?? "";
   const vendorId = Number(params.get("vendorId")) || null;
   const archived = (["include", "only"].includes(params.get("archived") ?? "") ? params.get("archived") : "exclude") as "include" | "exclude" | "only";
   const goods = (GOODS_FILTERS.some((g) => g.value === params.get("goods")) ? params.get("goods") : "") as "" | GoodsFilter;
-  const sort = SORTS.some((s) => s.value === params.get("sort")) ? (params.get("sort") as string) : "orderDate.desc";
+  // The due views start with what is due soonest; a sort someone picks stays.
+  const defaultSort = viewDef.due ? "dueDate.asc" : "orderDate.desc";
+  const sort = SORTS.some((s) => s.value === params.get("sort")) ? (params.get("sort") as string) : defaultSort;
   const page = Math.max(1, Number(params.get("page")) || 1);
   const [search, setSearch] = useState(q);
   const [vendor, setVendor] = useState<VendorOption | null>(null);
@@ -94,7 +114,8 @@ export default function InvoiceList() {
   const loader = useCallback(
     () =>
       ledgerApi.invoices({
-        status: view && view !== "overdue" && view !== "totals_to_check" ? view : undefined,
+        status: view && !viewDef.due && view !== "overdue" && view !== "totals_to_check" ? view : undefined,
+        due: viewDef.due,
         overdue: view === "overdue" ? "true" : undefined,
         totals: view === "totals_to_check" ? "to_check" : undefined,
         q: q || undefined,
@@ -106,10 +127,11 @@ export default function InvoiceList() {
         page,
         pageSize: PAGE_SIZE,
       }),
-    [view, q, vendorId, archived, goods, sortKey, direction, page]
+    [view, viewDef.due, q, vendorId, archived, goods, sortKey, direction, page]
   );
   const list = useLoad(loader);
   const data = list.data;
+  const asOf = data?.asOf ?? "";
   const canPay = access.write("payments") && access.can("payments", "record");
 
   const columns: Column<InvoiceListItem>[] = useMemo(
@@ -129,8 +151,21 @@ export default function InvoiceList() {
         ),
       },
       { key: "vendor", label: "Vendor", render: (i) => <Box sx={{ minWidth: 120 }}>{i.vendorName ?? "—"}</Box> },
-      { key: "total", label: "Total", align: "right", render: (i) => formatCents(i.totalCents) },
-      { key: "paid", label: "Paid", align: "right", render: (i) => (i.scheduled ? formatCents(i.appliedCents) : "—") },
+      {
+        key: "total",
+        label: "Total",
+        align: "right",
+        render: (i) => (
+          <Box>
+            {formatCents(i.totalCents)}
+            {i.appliedCents > 0 && (
+              <Typography variant="caption" sx={{ display: "block", color: tokens.color.muted }}>
+                {paidWords(i)}
+              </Typography>
+            )}
+          </Box>
+        ),
+      },
       {
         key: "open",
         label: "Open",
@@ -149,28 +184,8 @@ export default function InvoiceList() {
             </Box>
           ),
       },
-      {
-        key: "due",
-        label: "Next due",
-        render: (i) => (
-          <Box sx={{ whiteSpace: "nowrap" }}>
-            {i.nextDueDate ? (
-              formatDate(i.nextDueDate)
-            ) : i.nextDueNote ? (
-              <Typography variant="caption" sx={{ color: tokens.color.muted }}>
-                {i.nextDueNote}
-              </Typography>
-            ) : (
-              "—"
-            )}
-            {i.overdueCents > 0 && (
-              <Typography variant="caption" sx={{ display: "block", color: tokens.tone.bad.fg }}>
-                {formatCents(i.overdueCents)} overdue
-              </Typography>
-            )}
-          </Box>
-        ),
-      },
+      { key: "now", label: "Due now", align: "right", render: (i) => <DueAmount cell={dueNowCell(i.due, asOf)} strong /> },
+      { key: "next", label: "Coming up", align: "right", render: (i) => <DueAmount cell={comingUpCell(i.due, asOf)} /> },
       {
         key: "status",
         label: "Status",
@@ -192,8 +207,11 @@ export default function InvoiceList() {
         },
       },
     ],
-    []
+    [asOf]
   );
+  const summary = data?.summary;
+  const notes = summary && boxNotes(summary, asOf);
+  const openView = (value: string) => () => setParam({ view: value });
 
   return (
     <Box>
@@ -227,17 +245,19 @@ export default function InvoiceList() {
           <OldDataHiddenNote oldData={data.oldData} />
         </Box>
       )}
-      {data && (
+      {summary && notes && (
         <Box sx={{ mb: 2 }}>
           <KpiRow>
-            <KpiTile label="Open" value={formatCents(data.totals.openCents)} note={`${data.total} ${data.total === 1 ? "invoice" : "invoices"} in this view`} />
-            <KpiTile label="Overdue" value={formatCents(data.totals.overdueCents)} tone={data.totals.overdueCents > 0 ? "bad" : undefined} note={`As of ${formatDate(data.asOf)}`} />
-            <KpiTile label="On hold" value={formatCents(data.totals.heldCents)} tone={data.totals.heldCents > 0 ? "warn" : undefined} note="Kept from being paid" />
+            <KpiTile label="Open" value={formatCents(summary.openCents)} note={notes.open} onClick={openView("open")} />
+            <KpiTile label="Due now" value={formatCents(summary.dueNowCents)} tone={summary.lateCents > 0 ? "bad" : summary.dueNowCents > 0 ? "warn" : undefined} note={notes.now} onClick={openView("due_now")} />
+            <KpiTile label="Next 7 days" value={formatCents(summary.next7Cents)} note={notes.next7} onClick={openView("next7")} />
+            <KpiTile label="Later" value={formatCents(summary.laterCents)} note={notes.later} onClick={openView("later")} />
+            <KpiTile label="On hold" value={formatCents(summary.heldCents)} tone={summary.heldCents > 0 ? "warn" : undefined} note="Kept from being paid" onClick={openView("on_hold")} />
           </KpiRow>
         </Box>
       )}
       <FilterBar
-        views={INVOICE_VIEWS.map((v) => ({ key: v.value || "all", label: v.label }))}
+        views={INVOICE_VIEWS.filter((v) => !v.box || v.value === view).map((v) => ({ key: v.value || "all", label: v.label }))}
         view={view || "all"}
         onViewChange={(key) => setParam({ view: key === "all" ? "" : key })}
         search={search}
@@ -272,7 +292,7 @@ export default function InvoiceList() {
           />
         </Box>
         <Box sx={{ width: { xs: "100%", sm: 200 } }}>
-          <SelectField label="Sort" value={sort} onChange={(v) => setParam({ sort: v === "orderDate.desc" ? "" : v })} options={SORTS} />
+          <SelectField label="Sort" value={sort} onChange={(v) => setParam({ sort: v === defaultSort ? "" : v })} options={SORTS} />
         </Box>
       </Box>
       {list.error && !data ? (

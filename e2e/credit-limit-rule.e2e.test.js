@@ -104,6 +104,92 @@ test("the Overview and the invoice show what is over the limit", async () => {
   await page.waitForText("Over the credit limit, due on the order date");
 });
 
+test("the Overview's vendor table shows every column, with the over-limit words, on a tablet, a laptop and the owner's screen", async () => {
+  for (const [w, h] of [
+    [1024, 768],
+    [1366, 900],
+    [1745, 1260],
+  ]) {
+    // eslint-disable-next-line no-await-in-loop
+    await page.resize(w, h);
+    // eslint-disable-next-line no-await-in-loop
+    await page.goto(`${stack.appUrl}/purchasing`);
+    // eslint-disable-next-line no-await-in-loop
+    await page.waitForText("Over limit, due now");
+    // eslint-disable-next-line no-await-in-loop
+    await P.sleep(300);
+    // eslint-disable-next-line no-await-in-loop
+    await P.shot(page, `overview-over-limit-${w}`);
+    // eslint-disable-next-line no-await-in-loop
+    const hidden = await page.evaluate("(() => { const t = document.querySelector('table').parentElement; return [t.scrollWidth - t.clientWidth, t.scrollHeight - t.clientHeight]; })()");
+    assert.ok(hidden.every((x) => x <= 1), `at ${w}: ${hidden}`);
+    // eslint-disable-next-line no-await-in-loop
+    assert.ok((await page.horizontalOverflow()) <= 1, `no sideways scroll at ${w}`);
+  }
+  await page.resize(1366, 900);
+});
+
+/** The invoice list's rows as cells, once it shows exactly these invoices (in this order). */
+const listed = async (numbers) => {
+  await page.waitFor(`JSON.stringify([...document.querySelectorAll('table tbody tr')].map((r) => (r.querySelector('td a') || {}).textContent)) === ${JSON.stringify(JSON.stringify(numbers))}`, { label: `invoices ${numbers.join(", ") || "(none)"}` });
+  return page.evaluate("[...document.querySelectorAll('table tbody tr')].map((r) => [...r.querySelectorAll('td')].map((c) => c.innerText.trim().split(/\\s*\\n\\s*/)))");
+};
+const clickBox = (label) =>
+  page.evaluate(`(() => { const b = [...document.querySelectorAll('button')].find((x) => x.querySelector('p') && x.querySelector('p').innerText.trim() === ${JSON.stringify(label)}); if (!b) return false; b.click(); return true; })()`);
+const tabs = () => page.evaluate("[...document.querySelectorAll('[role=tab]')].map((t) => t.innerText.trim()).filter((t) => ['All', 'Open', 'Due now', 'Next 7 days', 'Later', 'On hold', 'Overdue'].includes(t))");
+
+test("Invoices: $44,000 due now and $21,000 coming up are apart; the boxes add up and list their invoices", async () => {
+  const days = (iso) => Math.round((Date.parse(iso) - Date.parse(new Intl.DateTimeFormat("en-CA", { timeZone: "America/New_York" }).format(new Date()))) / 86400000);
+  // This reads real dates; the seeded ones are Dec 9 (late) and January 2027 (still to come) while the test is new.
+  const { summary } = await admin.get("/invoices");
+  await page.goto(`${stack.appUrl}/purchasing/invoices`);
+  let rows = await listed(["2", "123"]);
+  if (days("2027-01-03") > 7) {
+    assert.deepEqual(rows[0].slice(2, 6), [["$65,000.00"], ["$65,000.00"], ["$44,000.00", `Dec 9 (${-days("2026-12-09")} days late)`, "Over credit limit"], ["$21,000.00", `Jan 8 (in ${days("2027-01-08")} days)`]]);
+    assert.deepEqual(rows[1].slice(2, 6), [["$29,000.00"], ["$29,000.00"], ["—"], ["$29,000.00", `Jan 3 (in ${days("2027-01-03")} days)`]]);
+    assert.deepEqual([summary.openCents, summary.dueNowCents, summary.next7Cents, summary.laterCents], [9400000, 4400000, 0, 5000000]);
+  }
+  assert.equal(summary.dueNowCents + summary.next7Cents + summary.laterCents + summary.heldCents, summary.openCents);
+  for (const [box, cents] of [["Open", summary.openCents], ["Due now", summary.dueNowCents], ["Next 7 days", summary.next7Cents], ["Later", summary.laterCents], ["On hold", summary.heldCents]]) {
+    // eslint-disable-next-line no-await-in-loop
+    assert.equal(await P.kpi(page, box), P.money(cents), box);
+  }
+  await P.shot(page, "invoices-due-columns");
+
+  // Open, Later and On hold are opened from their box; their tab shows only while they are open.
+  assert.deepEqual(await tabs(), ["All", "Due now", "Next 7 days", "Overdue"]);
+  assert.equal(await clickBox("Due now"), true);
+  await page.waitFor("location.search.includes('view=due_now')", { label: "the Due now view" });
+  rows = await listed(["2"]);
+  assert.equal(await P.kpi(page, "Open"), P.money(summary.openCents), "the boxes stay the same in a view");
+  assert.equal(await page.evaluate("[...document.querySelectorAll('select')].find((s) => [...s.options].some((o) => o.value === 'dueDate.asc')).value"), "dueDate.asc");
+  assert.equal(await clickBox("Open"), true);
+  // Due soonest first: invoice 2 (Dec 9) comes before 123 (Jan 3).
+  await listed(["2", "123"]);
+  assert.deepEqual(await tabs(), ["All", "Open", "Due now", "Next 7 days", "Overdue"]);
+  assert.equal(await clickBox("On hold"), true);
+  await page.waitForText("No invoices match. Clear the search or filters, or pick another view.");
+  assert.deepEqual(await tabs(), ["All", "Due now", "Next 7 days", "On hold", "Overdue"]);
+  for (const [w, h] of [
+    [1024, 768],
+    [390, 844],
+  ]) {
+    // eslint-disable-next-line no-await-in-loop
+    await page.resize(w, h);
+    // eslint-disable-next-line no-await-in-loop
+    await page.goto(`${stack.appUrl}/purchasing/invoices`);
+    // eslint-disable-next-line no-await-in-loop
+    await listed(["2", "123"]);
+    // eslint-disable-next-line no-await-in-loop
+    await P.sleep(300);
+    // eslint-disable-next-line no-await-in-loop
+    await P.shot(page, `invoices-due-columns-${w}`);
+    // eslint-disable-next-line no-await-in-loop
+    assert.ok((await page.horizontalOverflow()) <= 1, `no sideways scroll at ${w}`);
+  }
+  await page.resize(1366, 900);
+});
+
 test("a payment put on invoice 2 goes oldest first, and the form says where", async () => {
   await page.goto(`${stack.appUrl}/purchasing/invoices/${ids.i2}`);
   await page.waitForText("Pay this invoice"); // the page loads its data after opening

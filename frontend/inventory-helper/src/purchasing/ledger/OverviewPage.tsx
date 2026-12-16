@@ -6,14 +6,14 @@ import { Alert, Box, Button, Link, Typography } from "@mui/material";
 import { DataTable, KpiRow, KpiTile, StatusChip, formatCents, tokens, type Column } from "../ui";
 import { usePurchasingAccess } from "../context";
 import { useLoad } from "../shared/useLoad";
-import { OldDataHiddenNote } from "../shared/oldData";
 import { ErrorState, LoadingState } from "../shared/states";
 import { Panel, SectionHeader } from "../shared/Panel";
 import { formatDate } from "../shared/dates";
 import { ledgerApi } from "./ledgerApi";
-import { BUCKETS, BUCKET_LABELS, limitStatus } from "./format";
+import { limitStatus } from "./format";
+import { DueStrip } from "./DueStrip";
 import { NightlyLine } from "./NightlyChecks";
-import type { DueBucket, VendorBalance } from "./types";
+import type { VendorBalance } from "./types";
 
 export default function OverviewPage() {
   const access = usePurchasingAccess();
@@ -85,12 +85,7 @@ export default function OverviewPage() {
 
   return (
     <Box>
-      <SectionHeader title="Overview" description={`What we owe vendors as of ${formatDate(d.today)}. Every figure comes from invoice schedules and recorded payments.`} />
-      {d.oldData?.hidden && (
-        <Box sx={{ mb: 1.5 }}>
-          <OldDataHiddenNote oldData={d.oldData} />
-        </Box>
-      )}
+      <SectionHeader title="Overview" />
       <KpiRow>
         <KpiTile label="Outstanding" value={formatCents(d.outstandingCents)} note={`${d.openInvoices} open ${d.openInvoices === 1 ? "invoice" : "invoices"}`} onClick={toInvoices("")} />
         <KpiTile label="Overdue" value={formatCents(d.buckets.overdue)} tone={d.buckets.overdue > 0 ? "bad" : undefined} note={d.overdueHeldCents ? `${formatCents(d.overdueHeldCents)} of it on hold` : "None on hold"} onClick={toInvoices("?view=overdue")} />
@@ -99,10 +94,10 @@ export default function OverviewPage() {
         <KpiTile label="Unused credits and advances" value={formatCents(d.creditsCents + d.advancesCents)} note={`Net owed ${formatCents(d.netCents)}`} />
         <KpiTile label={`Paid in the last ${d.paidDays} days`} value={formatCents(d.paidCents)} note={`${d.paidCount} ${d.paidCount === 1 ? "payment" : "payments"} since ${formatDate(d.paidSince)}`} />
       </KpiRow>
-      {controls.data && (
-        <Typography variant="body2" sx={{ mt: 1.5, color: controls.data.ok ? tokens.tone.ok.fg : tokens.tone.bad.fg }}>
-          {controls.data.ok ? "All integrity checks pass." : `${controls.data.checks.filter((c) => !c.ok).length} integrity check(s) failing. See Reports.`}
-          {d.oldData?.hidden ? " The checks always cover old data too." : ""}
+      {/* The checks say something only when one fails; Reports always shows them all. */}
+      {controls.data && !controls.data.ok && (
+        <Typography variant="body2" data-testid="controls-failing" sx={{ mt: 1.5, color: tokens.tone.bad.fg }}>
+          {controls.data.checks.filter((c) => !c.ok).length} integrity check(s) failing. See Reports.
         </Typography>
       )}
       {access.read("reports") && <NightlyLine />}
@@ -123,22 +118,13 @@ export default function OverviewPage() {
           bill&apos;s total now that the shipment is received and checked.
         </Alert>
       )}
-      <Box sx={{ display: "grid", gap: 2, mt: 2, gridTemplateColumns: { xs: "1fr", lg: "minmax(0, 1fr) minmax(0, 2.2fr)" }, alignItems: "start" }}>
-        <Panel title="When it is due" flush>
-          <Box sx={{ p: 1.5 }}>
-            <DataTable
-              caption="When it is due"
-              rows={BUCKETS.map((b) => ({ bucket: b, cents: d.buckets[b] }))}
-              rowKey={(r) => r.bucket}
-              columns={[
-                { key: "b", label: "Due", render: (r: { bucket: DueBucket; cents: number }) => BUCKET_LABELS[r.bucket] },
-                { key: "c", label: "Amount", align: "right", render: (r: { bucket: DueBucket; cents: number }) => formatCents(r.cents), total: () => <strong>{formatCents(d.outstandingCents)}</strong> },
-              ]}
-            />
-          </Box>
-        </Panel>
-        <Panel title="By vendor" subtitle="Vendors with something open, or unused credit." flush>
-          <Box sx={{ p: 1.5 }}>
+      <Box sx={{ mt: 2 }}>
+        <DueStrip buckets={d.buckets} totalCents={d.outstandingCents} />
+      </Box>
+      <Box sx={{ mt: 2 }}>
+        <Panel title="By vendor" flush>
+          {/* On a tablet the cells sit closer together, so every column still shows without scrolling. */}
+          <Box sx={{ p: 1.5, "& th": { whiteSpace: "normal" }, "& th, & td": { px: { xs: 0.75, lg: 2 } } }}>
             <DataTable
               caption="Balances by vendor"
               rows={vendors}
@@ -146,7 +132,7 @@ export default function OverviewPage() {
               rowKey={(v) => v.vendorId}
               onRowClick={invoicesReadable ? (v) => navigate(`/purchasing/invoices?vendorId=${v.vendorId}`) : undefined}
               empty="Nothing is owed to any vendor."
-              maxHeight={480}
+              maxHeight="none"
             />
           </Box>
         </Panel>

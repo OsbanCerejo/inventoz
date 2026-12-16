@@ -17,6 +17,11 @@
   margin: 0 5%;
 }
 
+/* Purchasing uses the whole window: this takes back .app-container's 5% on each side (5 / 90 of its width). */
+.main-content:has(.purchasing-page) {
+  margin: 0 -5.555%;
+}
+
 .table-container {
   max-height: 70vh;
   overflow-y: auto;

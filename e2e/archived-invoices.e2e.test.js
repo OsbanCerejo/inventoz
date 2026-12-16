@@ -91,7 +91,6 @@ test("the Overview's outstanding total leaves the archived invoices out", async 
   await page.waitFor(`(() => { const p = [...document.querySelectorAll('p')].find((x) => x.innerText.trim() === 'Outstanding'); return p && p.nextElementSibling && p.nextElementSibling.innerText.trim() === ${JSON.stringify(P.money(16000))}; })()`, {
     label: "Outstanding $160.00",
   });
-  await page.waitForText("All integrity checks pass.");
 });
 
 test("the invoice list hides archived invoices; 'Only archived' shows them, marked Archived", async () => {

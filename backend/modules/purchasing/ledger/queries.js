@@ -19,6 +19,7 @@ const { httpError } = require("../shared/db");
 const { todayNY, addDays, daysBetween, isDate } = require("./dates");
 const termsLib = require("./terms");
 const vendorTerms = require("./vendorTerms");
+const { duePartsOf, dueSummary, DUE_VIEWS } = require("./dueParts");
 const {
   cents,
   json,
@@ -845,7 +846,12 @@ const createLedgerQueries = ({ sequelize, today = () => todayNY() }) => {
     inbound: "i.inboundStatus = 'done'",
   };
 
-  /** Invoice Tracker invoices with ledger figures. Filters: vendorId, status, q, archived, overdue, goods; paging. */
+  /**
+   * Invoice Tracker invoices with ledger figures. Filters: vendorId, status, q, archived, overdue, goods, due; paging.
+   * `summary` (the boxes above the list) covers the vendor, search, goods and archived filters but not the view (status,
+   * overdue, totals, due), so the boxes stay the same while someone moves between views; `totals` covers exactly the
+   * invoices listed. Archived invoices are never due (R2-3).
+   */
   const listInvoices = async (filters = {}, { transaction, scope = od.SHOW_ALL } = {}) => {
     const d = dateOr(filters.asOf, today(), "asOf");
     const page = Math.max(1, Number(filters.page) || 1);
@@ -867,10 +873,10 @@ const createLedgerQueries = ({ sequelize, today = () => todayNY() }) => {
     if (archived === "exclude") where.push("i.isArchived = 0");
     if (archived === "only") where.push("i.isArchived = 1");
     // Release 5.2 (TT-7): only the invoices whose bill and items differ and that nobody has checked yet.
-    if (filters.totals !== undefined && filters.totals !== "") {
-      if (filters.totals !== "to_check") throw httpError(400, "totals must be to_check.", "bad_filter");
-      where.push(bt.toCheckSql("i"));
-    }
+    const onlyToCheck = filters.totals !== undefined && filters.totals !== "";
+    if (onlyToCheck && filters.totals !== "to_check") throw httpError(400, "totals must be to_check.", "bad_filter");
+    const dueView = filters.due !== undefined && filters.due !== "" ? filters.due : null;
+    if (dueView !== null && !Object.hasOwn(DUE_VIEWS, dueView)) throw httpError(400, `due must be one of: ${Object.keys(DUE_VIEWS).join(", ")}.`, "bad_filter");
     if (filters.goods !== undefined && filters.goods !== "") {
       if (!Object.hasOwn(GOODS_SQL, filters.goods)) throw httpError(400, `goods must be one of: ${Object.keys(GOODS_SQL).join(", ")}.`, "bad_filter");
       where.push(GOODS_SQL[filters.goods]);
@@ -878,7 +884,7 @@ const createLedgerQueries = ({ sequelize, today = () => todayNY() }) => {
     // Old data hidden (OD-9): a search still says how many old invoices it matched.
     let hiddenOld = 0;
     if (scope.hideOld && filters.q) {
-      const [h] = await q(`SELECT COUNT(*) AS n FROM invoiceTrackerInvoices i WHERE ${where.join(" AND ")} AND NOT (${od.newInvoice("i")})`, r, transaction);
+      const [h] = await q(`SELECT COUNT(*) AS n FROM invoiceTrackerInvoices i WHERE ${[...where, ...(onlyToCheck ? [bt.toCheckSql("i")] : [])].join(" AND ")} AND NOT (${od.newInvoice("i")})`, r, transaction);
       hiddenOld = Number(h.n);
     }
     if (scope.hideOld) where.push(od.newInvoice("i"));
@@ -916,6 +922,8 @@ const createLedgerQueries = ({ sequelize, today = () => todayNY() }) => {
         scheduledCents: s ? s.scheduledCents : null,
         needsResync: s ? s.needsResync : false,
         appliedCents: s ? s.appliedCents : 0,
+        // What was applied, apart: credits, and payments (with earlier ones from the Invoice Tracker).
+        creditedCents: s ? s.appliedByType.creditCents : 0,
         openCents: s ? s.openCents : null,
         heldCents: s ? s.heldCents : 0,
         payableNowCents: s ? s.payableNowCents : null,
@@ -923,6 +931,8 @@ const createLedgerQueries = ({ sequelize, today = () => todayNY() }) => {
         nextDueDate: s && s.nextDue ? s.nextDue.dueDate : null,
         // Why what is open has no due date yet ("Waiting for received date"); null when it has one or nothing is open.
         nextDueNote: s && s.nextDue ? s.nextDue.dueNote : null,
+        // What is due now and what comes up, by amount and date (dueParts.js). Null when nothing can be due.
+        due: s && !b.isArchived ? duePartsOf(s.obligations, d) : null,
         status: s ? s.status : "not_scheduled",
         projectedPaymentStatus: s ? s.legacyProjection.paymentStatus : null,
         balanceUnconfirmed: s ? s.balanceUnconfirmed : false,
@@ -931,6 +941,9 @@ const createLedgerQueries = ({ sequelize, today = () => todayNY() }) => {
         ...(scope.beforeSql ? { old: Boolean(Number(b.isOld)) } : {}),
       };
     });
+    const summary = dueSummary(items);
+    if (onlyToCheck) items = items.filter((i) => i.totalsToCheck);
+    if (dueView) items = items.filter((i) => i.due && DUE_VIEWS[dueView](i));
     if (filters.status) items = items.filter((i) => i.status === filters.status);
     if (String(filters.overdue) === "true") items = items.filter((i) => i.overdueCents > 0);
     const sort = filters.sort || "orderDate";
@@ -955,6 +968,7 @@ const createLedgerQueries = ({ sequelize, today = () => todayNY() }) => {
       pageSize,
       total: items.length,
       totals: { openCents: sum(items, (i) => i.openCents || 0), heldCents: sum(items, (i) => i.heldCents), overdueCents: sum(items, (i) => i.overdueCents) },
+      summary,
       items: items.slice((page - 1) * pageSize, page * pageSize),
       ...(scope.hideOld ? { hiddenOld } : {}),
     };

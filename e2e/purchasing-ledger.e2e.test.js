@@ -353,14 +353,23 @@ test("Overview totals match the invoice list and the API", async () => {
   assert.equal(await P.kpi(page, "Overdue"), P.money(dash.buckets.overdue));
   assert.equal(await P.kpi(page, "Payable now"), P.money(dash.payableNowCents));
   assert.equal(await P.kpi(page, "Unused credits and advances"), P.money(dash.creditsCents + dash.advancesCents));
-  assert.ok((await P.footOf(page, "When it is due")).includes(P.money(dash.outstandingCents)));
+  // The strip's six parts are the API's buckets and add up to what is outstanding.
+  const strip = await page.evaluate("Object.fromEntries([...document.querySelectorAll('[data-testid=due-strip] [data-bucket]')].map((x) => [x.dataset.bucket, x.querySelector('dd').innerText.trim()]))");
+  assert.deepEqual(strip, Object.fromEntries(Object.entries(dash.buckets).map(([b, cents]) => [b, P.money(cents)])));
+  assert.equal(Object.values(dash.buckets).reduce((a, b) => a + b, 0), dash.outstandingCents);
   const vendorRow = (await P.rowsOf(page, "Balances by vendor")).find((r) => r.includes(VENDOR));
   assert.ok(vendorRow && vendorRow.includes(P.money(33000)) && vendorRow.includes(P.money(10000)), vendorRow);
 
   await page.goto(`${stack.appUrl}/purchasing/invoices`);
   await page.waitForText("LB-1003");
   assert.equal(await P.kpi(page, "Open"), P.money(list.totals.openCents), "the list's open total equals Overview's outstanding");
-  assert.equal(await P.kpi(page, "Overdue"), P.money(list.totals.overdueCents));
+  // The boxes add up to Open, and nothing is on hold here, so what is overdue is all that is due now.
+  const s = list.summary;
+  assert.deepEqual([s.openCents, s.dueNowCents, s.dueNowCents + s.next7Cents + s.laterCents + s.heldCents], [33000, 10000, 33000]);
+  for (const [box, cents] of [["Due now", s.dueNowCents], ["Next 7 days", s.next7Cents], ["Later", s.laterCents], ["On hold", s.heldCents]]) {
+    // eslint-disable-next-line no-await-in-loop
+    assert.equal(await P.kpi(page, box), P.money(cents), box);
+  }
 });
 
 test("aging report and integrity checks match the API", async () => {
@@ -483,6 +492,11 @@ test("no sideways scrolling at 1366 and tablet width (1024); screenshots", async
       await P.sleep(500);
       // eslint-disable-next-line no-await-in-loop
       assert.ok((await page.horizontalOverflow()) <= 1, `${name} at ${w}`);
+      // Purchasing uses the whole window, and the Overview's vendor table shows every column without scrolling.
+      // eslint-disable-next-line no-await-in-loop
+      const box = await page.evaluate("(() => { const r = document.querySelector('.purchasing-page').getBoundingClientRect(); const t = document.querySelector('table').parentElement; return { left: Math.round(r.left), gap: Math.round(document.documentElement.clientWidth - r.right), hidden: t.scrollWidth - t.clientWidth, below: t.scrollHeight - t.clientHeight }; })()");
+      assert.deepEqual([box.left, box.gap].map(Math.abs).filter((x) => x > 1), [], `${name} at ${w}: ${JSON.stringify(box)}`);
+      if (name === "overview") assert.ok(box.hidden <= 1 && box.below <= 1, `vendor table at ${w}: ${JSON.stringify(box)}`);
       // eslint-disable-next-line no-await-in-loop
       await P.shot(page, `ledger-${name}-${w}`);
     }

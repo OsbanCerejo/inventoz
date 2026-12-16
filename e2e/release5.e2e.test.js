@@ -127,12 +127,12 @@ const goodsFilter = async (label, expected) => {
   return page.evaluate("location.search");
 };
 
-test("Invoices: the Goods filter; Next due says why there is no date", async () => {
+test("Invoices: the Goods filter; Coming up says why there is no date", async () => {
   // Harbor Light has no terms on file, so nothing it is owed has a due date.
-  const due = await page.evaluate(`[...document.querySelectorAll('table tbody tr')].map((r) => r.querySelectorAll('td')[5].innerText.trim())`);
-  assert.deepEqual(due, ["No terms on file", "No terms on file"]);
+  const due = await page.evaluate(`[...document.querySelectorAll('table tbody tr')].map((r) => r.querySelectorAll('td')[5].innerText.trim().split(/\\s*\\n\\s*/))`);
+  assert.deepEqual(due, [["$20.00", "No terms on file"], ["$276.00", "No terms on file"]]);
   assert.match(await goodsFilter("Not received yet", ["HLF-5002"]), /goods=not_received/);
-  await page.waitForText("1 invoice in this view");
+  await page.waitForText("1 open invoice");
   assert.match(await goodsFilter("Received, to inbound", ["HLF-5001"]), /goods=to_inbound/);
   await shot("invoices-goods-filter");
   assert.match(await goodsFilter("Inbound", []), /goods=inbound/);

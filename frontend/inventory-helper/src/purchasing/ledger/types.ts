@@ -14,6 +14,37 @@ export type TransactionType = "payment" | "credit_memo" | "refund" | "legacy_set
 export type TransactionStatus = "posted" | "failed" | "reversed";
 export type HoldReason = "missing" | "damaged" | "price" | "disputed_total" | "pending_credit" | "pending_approval" | "other";
 
+/** What is due on one invoice and when, for the invoice list. Amounts on hold are left out: they are never due. */
+export interface InvoiceDue {
+  /** Overdue or due today; lateCents of it was due before today. */
+  nowCents: number;
+  lateCents: number;
+  /** The earliest due date in nowCents. */
+  since: string | null;
+  /** The part of nowCents that is due because it doesn't fit in the vendor's credit limit. */
+  overLimitCents: number;
+  /** The next amount to fall due; without a date, dueNote says what it waits for. */
+  next: { cents: number; dueDate: string | null; dueNote: string | null } | null;
+  moreCount: number;
+  moreCents: number;
+  next7Cents: number;
+  /** More than 7 days away; noDateCents of it has no due date yet. */
+  laterCents: number;
+  noDateCents: number;
+}
+
+/** The boxes above the invoice list. openCents = dueNowCents + next7Cents + laterCents + heldCents. */
+export interface DueSummary {
+  openInvoices: number;
+  openCents: number;
+  dueNowCents: number;
+  lateCents: number;
+  next7Cents: number;
+  laterCents: number;
+  noDateCents: number;
+  heldCents: number;
+}
+
 export interface InvoiceListItem {
   invoiceId: number;
   vendorId: number | null;
@@ -38,6 +69,10 @@ export interface InvoiceListItem {
   nextDueDate: string | null;
   /** Why what is open has no due date yet, e.g. "Waiting for received date". */
   nextDueNote?: string | null;
+  /** Null when nothing can be due (no schedule, or archived). */
+  due?: InvoiceDue | null;
+  /** The part of appliedCents that is credits. */
+  creditedCents?: number;
   status: InvoiceStatus;
   projectedPaymentStatus: string | null;
   balanceUnconfirmed: boolean;
@@ -75,6 +110,8 @@ export interface InvoiceList extends OldDataAware {
   pageSize: number;
   total: number;
   totals: { openCents: number; heldCents: number; overdueCents: number };
+  /** The same whichever view is picked; it follows the vendor, the search and the filters. */
+  summary?: DueSummary;
   items: InvoiceListItem[];
   /** While old data is hidden: how many old invoices the search also matched. */
   hiddenOld?: number;

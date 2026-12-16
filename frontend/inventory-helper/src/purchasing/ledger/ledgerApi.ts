@@ -39,6 +39,8 @@ export type WhereMoneyGoes =
       leftCents: number;
     };
 
+/** The invoices behind each box: open, now (late or due today), next7, later (or no date yet), held. */
+export type DueView = "open" | "now" | "next7" | "later" | "held";
 export type GoodsFilter = "not_received" | "to_inbound" | "inbound";
 
 export interface InvoiceQuery {
@@ -51,6 +53,7 @@ export interface InvoiceQuery {
   totals?: "to_check";
   /** Where the goods are; to_inbound: received, and not all inbounded yet. */
   goods?: GoodsFilter;
+  due?: DueView;
   sort?: string;
   direction?: "asc" | "desc";
   page?: number;
