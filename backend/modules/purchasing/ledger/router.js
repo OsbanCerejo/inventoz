@@ -151,6 +151,16 @@ const createLedgerRouter = ({ featureFlags, authority, sequelize, oldData = null
       return ledger.markInvoicePaid(input(req, { invoiceId: idParam(req) }), req.user);
     })
   );
+  // "Pay shipping" (Dec 16): a payment for the shipping on this invoice's own bill. It always stays on this invoice.
+  router.post(
+    "/invoices/:id/pay-shipping",
+    g("payments", "write", "payments", "record"),
+    requireAuthority("payments.record"),
+    wrap(async (req, res) => {
+      res.status(201);
+      return ledger.payInvoiceShipping(input(req, { invoiceId: idParam(req) }), req.user);
+    })
+  );
   // Move what a payment (or credit) has on one invoice to another invoice of the vendor, in one step (FB-013).
   router.post(
     "/payments/:id/move",

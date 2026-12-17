@@ -20,6 +20,7 @@ const { httpError, recordEvent } = require("../shared/db");
 const R = require("./rules");
 const od = require("../shared/oldData");
 const bt = require("../shared/billTotal");
+const shippingReads = require("../shared/shipping");
 
 const MAX_BILL_CENTS = 100000000; // $1,000,000, the Invoice Tracker's limit
 const REASON_MIN = 5;
@@ -324,164 +325,165 @@ const createInvoiceService = ({ sequelize, models, adapter, vendorService }) => 
     return number;
   };
 
-  const create = async (body, actor, options = {}) => {
+  /** "create" inside the caller's transaction (`moved`: payments are in the ledger); also how a shipper's bill is made. */
+  const createIn = async (transaction, moved, body, actor, options = {}) => {
     const source = sourceOf(options);
-    return inTransaction(async (transaction, moved) => {
-      const opened = await openFor(source, transaction);
-      const input = inputFor(source, body);
-      const h = parseHeader(input);
-      let paymentStatus = R.sanitizeString(input.paymentStatus) || "unpaid";
-      const paymentDueBy = R.sanitizeString(input.paymentDueBy || body?.paymentDueBy) || null;
-      const paymentDate = R.sanitizeString(input.paymentDate) || null;
-      const partialPaymentAmount = R.toMoneyNumber(input.partialPaymentAmount);
-      if (source === "purchasing") {
-        // A typed due date is the invoice's own due date (bought on terms); without one the vendor's terms give it.
-        if (paymentDueBy && !DATE.test(paymentDueBy)) throw httpError(400, "The due date must be in YYYY-MM-DD format.", "bad_date");
-        paymentStatus = paymentDueBy ? "credit" : "unpaid";
-      }
-      // Release 5.2 (TT-3): an invoice entered in Purchasing carries the bill's total, which is what it is for (TT-1).
-      const billCents = source === "purchasing" && input.billTotalCents !== undefined && input.billTotalCents !== null ? billCentsOf(input.billTotalCents) : null;
-      if (source === "purchasing" && billCents === null) {
-        throw Object.assign(httpError(400, "Type the bill's total (what the vendor's invoice says).", "bill_total_required"), { field: "billTotalCents" });
-      }
-      const items = await rules.buildItems(input.items);
-      const invoiceGrandTotal = R.computeInvoiceGrandTotal({ items, miscellaneousAmount: h.miscellaneousAmount, shippingAmount: h.shippingAmount });
+    const opened = await openFor(source, transaction);
+    const input = inputFor(source, body);
+    const h = parseHeader(input);
+    let paymentStatus = R.sanitizeString(input.paymentStatus) || "unpaid";
+    const paymentDueBy = R.sanitizeString(input.paymentDueBy || body?.paymentDueBy) || null;
+    const paymentDate = R.sanitizeString(input.paymentDate) || null;
+    const partialPaymentAmount = R.toMoneyNumber(input.partialPaymentAmount);
+    if (source === "purchasing") {
+      // A typed due date is the invoice's own due date (bought on terms); without one the vendor's terms give it.
+      if (paymentDueBy && !DATE.test(paymentDueBy)) throw httpError(400, "The due date must be in YYYY-MM-DD format.", "bad_date");
+      paymentStatus = paymentDueBy ? "credit" : "unpaid";
+    }
+    // Release 5.2 (TT-3): an invoice entered in Purchasing carries the bill's total, which is what it is for (TT-1).
+    const billCents = source === "purchasing" && input.billTotalCents !== undefined && input.billTotalCents !== null ? billCentsOf(input.billTotalCents) : null;
+    if (source === "purchasing" && billCents === null) {
+      throw Object.assign(httpError(400, "Type the bill's total (what the vendor's invoice says).", "bill_total_required"), { field: "billTotalCents" });
+    }
+    const items = await rules.buildItems(input.items);
+    const invoiceGrandTotal = R.computeInvoiceGrandTotal({ items, miscellaneousAmount: h.miscellaneousAmount, shippingAmount: h.shippingAmount });
 
-      const vendor = await resolveVendor({
-        opened,
-        source,
-        vendorIdInput: h.vendorIdInput,
-        vendorName: h.vendorName,
-        confirmNewVendor: input.confirmNewVendor,
-        actor,
-        transaction,
-      });
-      if (opened) await vendorService.assertVendorUsable(vendor.vendorId, { transaction });
+    const vendor = await resolveVendor({
+      opened,
+      source,
+      vendorIdInput: h.vendorIdInput,
+      vendorName: h.vendorName,
+      confirmNewVendor: input.confirmNewVendor,
+      actor,
+      transaction,
+    });
+    if (opened) await vendorService.assertVendorUsable(vendor.vendorId, { transaction });
 
-      // Dec 12: the vendor gave no invoice number, so one is made from the order date (a typed one is not used).
-      const noNumber = source === "purchasing" && input.noInvoiceNumber === true;
-      if (noNumber && DATE.test(h.orderDate || "")) {
-        h.invoiceNumber = await madeUpNumber({ vendorId: vendor.vendorId, vendorName: vendor.vendorName, orderDate: h.orderDate, transaction });
-      }
+    // Dec 12: the vendor gave no invoice number, so one is made from the order date (a typed one is not used).
+    const noNumber = source === "purchasing" && input.noInvoiceNumber === true;
+    if (noNumber && DATE.test(h.orderDate || "")) {
+      h.invoiceNumber = await madeUpNumber({ vendorId: vendor.vendorId, vendorName: vendor.vendorName, orderDate: h.orderDate, transaction });
+    }
 
-      const validationError = R.validateHeaderFields({
+    const validationError = R.validateHeaderFields({
+      vendorId: vendor.vendorId,
+      vendorName: vendor.vendorName,
+      invoiceNumber: h.invoiceNumber,
+      notes: h.notes,
+      orderDate: h.orderDate,
+      shipmentStatus: h.shipmentStatus,
+      itemCheckStatus: h.itemCheckStatus,
+      inboundStatus: "pending",
+      paymentStatus,
+      paymentDueBy,
+      paymentDate,
+      partialPaymentAmount,
+      invoiceGrandTotal,
+      receivedDate: h.receivedDate,
+      trackingInfo: h.trackingInfo,
+      miscellaneousAmount: h.miscellaneousAmount,
+      shippingAmount: h.shippingAmount,
+    });
+    if (validationError) throw httpError(400, validationError);
+
+    const duplicate = await rules.findDuplicateInvoice({
+      vendorId: vendor.vendorId,
+      vendorName: vendor.vendorName,
+      invoiceNumber: h.invoiceNumber,
+      transaction,
+    });
+    if (duplicate) throw httpError(409, "An invoice with this vendor and invoice number already exists", opened ? "duplicate_invoice" : undefined);
+
+    // After the move a new invoice is saved as "credit" (typed due date) or "unpaid", and the payment it was
+    // entered with goes through the ledger below (the database guard refuses a new invoice that is already paid).
+    const typedDueBy = paymentStatus === "credit" || paymentStatus === "partial" ? paymentDueBy : null;
+    const paymentFields = moved
+      ? { paymentStatus: typedDueBy ? "credit" : "unpaid", paymentDueBy: typedDueBy, paymentDate: null, partialPaymentAmount: null }
+      : {
+          paymentStatus,
+          paymentDueBy: typedDueBy,
+          paymentDate: paymentStatus === "paid" ? paymentDate : null,
+          partialPaymentAmount: paymentStatus === "partial" ? partialPaymentAmount : null,
+        };
+
+    const invoice = await InvoiceTrackerInvoice.create(
+      {
         vendorId: vendor.vendorId,
         vendorName: vendor.vendorName,
         invoiceNumber: h.invoiceNumber,
-        notes: h.notes,
         orderDate: h.orderDate,
         shipmentStatus: h.shipmentStatus,
         itemCheckStatus: h.itemCheckStatus,
         inboundStatus: "pending",
-        paymentStatus,
-        paymentDueBy,
-        paymentDate,
-        partialPaymentAmount,
-        invoiceGrandTotal,
-        receivedDate: h.receivedDate,
+        ...paymentFields,
+        receivedDate: h.shipmentStatus === "received" ? h.receivedDate : null,
         trackingInfo: h.trackingInfo,
         miscellaneousAmount: h.miscellaneousAmount,
         shippingAmount: h.shippingAmount,
-      });
-      if (validationError) throw httpError(400, validationError);
+        notes: h.notes,
+        createdBy: actor?.id || null,
+        lastUpdatedBy: actor?.id || null,
+      },
+      { transaction }
+    );
 
-      const duplicate = await rules.findDuplicateInvoice({
-        vendorId: vendor.vendorId,
-        vendorName: vendor.vendorName,
-        invoiceNumber: h.invoiceNumber,
-        transaction,
-      });
-      if (duplicate) throw httpError(409, "An invoice with this vendor and invoice number already exists", opened ? "duplicate_invoice" : undefined);
+    if (items.length) {
+      await InvoiceTrackerInvoiceItem.bulkCreate(
+        items.map((item) => ({ ...item, invoiceId: invoice.id })),
+        { transaction }
+      );
+    }
 
-      // After the move a new invoice is saved as "credit" (typed due date) or "unpaid", and the payment it was
-      // entered with goes through the ledger below (the database guard refuses a new invoice that is already paid).
-      const typedDueBy = paymentStatus === "credit" || paymentStatus === "partial" ? paymentDueBy : null;
-      const paymentFields = moved
-        ? { paymentStatus: typedDueBy ? "credit" : "unpaid", paymentDueBy: typedDueBy, paymentDate: null, partialPaymentAmount: null }
-        : {
-            paymentStatus,
-            paymentDueBy: typedDueBy,
-            paymentDate: paymentStatus === "paid" ? paymentDate : null,
-            partialPaymentAmount: paymentStatus === "partial" ? partialPaymentAmount : null,
-          };
+    // Before its schedule, so the schedule is for the bill's total.
+    if (billCents !== null) await writeBill({ invoice, cents: billCents, actor, source, transaction });
 
-      const invoice = await InvoiceTrackerInvoice.create(
+    if (moved) {
+      // Its schedule, then the payment it was entered with: paid in full on its payment date, or a first part
+      // dated with the payment date given for it, else today (before the move that row took the due date).
+      await adapter.onCreated(
         {
-          vendorId: vendor.vendorId,
-          vendorName: vendor.vendorName,
-          invoiceNumber: h.invoiceNumber,
-          orderDate: h.orderDate,
-          shipmentStatus: h.shipmentStatus,
-          itemCheckStatus: h.itemCheckStatus,
-          inboundStatus: "pending",
-          ...paymentFields,
-          receivedDate: h.shipmentStatus === "received" ? h.receivedDate : null,
-          trackingInfo: h.trackingInfo,
-          miscellaneousAmount: h.miscellaneousAmount,
-          shippingAmount: h.shippingAmount,
-          notes: h.notes,
+          invoiceId: invoice.id,
+          paymentStatus,
+          paymentDate,
+          paymentDueBy: typedDueBy,
+          partialAmountCents: paymentStatus === "partial" && partialPaymentAmount !== null ? Math.round(partialPaymentAmount * 100) : null,
+          // R2-4: "typed" or "terms", sent once the person has chosen (the first save is refused when they differ).
+          dueDateChoice: R.sanitizeString(input.dueDateChoice) || null,
+        },
+        actor,
+        transaction
+      );
+    } else if (paymentStatus === "partial" && partialPaymentAmount > 0) {
+      // Seed payment log entry for initial partial payment amount
+      await InvoiceTrackerPartialPayment.create(
+        {
+          invoiceId: invoice.id,
+          amount: partialPaymentAmount,
+          paymentDate: paymentDueBy || new Date().toISOString().slice(0, 10),
+          notes: null,
           createdBy: actor?.id || null,
-          lastUpdatedBy: actor?.id || null,
         },
         { transaction }
       );
+    }
 
-      if (items.length) {
-        await InvoiceTrackerInvoiceItem.bulkCreate(
-          items.map((item) => ({ ...item, invoiceId: invoice.id })),
-          { transaction }
-        );
-      }
-
-      // Before its schedule, so the schedule is for the bill's total.
-      if (billCents !== null) await writeBill({ invoice, cents: billCents, actor, source, transaction });
-
-      if (moved) {
-        // Its schedule, then the payment it was entered with: paid in full on its payment date, or a first part
-        // dated with the payment date given for it, else today (before the move that row took the due date).
-        await adapter.onCreated(
-          {
-            invoiceId: invoice.id,
-            paymentStatus,
-            paymentDate,
-            paymentDueBy: typedDueBy,
-            partialAmountCents: paymentStatus === "partial" && partialPaymentAmount !== null ? Math.round(partialPaymentAmount * 100) : null,
-            // R2-4: "typed" or "terms", sent once the person has chosen (the first save is refused when they differ).
-            dueDateChoice: R.sanitizeString(input.dueDateChoice) || null,
-          },
-          actor,
-          transaction
-        );
-      } else if (paymentStatus === "partial" && partialPaymentAmount > 0) {
-        // Seed payment log entry for initial partial payment amount
-        await InvoiceTrackerPartialPayment.create(
-          {
-            invoiceId: invoice.id,
-            amount: partialPaymentAmount,
-            paymentDate: paymentDueBy || new Date().toISOString().slice(0, 10),
-            notes: null,
-            createdBy: actor?.id || null,
-          },
-          { transaction }
-        );
-      }
-
-      if (opened) {
-        await event(transaction, actor, {
-          action: "invoice.created",
-          invoiceId: invoice.id,
-          vendorId: vendor.vendorId,
-          after: {
-            ...snapshotOf(invoice, items),
-            ...(billCents !== null ? { billTotal: (billCents / 100).toFixed(2) } : {}),
-            ...(noNumber ? { noVendorInvoiceNumber: true } : {}),
-            source,
-          },
-        });
-      }
-      return { invoiceId: invoice.id };
-    });
+    if (opened) {
+      await event(transaction, actor, {
+        action: "invoice.created",
+        invoiceId: invoice.id,
+        vendorId: vendor.vendorId,
+        after: {
+          ...snapshotOf(invoice, items),
+          ...(billCents !== null ? { billTotal: (billCents / 100).toFixed(2) } : {}),
+          ...(noNumber ? { noVendorInvoiceNumber: true } : {}),
+          source,
+        },
+      });
+    }
+    return { invoiceId: invoice.id };
   };
+
+  const create = (body, actor, options = {}) => inTransaction((transaction, moved) => createIn(transaction, moved, body, actor, options));
 
   // ---------------------------------------------------------------- edit
 
@@ -618,6 +620,12 @@ const createInvoiceService = ({ sequelize, models, adapter, vendorService }) => 
 
       const invoice = await InvoiceTrackerInvoice.findOne({ where: { id, isArchived: false }, transaction });
       if (!invoice) throw httpError(404, "Invoice not found");
+      // A shipper's bill is split over the invoices it is for, so its amount never changes on its own.
+      if (await shippingReads.isShippingBill(sequelize, id, { transaction })) {
+        const e = httpError(409, "This is a shipping charge added on an invoice. To change it, remove it in Purchasing and add it again.", "shipping_bill");
+        e.details = { purchasingInvoiceUrl: `/purchasing/invoices/${id}` };
+        throw e;
+      }
       checkFresh(invoice, input, source);
 
       const paymentStatus = R.sanitizeString(input.paymentStatus) || "unpaid";
@@ -860,35 +868,36 @@ const createInvoiceService = ({ sequelize, models, adapter, vendorService }) => 
     throw e;
   };
 
-  const archive = async (invoiceId, body, actor, options = {}) => {
+  /** "archive" inside the caller's transaction. `fresh: false` skips the save stamp (the caller just changed the invoice itself). */
+  const archiveIn = async (transaction, moved, invoiceId, body, actor, options = {}) => {
     const source = sourceOf(options);
     const id = Number(invoiceId);
     if (!Number.isInteger(id) || id <= 0) throw httpError(400, "Invalid invoice id");
-    return inTransaction(async (transaction, moved) => {
-      const opened = await openFor(source, transaction);
-      // In the ledger's lock order, so a payment being recorded at the same moment waits or is seen.
-      if (opened && moved) await adapter.lockForEdit({ invoiceId: id }, transaction);
-      const invoice = await InvoiceTrackerInvoice.findOne({ where: { id, isArchived: false }, transaction });
-      if (!invoice) throw httpError(404, "Invoice not found");
-      checkFresh(invoice, body, source);
-      if (opened) await assertNoMoney(id, transaction);
-      await invoice.update(
-        { isArchived: true, archivedAt: new Date(), archivedBy: actor?.id || null, lastUpdatedBy: actor?.id || null },
-        { transaction }
-      );
-      if (opened) {
-        await event(transaction, actor, {
-          action: "invoice.archived",
-          invoiceId: id,
-          vendorId: invoice.vendorId,
-          before: { isArchived: false },
-          after: { isArchived: true, source },
-          reason: R.sanitizeString(body?.reason) || null,
-        });
-      }
-      return { invoiceId: id };
-    });
+    const opened = await openFor(source, transaction);
+    // In the ledger's lock order, so a payment being recorded at the same moment waits or is seen.
+    if (opened && moved) await adapter.lockForEdit({ invoiceId: id }, transaction);
+    const invoice = await InvoiceTrackerInvoice.findOne({ where: { id, isArchived: false }, transaction });
+    if (!invoice) throw httpError(404, "Invoice not found");
+    if (options.fresh !== false) checkFresh(invoice, body, source);
+    if (opened) await assertNoMoney(id, transaction);
+    await invoice.update(
+      { isArchived: true, archivedAt: new Date(), archivedBy: actor?.id || null, lastUpdatedBy: actor?.id || null },
+      { transaction }
+    );
+    if (opened) {
+      await event(transaction, actor, {
+        action: "invoice.archived",
+        invoiceId: id,
+        vendorId: invoice.vendorId,
+        before: { isArchived: false },
+        after: { isArchived: true, source },
+        reason: R.sanitizeString(body?.reason) || null,
+      });
+    }
+    return { invoiceId: id };
   };
+
+  const archive = (invoiceId, body, actor, options = {}) => inTransaction((transaction, moved) => archiveIn(transaction, moved, invoiceId, body, actor, options));
 
   const restore = async (invoiceId, body, actor, options = {}) => {
     const source = sourceOf(options);
@@ -1108,7 +1117,7 @@ const createInvoiceService = ({ sequelize, models, adapter, vendorService }) => 
   // The shared rules: the pure helpers and the ones on the legacy models (items, vendor, duplicates, receiving rows).
   const { createInvoiceRules, ...pure } = R;
   const billTotalView = (invoiceId) => bt.billTotalView(sequelize, invoiceId);
-  return { isOpen, create, edit, archive, restore, trackerVendor, moneyOn, view, listArchived, checkTotals, billTotalView, rules: { ...pure, ...rules } };
+  return { isOpen, createIn, archiveIn, create, edit, archive, restore, trackerVendor, moneyOn, view, listArchived, checkTotals, billTotalView, rules: { ...pure, ...rules } };
 };
 
 module.exports = { createInvoiceService, paymentFieldsChanged, OPEN_WRITE_TYPE };

@@ -1,5 +1,5 @@
 // Parsing what people type into Purchasing forms. No floating-point money: amounts become whole cents from the text.
-import { toCents } from "../ui";
+import { toCents } from "../ui/money.ts";
 
 /** A money field's value: null when empty, undefined when it isn't a valid amount. */
 export const centsOf = (text: string, { allowNegative = false } = {}): number | null | undefined => {

@@ -13,19 +13,25 @@ const { createInvoiceTrackerAdapter } = require("./ledger/invoiceTrackerAdapter"
 const { createInvoiceService } = require("./invoices/invoiceService");
 const { createVendorService } = require("./vendors/vendorService");
 const { createInvoiceFiles } = require("./invoices/invoiceFiles");
+const { createShippingBills } = require("./invoices/shippingBills");
+const { createLedger } = require("./ledger/public");
 const { documentService } = require("./documents/public");
 
 const featureFlags = createFeatureFlagService({ sequelize: db.sequelize });
 const authority = createAuthorityRegistry({ sequelize: db.sequelize });
 const invoiceTrackerPayments = createInvoiceTrackerAdapter({ sequelize: db.sequelize, authority });
 // Release 4: invoice entry (add, edit, archive, restore) for both screens, on the legacy models.
-const invoices = createInvoiceService({
+const vendorService = createVendorService({ sequelize: db.sequelize });
+const invoices = createInvoiceService({ sequelize: db.sequelize, models: db, adapter: invoiceTrackerPayments, vendorService });
+// Dec 16: shipping done by someone other than the invoice's vendor ("Add shipping").
+const shipping = createShippingBills({
   sequelize: db.sequelize,
-  models: db,
+  invoices,
+  ledger: createLedger({ sequelize: db.sequelize, authority }),
+  vendorService,
   adapter: invoiceTrackerPayments,
-  vendorService: createVendorService({ sequelize: db.sequelize }),
 });
-const router = createRouter({ featureFlags, authority, sequelize: db.sequelize, invoices });
+const router = createRouter({ featureFlags, authority, sequelize: db.sequelize, invoices, shipping });
 
 module.exports = {
   router,

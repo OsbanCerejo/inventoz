@@ -693,6 +693,7 @@
     "GET /api/purchasing/invoices/:id/entry",
     "GET /api/purchasing/invoices/:id/vendor-terms",
     "GET /api/purchasing/receiving/invoices/:id/later-items",
+    "GET /api/purchasing/shipping/shippers",
     "GET /api/purchasing/vendors/",
     "GET /api/purchasing/vendors/:id"
    ],
@@ -708,6 +709,7 @@
     "GET /api/purchasing/invoices/:id/entry",
     "GET /api/purchasing/invoices/:id/vendor-terms",
     "GET /api/purchasing/receiving/invoices/:id/later-items",
+    "GET /api/purchasing/shipping/shippers",
     "GET /api/purchasing/vendors/",
     "GET /api/purchasing/vendors/:id",
     "POST /api/purchasing/applications/:id/reverse",
@@ -721,6 +723,7 @@
     "POST /api/purchasing/invoices/:id/keep-difference",
     "POST /api/purchasing/invoices/:id/kept-differences/:keptId/cancel",
     "POST /api/purchasing/invoices/:id/mark-paid",
+    "POST /api/purchasing/invoices/:id/pay-shipping",
     "POST /api/purchasing/invoices/:id/restore",
     "POST /api/purchasing/invoices/:id/schedule",
     "POST /api/purchasing/invoices/:id/sync-total",
@@ -729,6 +732,8 @@
     "POST /api/purchasing/payments",
     "POST /api/purchasing/payments/:id/move",
     "POST /api/purchasing/receiving/invoices/:id/later-items/add-stock",
+    "POST /api/purchasing/shipping",
+    "POST /api/purchasing/shipping/:id/remove",
     "PUT /api/purchasing/invoices/:id"
    ]
   },

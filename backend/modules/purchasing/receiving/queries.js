@@ -24,6 +24,7 @@ const { httpError } = require("../shared/db");
 const { isDate, addDays } = require("../ledger/dates");
 const R = require("../invoices/rules");
 const od = require("../shared/oldData");
+const { isShippingBillSql } = require("../shared/shipping");
 
 const STATUSES = ["ready", "waiting", "in_progress", "done"];
 const REASONS = ["short_shipped", "damaged", "backordered", "not_in_carton", "counting_error", "overage"];
@@ -33,7 +34,8 @@ const HAS_ITEMS = "EXISTS (SELECT 1 FROM invoiceTrackerInvoiceItems x WHERE x.in
 const ELIGIBLE = `(i.shipmentStatus = 'received' AND i.receivedDate IS NOT NULL AND i.itemCheckStatus = 'verified' AND ${HAS_ITEMS})`;
 const STATUS_SQL = {
   ready: `i.inboundStatus = 'pending' AND ${ELIGIBLE}`,
-  waiting: `i.inboundStatus = 'pending' AND NOT ${ELIGIBLE}`,
+  // A shipper's bill (Dec 16) has no goods to receive, so it is never waiting for them.
+  waiting: `i.inboundStatus = 'pending' AND NOT ${ELIGIBLE} AND NOT ${isShippingBillSql("i")}`,
   in_progress: "i.inboundStatus = 'partial'",
   done: "i.inboundStatus = 'done'",
 };

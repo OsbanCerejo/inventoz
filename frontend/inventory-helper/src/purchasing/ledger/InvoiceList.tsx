@@ -145,7 +145,7 @@ export default function InvoiceList() {
               {i.invoiceNumber}
             </Link>
             <Typography variant="caption" sx={{ display: "block", color: tokens.color.muted }}>
-              Ordered {formatDate(i.orderDate)}
+              {i.shippingFor ? `Shipping for ${i.shippingFor.map((f) => f.invoiceNumber).join(", ")}` : `Ordered ${formatDate(i.orderDate)}`}
             </Typography>
           </Box>
         ),

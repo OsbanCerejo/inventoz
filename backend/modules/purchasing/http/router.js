@@ -17,7 +17,7 @@ const { createOldDataSetting, describeScope } = require("../flags/oldDataSetting
 const { createCreditBucketPreview } = require("../ledger/creditBucketPreview");
 const { createLedger, createCreditLimitSwitch, createAgreementEdit } = require("../ledger/public");
 
-const createRouter = ({ featureFlags, authority, sequelize, invoices = null, oldData = createOldDataSetting({ sequelize }) }) => {
+const createRouter = ({ featureFlags, authority, sequelize, invoices = null, shipping = null, oldData = createOldDataSetting({ sequelize }) }) => {
   const router = express.Router();
 
   router.use(auth);
@@ -141,7 +141,7 @@ const createRouter = ({ featureFlags, authority, sequelize, invoices = null, old
   // Release 5.3: fixing a line entered under the wrong SKU, admins only.
   router.use("/corrections", createCorrectionsRouter(deps));
   // Release 4: adding, editing, archiving and restoring invoices (before the ledger's /invoices/:id reads).
-  if (invoices) router.use("/", createInvoiceEntryRouter({ ...deps, invoices }));
+  if (invoices) router.use("/", createInvoiceEntryRouter({ ...deps, invoices, shipping }));
   router.use("/", createLedgerRouter(deps)); // /invoices, /payments, /credits, /holds, /dashboard, /reports
 
   // Errors raised by Purchasing services carry a status and a code; anything else is a 500.

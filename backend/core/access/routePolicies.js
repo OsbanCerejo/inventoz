@@ -51,6 +51,24 @@ const BACKDATED = {
   today: "admin",
   note: "Dated before today, or correcting history (checked inside the action)",
 };
+const SHIPPING_PAID = {
+  id: "shippingPaid",
+  need: ["purchasing.payments.record"],
+  today: "admin|tick:payments.record",
+  note: "Adding shipping that is paid already (checked inside the action)",
+};
+const SHIPPING_NEW_VENDOR = {
+  id: "shippingNewVendor",
+  need: ["purchasing.vendors.create"],
+  today: "admin|tick:vendors.create",
+  note: "Adding shipping by someone who isn't a vendor yet (checked inside the action)",
+};
+const SHIPPING_CANCELS_PAYMENT = {
+  id: "shippingCancelsPayment",
+  need: ["purchasing.payments.reverse"],
+  today: "admin|tick:payments.reverse",
+  note: "Removing shipping that has a payment (checked inside the action)",
+};
 const TARGET_ACCOUNT = { rule: "access.targetAccount", note: "The owner's account: only the owner. The last active admin can't be removed." };
 const GRANT_AUTHORITY = {
   rule: "access.grantAuthority",
@@ -484,6 +502,9 @@ const POLICIES = {
   "POST /api/purchasing/invoices": pur("invoices/write", "purchasing.invoices.create", "pur:invoices/write/invoices.create"),
   "PUT /api/purchasing/invoices/:id": pur("invoices/write", "purchasing.invoices.edit", "pur:invoices/write/invoices.edit"),
   "POST /api/purchasing/invoices/:id/total-check": pur("invoices/write", "purchasing.invoices.edit", "pur:invoices/write/invoices.edit"),
+  "GET /api/purchasing/shipping/shippers": pur("invoices/write", "purchasing.invoices.edit", "pur:invoices/write/invoices.edit"),
+  "POST /api/purchasing/shipping": pur("invoices/write", "purchasing.invoices.edit", "pur:invoices/write/invoices.edit", { conditions: [SHIPPING_PAID, SHIPPING_NEW_VENDOR] }),
+  "POST /api/purchasing/shipping/:id/remove": pur("invoices/write", "purchasing.invoices.edit", "pur:invoices/write/invoices.edit", { conditions: [SHIPPING_CANCELS_PAYMENT] }),
   "POST /api/purchasing/invoices/:id/archive": pur("invoices/write", "purchasing.invoices.archive", "pur:invoices/write/invoices.archive"),
   "POST /api/purchasing/invoices/:id/restore": pur("invoices/write", "purchasing.invoices.archive", "pur:invoices/write/invoices.archive"),
   "GET /api/purchasing/invoices": pur("invoices/read", [], "pur:invoices/read/payments.view", { anyOf: ["purchasing.payments.view", "purchasing.invoices.view"], note: "The invoice list, also what invoice entry works from" }),
@@ -500,6 +521,7 @@ const POLICIES = {
   "GET /api/purchasing/payments/:id": pur("payments/read", "purchasing.payments.view", "pur:payments/read/payments.view"),
   "POST /api/purchasing/payments": pur("payments/write", "purchasing.payments.record", "pur:payments/write/payments.record"),
   "POST /api/purchasing/invoices/:id/mark-paid": pur("payments/write", "purchasing.payments.record", "pur:payments/write/payments.record"),
+  "POST /api/purchasing/invoices/:id/pay-shipping": pur("payments/write", "purchasing.payments.record", "pur:payments/write/payments.record"),
   "POST /api/purchasing/payments/:id/move": pur("payments/write", [], "pur:payments/write", { anyOf: ["purchasing.payments.record", "purchasing.credits.record"], resource: TRANSACTION_TYPE, todayInline: "admin|tick:payments.record|tick:credits.record", conditions: [BACKDATED] }),
   "POST /api/purchasing/payments/:id/allocations": pur("payments/write", [], "pur:payments/write", { anyOf: ["purchasing.payments.record", "purchasing.credits.record"], resource: TRANSACTION_TYPE, todayInline: "admin|tick:payments.record|tick:credits.record" }),
   "POST /api/purchasing/payments/:id/reverse": pur("payments/write", "purchasing.payments.reverse", "pur:payments/write/payments.reverse", { resource: TRANSACTION_TYPE, conditions: [BACKDATED] }),

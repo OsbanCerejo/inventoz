@@ -78,7 +78,54 @@ export interface InvoiceListItem {
   balanceUnconfirmed: boolean;
   /** Release 5.2: the bill and the items differ, the shipment is received and checked, and nobody checked it yet. */
   totalsToCheck?: boolean;
+  /** Dec 16: a shipper's bill: the invoices it is for. Null on every other invoice. */
+  shippingFor?: ShippingFor[] | null;
   old?: boolean;
+}
+
+/** Dec 16: an invoice a shipper's bill is for, with its part of the bill. */
+export interface ShippingFor {
+  invoiceId: number;
+  invoiceNumber: string;
+  vendorName: string | null;
+  amountCents: number;
+}
+
+/** Shipping on the vendor's own bill: its goods and shipping apart. */
+export interface ShippingOnBill {
+  goodsCents: number;
+  goodsPaidCents: number;
+  goodsOpenCents: number;
+  shippingCents: number;
+  shippingPaidCents: number;
+  shippingOpenCents: number;
+}
+
+/** Shipping by someone else: that shipper's own bill, with this invoice's part of it. */
+export interface ShippingByOther {
+  billId: number;
+  billNumber: string;
+  vendorId: number;
+  vendorName: string;
+  vendorCode: string | null;
+  shareCents: number;
+  sharePaidCents: number;
+  /** The whole bill: what it is for and what is open of it. */
+  totalCents: number;
+  openCents: number;
+  payableNowCents: number;
+  overdue: boolean;
+  dueDate: string | null;
+  note: string | null;
+  payments: Array<{ transactionId: number; number: string; method: string | null; date: string; amountCents: number }>;
+  otherInvoices: ShippingFor[];
+}
+
+export interface InvoiceShipping {
+  /** On a shipper's bill: the invoices it is for (then the rest is empty). */
+  forInvoices: ShippingFor[] | null;
+  onBill: ShippingOnBill | null;
+  others: ShippingByOther[];
 }
 
 /**
@@ -167,6 +214,8 @@ export interface InvoiceApplication {
   movedTo?: MovedInvoice;
   /** FB-013: made by a move from this invoice. */
   movedFrom?: MovedInvoice;
+  /** Dec 16: a payment for the shipping on this invoice's own bill ("Pay shipping"). */
+  shipping?: boolean;
 }
 
 export interface MovedInvoice {
@@ -197,6 +246,7 @@ export interface InvoiceDetail extends OldDataAware {
   isArchived: boolean;
   /** Release 5.2: the bill's total against the items (null before the release's migration). */
   billTotal?: BillTotal | null;
+  shipping?: InvoiceShipping;
   migrated?: boolean;
   balanceUnconfirmed?: boolean;
   scheduled: boolean;

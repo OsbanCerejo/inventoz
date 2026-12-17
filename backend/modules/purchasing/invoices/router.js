@@ -71,7 +71,7 @@ const fromView = (v) => ({
   items: v.lines.map((l) => ({ sku: l.sku, quantity: l.quantity, unitPrice: l.unitPriceCents / 100 })),
 });
 
-const createInvoiceEntryRouter = ({ featureFlags, invoices, oldData = null }) => {
+const createInvoiceEntryRouter = ({ featureFlags, invoices, shipping = null, oldData = null }) => {
   const router = express.Router();
   const scopeOf = async () => (oldData ? oldData.scope() : SHOW_ALL);
   const g = (need, resource, action) => guard(featureFlags, { area: "invoices", need, resource, action });
@@ -193,6 +193,36 @@ const createInvoiceEntryRouter = ({ featureFlags, invoices, oldData = null }) =>
       return { invoice: await invoices.view(id) };
     })
   );
+
+  // ---------- shipping by someone else (Dec 16, docs/purchasing/build/SHIPPING-PAYMENTS.md) ----------
+  if (shipping) {
+    const requestIdOf = (req) => req.get("Idempotency-Key") || bodyOf(req).requestId;
+
+    // Who shipped before, the latest first: what "Who shipped it" offers.
+    router.get("/shipping/shippers", g("write", "invoices", "edit"), wrap(() => shipping.shippers()));
+
+    // "Add shipping". Body: { vendorId | newVendorName, confirmNewVendor, amountCents, shares: [{ invoiceId, amountCents }],
+    // paid: { date, method, reference } | null, dueDate, note }. Recording it as paid also needs the permission to record
+    // payments, and a new shipper the one to add vendors.
+    router.post(
+      "/shipping",
+      g("write", "invoices", "edit"),
+      wrap(async (req, res) => {
+        const { requestId, ...body } = bodyOf(req);
+        const allow = { payments: await can(req.user, "payments", "record"), createVendor: await can(req.user, "vendors", "create") };
+        const out = await shipping.add(body, req.user, { requestId: requestIdOf(req), allow });
+        res.status(201);
+        return out;
+      })
+    );
+
+    // "Remove" (the shipper's bill :id), with a reason. Cancelling its payment also needs the permission to cancel payments.
+    router.post(
+      "/shipping/:id/remove",
+      g("write", "invoices", "edit"),
+      wrap(async (req) => shipping.remove(idParam(req), { reason: bodyOf(req).reason }, req.user, { requestId: requestIdOf(req), allow: { reverse: await can(req.user, "payments", "reverse") } }))
+    );
+  }
 
   return router;
 };

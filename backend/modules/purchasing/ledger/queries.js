@@ -15,6 +15,7 @@
 const { toDecimal } = require("../shared/money");
 const od = require("../shared/oldData");
 const bt = require("../shared/billTotal");
+const shippingReads = require("../shared/shipping");
 const { httpError } = require("../shared/db");
 const { todayNY, addDays, daysBetween, isDate } = require("./dates");
 const termsLib = require("./terms");
@@ -841,8 +842,9 @@ const createLedgerQueries = ({ sequelize, today = () => todayNY() }) => {
 
   // Where an invoice's goods are. Every invoice is in exactly one of these; the list's pills use the same facts
   // (arrivalStatus in the frontend's ledger/format.ts): to_inbound holds the Received and Partly inbound ones.
+  // A shipper's bill has no goods, so it is in none of them.
   const GOODS_SQL = {
-    not_received: "i.inboundStatus = 'pending' AND i.receivedDate IS NULL",
+    not_received: `i.inboundStatus = 'pending' AND i.receivedDate IS NULL AND NOT ${shippingReads.isShippingBillSql("i")}`,
     to_inbound: "(i.inboundStatus = 'partial' OR (i.inboundStatus = 'pending' AND i.receivedDate IS NOT NULL))",
     inbound: "i.inboundStatus = 'done'",
   };
@@ -882,6 +884,11 @@ const createLedgerQueries = ({ sequelize, today = () => todayNY() }) => {
       if (!Object.hasOwn(GOODS_SQL, filters.goods)) throw httpError(400, `goods must be one of: ${Object.keys(GOODS_SQL).join(", ")}.`, "bad_filter");
       where.push(GOODS_SQL[filters.goods]);
     }
+    // Dec 16: without the shippers' bills (choosing which invoices one shipping charge is for).
+    if (filters.shipping !== undefined && filters.shipping !== "") {
+      if (filters.shipping !== "exclude") throw httpError(400, "shipping must be exclude.", "bad_filter");
+      where.push(`NOT ${shippingReads.isShippingBillSql("i")}`);
+    }
     // Old data hidden (OD-9): a search still says how many old invoices it matched.
     let hiddenOld = 0;
     if (scope.hideOld && filters.q) {
@@ -904,6 +911,7 @@ const createLedgerQueries = ({ sequelize, today = () => todayNY() }) => {
     const sums = new Map(summaries(state, d).map((s) => [s.invoiceId, s]));
     const totals = await invoiceTotals(sequelize, ids, transaction);
     const toCheck = await totalsToCheckOf(ids, transaction);
+    const shippingFor = await shippingReads.shippingForOf(sequelize, ids, { transaction });
     let items = base.map((b) => {
       const s = sums.get(b.id);
       return {
@@ -939,6 +947,8 @@ const createLedgerQueries = ({ sequelize, today = () => todayNY() }) => {
         balanceUnconfirmed: s ? s.balanceUnconfirmed : false,
         // Release 5.2: the bill and the items differ and nobody has checked it yet (the list's "Totals to check" tag).
         totalsToCheck: toCheck.has(b.id),
+        // Dec 16: a shipper's bill says which invoices it is for; null on every other invoice.
+        shippingFor: shippingFor.get(Number(b.id)) || null,
         ...(scope.beforeSql ? { old: Boolean(Number(b.isOld)) } : {}),
       };
     });
@@ -1001,6 +1011,70 @@ const createLedgerQueries = ({ sequelize, today = () => todayNY() }) => {
     return row ? Boolean(Number(row.isOld)) : undefined;
   };
 
+  /**
+   * Dec 16: the shipping of one invoice (shared/shipping.js).
+   * - forInvoices: on a shipper's bill, the invoices it is for (then the rest is empty);
+   * - onBill: shipping on the vendor's own bill, goods and shipping apart, with the payments made for the shipping;
+   * - others: shipping by someone else: each shipper's bill with this invoice's share, what is paid of that share, the
+   *   bill's own figures and payments, and the other invoices it covers.
+   */
+  const shippingOf = async (id, summary, { asOf, transaction }) => {
+    const forInvoices = (await shippingReads.shippingForOf(sequelize, [id], { transaction })).get(id) || null;
+    if (forInvoices) return { forInvoices, onBill: null, others: [] };
+    let onBill = null;
+    if (summary.scheduled) {
+      const [row] = await q("SELECT shippingAmount FROM invoiceTrackerInvoices WHERE id = :id", { id }, transaction);
+      const payments = await shippingReads.shippingPaymentsOf(sequelize, id, { transaction });
+      const split = shippingReads.splitOf({
+        totalCents: summary.scheduledCents,
+        shippingCents: cents(row.shippingAmount),
+        appliedCents: summary.appliedCents,
+        markedCents: sum(payments, (p) => p.amountCents),
+      });
+      if (split) onBill = { ...split, payments };
+    }
+    const links = await shippingReads.billsFor(sequelize, id, { transaction });
+    const billIds = links.map((l) => l.billId);
+    if (!billIds.length) return { forInvoices: null, onBill, others: [] };
+    const bills = new Map(summaries(await loadState({ invoiceIds: billIds, transaction }), dateOr(asOf, today(), "asOf")).map((s) => [s.invoiceId, s]));
+    const covers = await shippingReads.shippingForOf(sequelize, billIds, { transaction });
+    const paid = await q(
+      `SELECT a.invoiceId, t.id, t.number, t.method, SUM(a.amount) AS amount, DATE_FORMAT(MAX(t.transactionDate), '%Y-%m-%d') AS date
+         FROM vendorApplications a JOIN vendorTransactions t ON t.id = a.transactionId
+        WHERE a.invoiceId IN (:ids) AND a.status = 'active' GROUP BY a.invoiceId, t.id, t.number, t.method ORDER BY t.id`,
+      { ids: billIds },
+      transaction
+    );
+    const notes = new Map((await q("SELECT id, notes FROM invoiceTrackerInvoices WHERE id IN (:ids)", { ids: billIds }, transaction)).map((n) => [Number(n.id), n.notes || null]));
+    const vendorsBy = await vendorRows([...new Set([...bills.values()].map((b) => b.vendorId))], transaction);
+    const others = links
+      .filter((l) => bills.has(l.billId))
+      .map((l) => {
+        const b = bills.get(l.billId);
+        const vendor = vendorsBy.get(b.vendorId);
+        return {
+          billId: l.billId,
+          billNumber: b.invoiceNumber,
+          vendorId: b.vendorId,
+          vendorName: vendor ? vendor.name : b.vendorName,
+          vendorCode: vendor ? vendorCode(vendor) : null,
+          shareCents: l.shareCents,
+          // A bill paid in part counts the same part of each share as paid.
+          sharePaidCents: b.scheduledCents > 0 ? Math.round((l.shareCents * b.appliedCents) / b.scheduledCents) : 0,
+          totalCents: b.scheduledCents,
+          openCents: b.openCents,
+          payableNowCents: b.payableNowCents,
+          status: b.status,
+          overdue: b.overdueCents > 0,
+          dueDate: b.nextDue ? b.nextDue.dueDate : null,
+          note: notes.get(l.billId) || null,
+          payments: paid.filter((p) => Number(p.invoiceId) === l.billId).map((p) => ({ transactionId: Number(p.id), number: p.number, method: p.method || null, date: p.date, amountCents: cents(p.amount) })),
+          otherInvoices: (covers.get(l.billId) || []).filter((c) => c.invoiceId !== id),
+        };
+      });
+    return { forInvoices: null, onBill, others };
+  };
+
   // Opened by link it always shows, old or not (OD-10); `old` lets the page say so.
   const invoiceDetail = async (invoiceId, { asOf, includeUnitPrices = false, transaction, scope = od.SHOW_ALL } = {}) => {
     const id = Number(invoiceId);
@@ -1040,10 +1114,13 @@ const createLedgerQueries = ({ sequelize, today = () => todayNY() }) => {
     }
     // Release 5.2: the bill's total against the items, its checks and changes (null before migration 120).
     const billTotal = await bt.billTotalView(sequelize, id, { transaction });
+    const shipping = await shippingOf(id, summary, { asOf, transaction });
+    const marked = new Set(shipping.onBill ? shipping.onBill.payments.map((p) => p.applicationId) : []);
     return {
       ...summary,
       ...(old === undefined ? {} : { old }),
       billTotal,
+      shipping,
       scheduleHistory: all.map((o) => shapeObligation(o, 0)).map(({ appliedCents, openCents, ...o }) => o),
       applications: apps.map((a) => ({
         id: a.id,
@@ -1057,6 +1134,7 @@ const createLedgerQueries = ({ sequelize, today = () => todayNY() }) => {
         reversedOn: a.reversedOn,
         reversalMode: a.reversalMode,
         reversalReason: a.reversalReason,
+        ...(marked.has(Number(a.id)) ? { shipping: true } : {}),
         ...movedOf(a),
       })),
       allHolds: holds.map(shapeHold),

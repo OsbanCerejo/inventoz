@@ -44,6 +44,7 @@ const {
 const { planVendor } = require("./creditBucket");
 const { loadCreditLimitData, countedInvoiceIds } = require("./creditLimitData");
 const { planFollow, LEFT_ALONE } = require("./followTerms");
+const shippingReads = require("../shared/shipping");
 
 // The credit limit decides what is due (docs/purchasing/build/CREDIT-BUCKET-PLAN.md, Part B). Every command remembers
 // the vendors it locked; before it commits, the rule runs for each of them (settleCreditLimit), so dates and oldest-first
@@ -73,6 +74,7 @@ const lockInvoices = async (sequelize, transaction, ids) => {
 };
 const RULE_KEY = "credit_limit_rule";
 const PIN_MARKED_PAID = "Marked paid";
+const PIN_SHIPPING = "Shipping on this invoice";
 
 // bank_transfer: added Dec 10 (migration 140 widens the vt_method check to match).
 const METHODS = ["ach", "wire", "check", "card", "zelle", "cash", "other", "bank_transfer"];
@@ -330,7 +332,7 @@ const createLedgerService = (options) => {
     return out;
   };
 
-  const applyAllocations = async (transaction, ctx, txn, expanded, rows, date, { replacesId = null, pinReason = null } = {}) => {
+  const applyAllocations = async (transaction, ctx, txn, expanded, rows, date, { replacesId = null, pinReason = null, shipping = false } = {}) => {
     if (!expanded.length) return [];
     if (txn.status !== "posted") throw httpError(409, `${txn.number} is ${txn.status} and can't be applied.`, "not_posted");
     if (txn.type === "refund") throw httpError(409, "A refund can't be applied to invoices.", "refund_not_applicable");
@@ -368,6 +370,9 @@ const createLedgerService = (options) => {
         transaction
       );
       o.openCents -= x.amountCents;
+      // "Pay shipping" (migration 160): a mark only; the payment itself counts like any other.
+      // eslint-disable-next-line no-await-in-loop
+      if (shipping) await run("INSERT INTO invoiceShippingPayments (applicationId) VALUES (:id)", { id }, transaction);
       created.push({
         id,
         transactionId: txn.id,
@@ -377,6 +382,7 @@ const createLedgerService = (options) => {
         appliedOn: date,
         ...(replacesId ? { replacesId } : {}),
         ...(pinReason ? { pinReason } : {}),
+        ...(shipping ? { shipping: true } : {}),
       });
     }
     return created;
@@ -597,7 +603,7 @@ const createLedgerService = (options) => {
   // ---------- money commands ----------
 
   /** Posts a payment and its allocations inside a command (recordPayment, markInvoicePaid). */
-  const postPayment = async (transaction, ctx, { vendorId, amountCents, date, method, reference, note, list, markedPaid = false, pinReason = null }) => {
+  const postPayment = async (transaction, ctx, { vendorId, amountCents, date, method, reference, note, list, markedPaid = false, pinReason = null, shipping = false }) => {
     const vendor = await lockVendor(sequelize, transaction, vendorId);
     await vendorTerms.assertVendorUsable(sequelize, vendor.id, { transaction });
     const route = await routeAllocations(transaction, vendor.id, list, pinReason);
@@ -605,7 +611,7 @@ const createLedgerService = (options) => {
     const expanded = expandAllocations(route.list, prep);
     const txn = await insertTransaction(transaction, ctx, { vendorId, type: "payment", amountCents, date, method, reference, reason: note });
     await fault("recordPayment.afterTransaction");
-    const applications = await applyAllocations(transaction, ctx, txn, expanded, prep.rows, date, { pinReason: route.pinReason });
+    const applications = await applyAllocations(transaction, ctx, txn, expanded, prep.rows, date, { pinReason: route.pinReason, shipping });
     await fault("recordPayment.afterApplications");
     await recalcObligations(sequelize, transaction, applications.map((a) => a.obligationId));
     await recalcTransactions(sequelize, transaction, [txn.id]);
@@ -625,6 +631,7 @@ const createLedgerService = (options) => {
         applications,
         unappliedCents: after.unappliedCents,
         ...(markedPaid ? { markedPaid: true } : {}),
+        ...(shipping ? { shipping: true } : {}),
         ...(route.oldestFirst ? { oldestFirst: true } : {}),
         ...(route.pinReason ? { pinReason: route.pinReason } : {}),
       },
@@ -693,6 +700,53 @@ const createLedgerService = (options) => {
         markedPaid: true,
         // Plan rule 3: "Mark paid" means this invoice is paid, so it is "this invoice only".
         pinReason: PIN_MARKED_PAID,
+      });
+    });
+
+  /**
+   * "Pay shipping" (Dec 16): one payment for the shipping on this invoice's own bill, or part of it. It is marked as
+   * shipping, so the invoice shows its goods and shipping apart, and it always stays on this invoice (CB-7), also for a
+   * vendor whose money otherwise goes oldest first. Refused past what is open of the shipping.
+   */
+  const payInvoiceShipping = (input, actor) =>
+    command("payInvoiceShipping", input, actor, async (transaction, ctx) => {
+      const invoiceId = idOf(input.invoiceId, "invoiceId");
+      const amountCents = positiveCents(input.amountCents);
+      const date = businessDate(input.date, "date", today());
+      if (date > today()) throw httpError(400, "A payment can't be dated after today.", "future_date");
+      const method = methodOf(input.method);
+      const reference = textOf(input.reference, 120, "Reference");
+      const note = textOf(input.note, 500, "Note");
+      const { invoice } = await lockInvoiceForCommand(invoiceId, transaction);
+      refuseArchived(invoice);
+      await requireTerms(invoiceId, transaction);
+      if (await shippingReads.isShippingBill(sequelize, invoiceId, { transaction })) {
+        throw httpError(409, "This is a shipper's bill: pay it like any other invoice.", "shipping_bill");
+      }
+      const rows = await loadObligations(sequelize, transaction, [invoiceId], { lock: true });
+      const [row] = await q("SELECT shippingAmount FROM invoiceTrackerInvoices WHERE id = :id", { id: invoiceId }, transaction);
+      const marks = await shippingReads.shippingPaymentsOf(sequelize, invoiceId, { transaction });
+      const split = shippingReads.splitOf({
+        totalCents: sum(rows, (r) => r.amountCents),
+        shippingCents: cents(row.shippingAmount),
+        appliedCents: sum(rows, (r) => r.appliedCents),
+        markedCents: sum(marks, (m) => m.amountCents),
+      });
+      if (!split) throw httpError(409, "This invoice has no shipping on its bill.", "no_shipping");
+      if (split.shippingOpenCents <= 0) throw httpError(409, "The shipping on this invoice is already paid.", "shipping_paid");
+      if (amountCents > split.shippingOpenCents) {
+        throw httpError(409, `Only ${money(split.shippingOpenCents)} of the shipping is open; ${money(amountCents)} was entered.`, "exceeds_shipping");
+      }
+      return postPayment(transaction, ctx, {
+        vendorId: invoice.vendorId,
+        amountCents,
+        date,
+        method,
+        reference,
+        note: note || `Shipping on invoice ${invoice.invoiceNumber}`.slice(0, 500),
+        list: [{ invoiceId, amountCents }],
+        pinReason: PIN_SHIPPING,
+        shipping: true,
       });
     });
 
@@ -965,6 +1019,8 @@ const createLedgerService = (options) => {
       const pinOf = new Map(
         ruleOn ? (await q("SELECT id, pinReason FROM vendorApplications WHERE id IN (:ids)", { ids: portions.map((p) => p.app.id) }, transaction)).map((a) => [a.id, a.pinReason]) : []
       );
+      // What stays behind of a "Pay shipping" payment still pays the shipping; what moves away pays the other invoice.
+      const marked = await shippingReads.markedOf(sequelize, portions.map((p) => p.app.id), { transaction });
       const created = [];
       for (const p of portions) {
         if (p.rest > 0) {
@@ -973,6 +1029,7 @@ const createLedgerService = (options) => {
             ...(await applyAllocations(transaction, ctx, fresh, [{ obligationId: p.app.obligationId, amountCents: p.rest }], rows, date, {
               replacesId: p.app.id,
               pinReason: pinOf.get(p.app.id) || null,
+              shipping: marked.has(Number(p.app.id)),
             }))
           );
         }
@@ -1919,6 +1976,7 @@ const createLedgerService = (options) => {
     keepTotalDifference,
     cancelKeptDifference,
     markInvoicePaid,
+    payInvoiceShipping,
     moveToInvoice,
     placeHold,
     releaseHold,

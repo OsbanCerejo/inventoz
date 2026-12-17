@@ -35,12 +35,24 @@ import { InvoiceFilesPanel } from "./entry/InvoiceFilesPanel";
 import { entryApi } from "./entry/entryApi";
 import { KeptDifferencesPanel, LaterItemsPanel, TotalChangedPanel } from "./TotalChange";
 import { BillTotalAlert, BillTotalPanel } from "./BillTotal";
-import type { DueDateChoice, Hold, InvoiceApplication, InvoiceDetail as Detail, Obligation } from "./types";
+import { AddShippingDrawer } from "./shipping/AddShippingDrawer";
+import { PayShippingDrawer } from "./shipping/PayShippingDrawer";
+import { GoodsAndShippingPanel, ShippingForLine, ShippingPanel } from "./shipping/ShippingPanels";
+import type { DueDateChoice, Hold, InvoiceApplication, InvoiceDetail as Detail, Obligation, ShippingByOther } from "./types";
 
 /** The vendor's terms dates in words: "Dec 2, 2026", or "When received" for a line still waiting for a date. */
 const termsDates = (c: DueDateChoice): string => c.termsDueDates.map((r) => (r.dueDate ? formatDate(r.dueDate) : r.dueNote || "No date yet")).join(", ");
 
-type Open = null | "pay" | "markPaid" | "credit" | "hold" | "schedule" | "vendorTerms" | "capture" | "basis" | "edit" | "archive" | "restore" | { release: Hold } | { unapply: InvoiceApplication } | { move: MoveSource };
+/** A shipper's bill to take off: from a goods invoice's page, or from the bill's own page. */
+interface ShippingToRemove {
+  billId: number;
+  vendorName: string;
+  payments: Array<{ number: string; amountCents: number }>;
+  /** Other invoices it is taken off too. */
+  alsoOff: string[];
+}
+
+type Open = null | "pay" | "markPaid" | "addShipping" | "payShipping" | { payShipper: ShippingByOther } | { removeShipping: ShippingToRemove } | "credit" | "hold" | "schedule" | "vendorTerms" | "capture" | "basis" | "edit" | "archive" | "restore" | { release: Hold } | { unapply: InvoiceApplication } | { move: MoveSource };
 
 /** The terms in the header. The server writes a fixed date as "Due 2027-01-07"; show it as dates read everywhere else. */
 const termsLine = (d: Detail): string => (d.terms?.type === "fixed_date" ? termsText(d.terms) : d.termsLabel ?? "");
@@ -88,6 +100,12 @@ export default function InvoiceDetail({ isAdmin }: { isAdmin: boolean }) {
   const holdLocked = authority.owner("credits.refunds_holds") === "legacy";
   // FB-012: not while part of it is on hold, nor while a changed total waits for a decision (the server refuses both).
   const canMarkPaid = canPay && Boolean(d.vendorId) && (d.openCents ?? 0) > 0 && (d.heldCents ?? 0) === 0 && !d.needsResync;
+  // Dec 16: a shipper's bill has no goods, so nothing is received on it; it is removed rather than edited or archived.
+  const shippingBill = d.shipping?.forInvoices ?? null;
+  const onBill = d.shipping?.onBill ?? null;
+  const canPayShipping = canPay && Boolean(onBill && onBill.shippingOpenCents > 0);
+  const canRemoveShipping = (hasPayments: boolean) => live && entry.canEdit && (!hasPayments || (access.write("payments") && access.can("payments", "reverse")));
+  const paymentsHere = (d.applications ?? []).filter((a) => a.status === "active" && a.transactionType === "payment");
   const vendor = d.vendorId ? { id: d.vendorId, name: d.vendorName ?? `Vendor ${d.vendorId}`, vendorCode: d.vendorCode ?? "" } : null;
   const obligations = d.obligations ?? [];
   const waiting = obligations.some((o) => !o.dueDate && o.openCents > 0);
@@ -154,6 +172,7 @@ export default function InvoiceDetail({ isAdmin }: { isAdmin: boolean }) {
           </Link>
           <Typography variant="caption" sx={{ display: "block", color: tokens.color.muted }}>
             {TYPE_LABELS[a.transactionType]}
+            {a.shipping ? " · Shipping" : ""}
           </Typography>
         </Box>
       ),
@@ -199,6 +218,8 @@ export default function InvoiceDetail({ isAdmin }: { isAdmin: boolean }) {
 
   const legacy = d.legacyProjection;
   const objOpen = open !== null && typeof open === "object";
+  const removing = objOpen && "removeShipping" in open ? open.removeShipping : null;
+  const shipper = objOpen && "payShipper" in open ? open.payShipper : null;
 
   return (
     <Box>
@@ -220,24 +241,48 @@ export default function InvoiceDetail({ isAdmin }: { isAdmin: boolean }) {
         ) : (
           d.vendorName ?? "No vendor"
         )}
-        {" · "}Ordered {formatDate(d.orderDate)}
+        {" · "}
+        {shippingBill ? <ShippingForLine items={shippingBill} /> : <>Ordered {formatDate(d.orderDate)}</>}
         {d.receivedDate ? ` · Received ${formatDate(d.receivedDate)}` : ""}
         {d.scheduled && d.termsLabel ? ` · ${termsLine(d)}${d.termsSource ? ` (from ${TERMS_SOURCE[d.termsSource] ?? d.termsSource})` : ""}` : ""}
       </Typography>
 
       {((live && (entry.canEdit || entry.canArchive || access.read("receiving"))) || (!live && entry.canArchive)) && (
         <Box sx={{ display: "flex", flexWrap: "wrap", gap: 1, mb: 2 }}>
-          {live && access.read("receiving") && (
+          {live && access.read("receiving") && !shippingBill && (
             <Button variant="outlined" component={RouterLink} to={`/purchasing/receiving/${d.invoiceId}`}>
               Receiving
             </Button>
           )}
-          {live && entry.canEdit && (
-            <Button variant="outlined" startIcon={<EditIcon />} onClick={() => setOpen("edit")}>
-              Edit invoice
+          {live && entry.canEdit && !shippingBill && (
+            <>
+              <Button variant="outlined" startIcon={<EditIcon />} onClick={() => setOpen("edit")}>
+                Edit invoice
+              </Button>
+              <Button variant="outlined" onClick={() => setOpen("addShipping")}>
+                Add shipping
+              </Button>
+            </>
+          )}
+          {shippingBill && canRemoveShipping(paymentsHere.length > 0) && (
+            <Button
+              variant="outlined"
+              color="error"
+              onClick={() =>
+                setOpen({
+                  removeShipping: {
+                    billId: d.invoiceId,
+                    vendorName: d.vendorName ?? "",
+                    payments: paymentsHere.map((a) => ({ number: a.transactionNumber, amountCents: a.amountCents })),
+                    alsoOff: [],
+                  },
+                })
+              }
+            >
+              Remove shipping
             </Button>
           )}
-          {live && entry.canArchive && (
+          {live && entry.canArchive && !shippingBill && (
             <Button variant="outlined" color="error" onClick={() => setOpen("archive")}>
               Archive
             </Button>
@@ -317,6 +362,11 @@ export default function InvoiceDetail({ isAdmin }: { isAdmin: boolean }) {
                 Pay this invoice
               </Button>
             )}
+            {canPayShipping && (
+              <Button variant="outlined" disabled={payLocked} onClick={() => setOpen("payShipping")}>
+                Pay shipping
+              </Button>
+            )}
             {canMarkPaid && (
               <Button variant="outlined" disabled={payLocked} onClick={() => setOpen("markPaid")}>
                 Mark paid
@@ -354,6 +404,18 @@ export default function InvoiceDetail({ isAdmin }: { isAdmin: boolean }) {
       )}
 
       <Box sx={{ display: "grid", gap: 2 }}>
+        {onBill && <GoodsAndShippingPanel split={onBill} />}
+        {d.shipping && d.shipping.others.length > 0 && (
+          <ShippingPanel
+            items={d.shipping.others}
+            payOf={(o) => (access.write("payments") && access.can("payments", "record") && !payLocked ? () => setOpen({ payShipper: o }) : null)}
+            removeOf={(o) =>
+              canRemoveShipping(o.payments.length > 0)
+                ? () => setOpen({ removeShipping: { billId: o.billId, vendorName: o.vendorName, payments: o.payments, alsoOff: o.otherInvoices.map((x) => x.invoiceNumber) } })
+                : null
+            }
+          />
+        )}
         {d.scheduled && (
           <Panel title="Schedule" subtitle="What is due when. Payments go to the earliest due line first." flush>
             <Box sx={{ p: 1.5 }}>
@@ -384,7 +446,7 @@ export default function InvoiceDetail({ isAdmin }: { isAdmin: boolean }) {
           </Panel>
         )}
         {(d.keptDifferences?.length ?? 0) > 0 && <KeptDifferencesPanel invoice={d} canDecide={canSchedule} onChanged={reloadAll} />}
-        <BillTotalPanel invoice={d} />
+        {!shippingBill && <BillTotalPanel invoice={d} />}
         {legacy && (
           <Panel title="Invoice Tracker" subtitle="What the Invoice Tracker shows. Purchasing doesn't change it.">
             <DetailList
@@ -446,6 +508,51 @@ export default function InvoiceDetail({ isAdmin }: { isAdmin: boolean }) {
         />
       )}
       {d.scheduled && <MarkPaidDrawer open={open === "markPaid"} invoice={{ invoiceId: d.invoiceId, invoiceNumber: d.invoiceNumber, openCents: d.openCents ?? 0 }} onClose={close} onSaved={reloadAll} />}
+      <AddShippingDrawer
+        open={open === "addShipping"}
+        invoice={{ invoiceId: d.invoiceId, invoiceNumber: d.invoiceNumber, vendorName: d.vendorName }}
+        canPay={canPay && !payLocked}
+        onClose={close}
+        onSaved={reloadAll}
+      />
+      {onBill && <PayShippingDrawer open={open === "payShipping"} invoice={d} openCents={onBill.shippingOpenCents} onClose={close} onSaved={reloadAll} />}
+      <PaymentDrawer
+        open={shipper !== null}
+        preset={
+          shipper && {
+            vendor: { id: shipper.vendorId, name: shipper.vendorName, vendorCode: shipper.vendorCode ?? "" },
+            invoice: { invoiceId: shipper.billId, invoiceNumber: shipper.billNumber, payableNowCents: shipper.payableNowCents },
+            method: "zelle",
+          }
+        }
+        onClose={close}
+        onSaved={reloadAll}
+      />
+      <LedgerActionDrawer
+        open={removing !== null}
+        title="Remove shipping"
+        subtitle={removing?.vendorName}
+        description={
+          removing && (removing.payments.length > 0 || removing.alsoOff.length > 0) ? (
+            <>
+              {removing.payments.map((p) => (
+                <div key={p.number}>{`This also cancels payment ${p.number} (${formatCents(p.amountCents)}).`}</div>
+              ))}
+              {removing.alsoOff.length > 0 && <div>{`This also takes it off ${removing.alsoOff.join(", ")}.`}</div>}
+            </>
+          ) : undefined
+        }
+        confirmLabel="Remove shipping"
+        danger
+        reason="required"
+        writeType="payments.record"
+        onClose={close}
+        onConfirm={async (reason, key) => {
+          if (!removing) return;
+          await ledgerApi.removeShipping(removing.billId, key, reason);
+          reloadAll();
+        }}
+      />
       <MoveDrawer open={objOpen && "move" in open} source={objOpen && "move" in open ? open.move : null} isAdmin={isAdmin} onClose={close} onSaved={reloadAll} />
       {vendor && <CreditDrawer open={open === "credit"} vendorPreset={vendor} onClose={close} onSaved={reloadAll} />}
       {d.scheduled && <HoldDrawer open={open === "hold"} invoice={d} onClose={close} onSaved={reloadAll} />}

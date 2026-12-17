@@ -54,6 +54,8 @@ export interface InvoiceQuery {
   /** Where the goods are; to_inbound: received, and not all inbounded yet. */
   goods?: GoodsFilter;
   due?: DueView;
+  /** Leaves out the shippers' bills. */
+  shipping?: "exclude";
   sort?: string;
   direction?: "asc" | "desc";
   page?: number;
@@ -72,6 +74,18 @@ export interface PaymentQuery {
 }
 
 type Body = Record<string, unknown>;
+
+export interface AddShippingBody {
+  vendorId?: number;
+  newVendorName?: string;
+  /** A similar name is on file, and this is someone else. */
+  confirmNewVendor?: boolean;
+  amountCents: number;
+  shares: Array<{ invoiceId: number; amountCents: number }>;
+  paid?: { date: string; method?: string };
+  dueDate?: string;
+  note?: string;
+}
 
 export interface VendorTermsPreview {
   invoiceId: number;
@@ -124,6 +138,17 @@ export const ledgerApi = {
   /** "Mark paid" (FB-012): one payment for everything open on the invoice, dated today. */
   markPaid: (invoiceId: number, key: string, body: { method?: string; reference?: string }) =>
     post<{ transaction: Transaction; applications: unknown[] }>(`/invoices/${invoiceId}/mark-paid`, body, withKey(key)),
+  /** "Pay shipping" (Dec 16): a payment for the shipping on this invoice's own bill. */
+  payShipping: (invoiceId: number, key: string, body: { amountCents: number; date: string; method: string; reference?: string; note?: string }) =>
+    post<{ transaction: Transaction }>(`/invoices/${invoiceId}/pay-shipping`, body, withKey(key)),
+  /** Who shipped before, the latest first, with how each was last paid. */
+  shippers: () => get<{ items: Array<{ id: number; name: string; vendorCode: string; lastMethod: string | null }> }>("/shipping/shippers"),
+  /** "Add shipping" (Dec 16): a shipper's charge for one or more invoices, paid already or to pay later. */
+  addShipping: (key: string, body: AddShippingBody) =>
+    post<{ billId: number; billNumber: string; vendorName: string; paymentNumber: string | null }>("/shipping", body, withKey(key)),
+  /** Takes a shipper's charge off: its payment is cancelled too. */
+  removeShipping: (billId: number, key: string, reason: string) =>
+    post<{ billId: number; cancelledPayments: string[] }>(`/shipping/${billId}/remove`, { reason }, withKey(key)),
   /** Moves what a payment or credit has on one invoice to another invoice of the vendor (FB-013). */
   moveToInvoice: (id: number, key: string, body: { fromInvoiceId: number; toInvoiceId: number; amountCents?: number; reason: string; date?: string }) =>
     post<{ transaction: Transaction; moved: { fromInvoiceNumber: string; toInvoiceNumber: string; amountCents: number; date: string } }>(`/payments/${id}/move`, body, withKey(key)),

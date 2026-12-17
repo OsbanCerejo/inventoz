@@ -21,6 +21,8 @@ import type { Transaction } from "../types";
 export interface PaymentPreset {
   vendor: VendorOption;
   invoice?: { invoiceId: number; invoiceNumber: string; payableNowCents: number };
+  /** How it is usually paid (a shipper by Zelle); ACH otherwise. */
+  method?: string;
 }
 
 export function PaymentDrawer({ open, preset, onClose, onSaved }: { open: boolean; preset?: PaymentPreset | null; onClose: () => void; onSaved: (t: Transaction) => void }) {
@@ -39,7 +41,7 @@ export function PaymentDrawer({ open, preset, onClose, onSaved }: { open: boolea
     setVendor(preset?.vendor ?? null);
     setAmount(startAmount);
     setDate(todayIso());
-    setMethod("ach");
+    setMethod(preset?.method ?? "ach");
     setReference("");
     setNote("");
     setInputs(startInputs);
@@ -57,7 +59,7 @@ export function PaymentDrawer({ open, preset, onClose, onSaved }: { open: boolea
     amount !== initial.amount ||
     reference !== "" ||
     note !== "" ||
-    method !== "ach" ||
+    method !== (preset?.method ?? "ach") ||
     JSON.stringify(inputs) !== JSON.stringify(initial.inputs);
 
   const problem = !vendor
