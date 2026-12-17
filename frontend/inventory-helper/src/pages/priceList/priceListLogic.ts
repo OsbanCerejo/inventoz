@@ -162,6 +162,17 @@ export const upcKey = (upc?: string | null): string | null => {
 };
 
 /**
+ * Whether a vendor line's UPC only repeats the one in the card's heading (leading zeros ignored): the line then leaves
+ * it out. A vendor's different UPC, or a missing one where the heading has one, is still shown.
+ */
+export const repeatsHeadingUpc = (group: Pick<OfferGroup, "upc" | "ours">, offer: Pick<SearchOffer, "upc">): boolean => {
+  const own = upcKey(offer.upc);
+  if (group.ours.length === 0) return own === upcKey(group.upc);
+  const shown = group.ours.map((product) => upcKey(product.upc)).filter((key) => key !== null);
+  return own !== null && shown.length > 0 && shown.every((key) => key === own);
+};
+
+/**
  * The barcode to look up pictures with. A UPC-A saved without its leading zero (11 digits, as spreadsheets often do)
  * is searched as the full 12 digits, because image search matches exact numbers; other codes as typed, without
  * spaces or dashes. null when there is no code.

@@ -14,7 +14,7 @@ import {
   type VendorOption,
 } from "./priceList/priceListLogic";
 import { apiError } from "./priceList/apiError";
-import { CART_BESIDE, TABS_HEIGHT, jumpTo } from "./priceList/layout";
+import { CART_BESIDE, SCROLLED, SCROLLED_MARK, TABS_HEIGHT, WHEN_SCROLLED, jumpTo } from "./priceList/layout";
 import CartPanel from "./priceList/CartPanel";
 import LinkProductDialog from "./priceList/LinkProductDialog";
 import PriceHistoryDialog from "./priceList/PriceHistoryDialog";
@@ -118,6 +118,24 @@ const PriceList = () => {
     if (window.scrollY > top || left > top) jumpTo(Math.max(top, left));
   }, [openTab]);
 
+  // Marks the page while it is scrolled under the tabs, which then change colour (layout.ts). Set on the element itself:
+  // scrolling must not draw the page again.
+  const topRef = useRef<HTMLDivElement | null>(null);
+  useEffect(() => {
+    const top = topRef.current;
+    const pageElement = pageRef.current;
+    if (!top || !pageElement || typeof IntersectionObserver === "undefined") return undefined;
+    const observer = new IntersectionObserver(
+      (entries) => {
+        const { isIntersecting, boundingClientRect } = entries[entries.length - 1];
+        pageElement.toggleAttribute(SCROLLED_MARK, !isIntersecting && boundingClientRect.top < 0);
+      },
+      { rootMargin: "2px 0px 0px 0px" } // at its very top, a fraction of a pixel is not scrolled
+    );
+    observer.observe(top);
+    return () => observer.disconnect();
+  }, []);
+
   const activeVendorNames = useMemo(() => uploads.map((u) => u.vendorName), [uploads]);
   // Changes whenever the cart does, so the Reorder tab's "In cart" and "Buy" are read again.
   const cartKey = useMemo(() => cartItems.map((item) => `${item.id}:${item.quantity}`).join(","), [cartItems]);
@@ -190,9 +208,26 @@ const PriceList = () => {
     >
       {/* No "overflow" here: it would stop the tabs and the search bar from staying at the top of the window. */}
       <Paper ref={pageRef} elevation={1} sx={{ px: 2, pb: 2, minWidth: 0 }}>
+        <div ref={topRef} />
         <Box
           data-price-tabs=""
-          sx={{ position: "sticky", top: 0, zIndex: 11, height: TABS_HEIGHT, mx: -2, px: 2, bgcolor: "background.paper", borderBottom: 1, borderColor: "divider" }}
+          sx={{
+            position: "sticky",
+            top: 0,
+            zIndex: 11,
+            height: TABS_HEIGHT,
+            mx: -2,
+            px: 2,
+            bgcolor: "background.paper",
+            borderBottom: 1,
+            borderColor: "divider",
+            [WHEN_SCROLLED]: {
+              bgcolor: SCROLLED.background,
+              // With a search bar right under the tabs, the shadow is the bar's.
+              boxShadow: { xs: SCROLLED.shadow, md: openTab === "search" || openTab === "reorder" ? "none" : SCROLLED.shadow },
+              "& .Mui-selected": { color: "primary.dark" },
+            },
+          }}
         >
           <Tabs
             value={openTab}

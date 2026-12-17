@@ -18,8 +18,10 @@ import {
   isSimilarVendorName,
   moreCards,
   priceChange,
+  repeatsHeadingUpc,
   similarVendors,
   type CartItem,
+  type OurProduct,
   type SearchOffer,
   type VendorOption,
 } from "../../src/pages/priceList/priceListLogic.ts";
@@ -76,6 +78,28 @@ test("search results group by barcode (leading zeros ignored), cheapest first, b
   assert.equal(isBestPrice(groups[0], groups[0].offers[1]), false);
   assert.equal(isBestPrice(groups[1], groups[1].offers[0]), false, "one vendor: nothing to compare");
   assert.equal(isBestPrice(groups[2], groups[2].offers[0]), false, "a tie is not a best price");
+});
+
+test("a vendor line leaves out a UPC the card's heading already shows, and keeps a different or missing one", () => {
+  // Not matched: the heading shows the card's own UPC, or "No UPC".
+  const [same, none] = groupOffers([
+    offer(1, "Zephyr Wholesale", "0012345678905", 17.5),
+    offer(2, "Alder Supply", "012345678905", 19),
+    offer(3, "Cedar Bay", null, 20),
+  ]);
+  assert.deepEqual(same.offers.map((o) => repeatsHeadingUpc(same, o)), [true, true]);
+  assert.equal(repeatsHeadingUpc(none, none.offers[0]), true, "the heading says No UPC already");
+
+  // Matched: the heading shows our product's UPC (here saved without its leading zero).
+  const ours = (...upcs: (string | null)[]) => ({ upc: null, ours: upcs.map((upc, i) => ({ sku: `RO-${i}`, upc }) as OurProduct) });
+  assert.equal(repeatsHeadingUpc(ours("12345678905"), { upc: "012345678905" }), true);
+  assert.equal(repeatsHeadingUpc(ours("12345678905"), { upc: "777777777777" }), false, "linked by hand: the vendor's own UPC differs");
+  assert.equal(repeatsHeadingUpc(ours("12345678905"), { upc: null }), false, "the vendor has none");
+  assert.equal(repeatsHeadingUpc(ours(null), { upc: "012345678905" }), false, "ours has none: only the vendor line has it");
+  assert.equal(repeatsHeadingUpc(ours(null), { upc: null }), false, "the heading doesn't say so");
+  // Two products of ours in one heading: left out only when both have that UPC.
+  assert.equal(repeatsHeadingUpc(ours("12345678905", "012345678905"), { upc: "012345678905" }), true);
+  assert.equal(repeatsHeadingUpc(ours("12345678905", "777777777777"), { upc: "012345678905" }), false);
 });
 
 test("the next batch of results goes after the cards on screen: those stay the same objects, and none is doubled", () => {
