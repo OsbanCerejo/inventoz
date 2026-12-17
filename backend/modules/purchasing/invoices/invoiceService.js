@@ -622,8 +622,8 @@ const createInvoiceService = ({ sequelize, models, adapter, vendorService }) => 
       if (!invoice) throw httpError(404, "Invoice not found");
       // A shipper's bill is split over the invoices it is for, so its amount never changes on its own.
       if (await shippingReads.isShippingBill(sequelize, id, { transaction })) {
-        const e = httpError(409, "This is a shipping charge added on an invoice. To change it, remove it in Purchasing and add it again.", "shipping_bill");
-        e.details = { purchasingInvoiceUrl: `/purchasing/invoices/${id}` };
+        const e = httpError(409, "This is a shipping invoice. To change it, remove it in Purchasing and add it again.", "shipping_bill");
+        e.details = { purchasingInvoiceUrl: `/purchasing/shipping/${id}` };
         throw e;
       }
       checkFresh(invoice, input, source);
@@ -1077,13 +1077,14 @@ const createInvoiceService = ({ sequelize, models, adapter, vendorService }) => 
   /**
    * Archived invoices, newest first, for Purchasing's Restore list. Release 5.1: while old data is hidden, archived
    * invoices entered before the cut-off are left out too (a search says how many it hid); `old` marks them otherwise.
+   * Dec 17: removed shipping invoices are in the Shipping tab, not here.
    */
   const listArchived = async ({ search = "", limit = 200 } = {}, { scope = od.SHOW_ALL } = {}) => {
     const s = R.sanitizeString(search);
     const from = `FROM invoiceTrackerInvoices i
          LEFT JOIN invoiceTrackerVendors v ON v.id = i.vendorId
          LEFT JOIN Users u ON u.id = i.archivedBy
-        WHERE i.isArchived = 1 ${s ? "AND (i.invoiceNumber LIKE :like OR i.vendorName LIKE :like OR v.name LIKE :like)" : ""}`;
+        WHERE i.isArchived = 1 AND NOT ${shippingReads.isShippingBillSql("i")} ${s ? "AND (i.invoiceNumber LIKE :like OR i.vendorName LIKE :like OR v.name LIKE :like)" : ""}`;
     const r = {
       ...od.params(scope),
       like: `%${s.replace(/[\\%_]/g, (c) => `\\${c}`)}%`,

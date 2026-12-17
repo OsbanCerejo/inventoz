@@ -1,7 +1,7 @@
 // Calls to the ledger routes under /api/purchasing (invoices, payments, credits, refunds, holds, balances,
 // dashboard, reports, exports). Every write carries a request id (Idempotency-Key) made once per form.
 import axios from "axios";
-import { get, post, purchasingUrl, qs, withKey } from "../http";
+import { get, post, purchasingUrl, put, qs, withKey } from "../http";
 import type {
   AgingReport,
   Allocation,
@@ -54,8 +54,10 @@ export interface InvoiceQuery {
   /** Where the goods are; to_inbound: received, and not all inbounded yet. */
   goods?: GoodsFilter;
   due?: DueView;
-  /** Leaves out the shippers' bills. */
-  shipping?: "exclude";
+  /** The shippers' invoices: left out (Invoices), or just them (Shipping). */
+  shipping?: "exclude" | "only";
+  /** With shipping "only": those linked to no invoice. */
+  linked?: "no";
   sort?: string;
   direction?: "asc" | "desc";
   page?: number;
@@ -75,13 +77,21 @@ export interface PaymentQuery {
 
 type Body = Record<string, unknown>;
 
+export interface ShippingShare {
+  invoiceId: number;
+  amountCents: number;
+}
+
 export interface AddShippingBody {
   vendorId?: number;
   newVendorName?: string;
   /** A similar name is on file, and this is someone else. */
   confirmNewVendor?: boolean;
+  /** The shipper's own number; one is made without it. */
+  invoiceNumber?: string;
   amountCents: number;
-  shares: Array<{ invoiceId: number; amountCents: number }>;
+  /** Which invoices it is for, adding up to the amount; empty when it isn't linked. */
+  shares: ShippingShare[];
   paid?: { date: string; method?: string };
   dueDate?: string;
   note?: string;
@@ -143,9 +153,12 @@ export const ledgerApi = {
     post<{ transaction: Transaction }>(`/invoices/${invoiceId}/pay-shipping`, body, withKey(key)),
   /** Who shipped before, the latest first, with how each was last paid. */
   shippers: () => get<{ items: Array<{ id: number; name: string; vendorCode: string; lastMethod: string | null }> }>("/shipping/shippers"),
-  /** "Add shipping" (Dec 16): a shipper's charge for one or more invoices, paid already or to pay later. */
+  /** "Add shipping", "New shipping invoice": a shipper's charge, for one or more invoices or none, paid already or to pay later. */
   addShipping: (key: string, body: AddShippingBody) =>
     post<{ billId: number; billNumber: string; vendorName: string; paymentNumber: string | null }>("/shipping", body, withKey(key)),
+  /** "Link invoices": which invoices a shipping invoice is for, all of them; `was` is what the form showed. */
+  linkShipping: (billId: number, key: string, body: { shares: ShippingShare[]; was: ShippingShare[] }) =>
+    put<{ billId: number; shares: ShippingShare[] }>(`/shipping/${billId}/links`, body, withKey(key)),
   /** Takes a shipper's charge off: its payment is cancelled too. */
   removeShipping: (billId: number, key: string, reason: string) =>
     post<{ billId: number; cancelledPayments: string[] }>(`/shipping/${billId}/remove`, { reason }, withKey(key)),

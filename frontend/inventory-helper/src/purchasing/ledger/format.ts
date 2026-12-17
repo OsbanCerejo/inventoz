@@ -52,6 +52,17 @@ export const INVOICE_VIEWS: Array<{ value: string; label: string; due?: DueView;
   { value: "totals_to_check", label: "Totals to check" },
 ];
 
+/** The Shipping tab's views; `due` and `box` as in INVOICE_VIEWS. */
+export const SHIPPING_VIEWS: Array<{ value: string; label: string; due?: DueView; status?: InvoiceStatus; box?: true }> = [
+  { value: "", label: "All" },
+  { value: "open", label: "Open", due: "open", box: true },
+  { value: "due_now", label: "Due now", due: "now" },
+  { value: "next7", label: "Next 7 days", due: "next7" },
+  { value: "later", label: "Later", due: "later", box: true },
+  { value: "paid", label: "Paid", status: "paid" },
+  { value: "not_linked", label: "Not linked" },
+];
+
 export const BUCKET_LABELS: Record<DueBucket, string> = {
   overdue: "Overdue",
   today: "Due today",

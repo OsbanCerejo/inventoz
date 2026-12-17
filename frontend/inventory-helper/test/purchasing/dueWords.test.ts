@@ -2,7 +2,7 @@
 // The invoice list's words for what is due and when (src/purchasing/ledger/dueWords.ts).
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { boxNotes, comingUpCell, dayRange, dueNowCell, notInWeeks, paidWords, payColumns, whenDue } from "../../src/purchasing/ledger/dueWords.ts";
+import { boxNotes, comingUpCell, dayRange, dueNowCell, notInWeeks, paidWords, payColumns, shippingDueCell, shippingNote, whenDue } from "../../src/purchasing/ledger/dueWords.ts";
 import type { DueSummary, InvoiceDue, PayWeeks } from "../../src/purchasing/ledger/types.ts";
 import { compactCents } from "../../src/purchasing/ui/money.ts";
 
@@ -110,4 +110,23 @@ test("what to pay each week: the columns' names, and what has no week", () => {
 
 test("short amounts for phones", () => {
   assert.deepEqual([0, 95000, 99949, 100000, 6316760, 99994999, 100000000, 123456789, -250000].map(compactCents), ["$0", "$950", "$999", "$1K", "$63.2K", "$999.9K", "$1M", "$1.2M", "−$2.5K"]);
+});
+
+test("a shipping invoice: when it is due while something is open, then how it was paid", () => {
+  const cell = (over: object) => shippingDueCell({ openCents: 12500, nextDueDate: null, nextDueNote: null, lastPayment: null, ...over }, TODAY, (m) => (m === "zelle" ? "Zelle" : m));
+  const paid = { transactionId: 1, number: "PAY-1", method: "zelle", date: "2026-12-15" };
+  assert.deepEqual(cell({ nextDueDate: "2026-12-24" }), { text: "Dec 24", open: true, late: false });
+  assert.deepEqual(cell({ nextDueDate: TODAY }), { text: "Today", open: true, late: false });
+  // Partly paid and late: what is left to pay comes first.
+  assert.deepEqual(cell({ nextDueDate: "2026-12-10", lastPayment: paid }), { text: "Dec 10 (6 days late)", open: true, late: true });
+  assert.equal(cell({}).text, "No due date yet");
+  assert.deepEqual(cell({ openCents: 0, lastPayment: paid }), { text: "Zelle, Dec 15", open: false, late: false });
+  assert.equal(cell({ openCents: 0, lastPayment: { ...paid, method: null } }).text, "Paid Dec 15");
+  assert.equal(cell({ openCents: 0 }).text, "—");
+});
+
+test("the Overview's shipping box", () => {
+  assert.equal(shippingNote({ openCents: 0, dueNowCents: 0, openInvoices: 0 }), "Nothing to pay");
+  assert.equal(shippingNote({ openCents: 12500, dueNowCents: 0, openInvoices: 1 }), "1 open invoice");
+  assert.equal(shippingNote({ openCents: 20000, dueNowCents: 7500, openInvoices: 2 }), "$75.00 due now");
 });

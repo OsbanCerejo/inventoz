@@ -504,6 +504,7 @@ const POLICIES = {
   "POST /api/purchasing/invoices/:id/total-check": pur("invoices/write", "purchasing.invoices.edit", "pur:invoices/write/invoices.edit"),
   "GET /api/purchasing/shipping/shippers": pur("invoices/write", "purchasing.invoices.edit", "pur:invoices/write/invoices.edit"),
   "POST /api/purchasing/shipping": pur("invoices/write", "purchasing.invoices.edit", "pur:invoices/write/invoices.edit", { conditions: [SHIPPING_PAID, SHIPPING_NEW_VENDOR] }),
+  "PUT /api/purchasing/shipping/:id/links": pur("invoices/write", "purchasing.invoices.edit", "pur:invoices/write/invoices.edit"),
   "POST /api/purchasing/shipping/:id/remove": pur("invoices/write", "purchasing.invoices.edit", "pur:invoices/write/invoices.edit", { conditions: [SHIPPING_CANCELS_PAYMENT] }),
   "POST /api/purchasing/invoices/:id/archive": pur("invoices/write", "purchasing.invoices.archive", "pur:invoices/write/invoices.archive"),
   "POST /api/purchasing/invoices/:id/restore": pur("invoices/write", "purchasing.invoices.archive", "pur:invoices/write/invoices.archive"),

@@ -1,14 +1,19 @@
 "use strict";
 
 // Dec 16 (docs/purchasing/build/SHIPPING-PAYMENTS.md): shipping done by someone other than the invoice's vendor: a
-// driver paid by Zelle or cash, or a company such as FedEx. "Add shipping" on an invoice records who shipped it, how
-// much, and whether it is paid already. One save makes, all or nothing:
+// driver paid by Zelle or cash, or a company such as FedEx. "Add shipping" on an invoice, or "New shipping invoice" in
+// the Shipping tab (Dec 17), records who shipped it, how much, and whether it is paid already. One save makes, all or
+// nothing:
 // - the shipper as a vendor, when the name is new (its category: Service provider);
-// - a small bill of its own under that shipper (an invoice with no items; its number is made: SHIP-<invoice number>),
-//   so what is owed to the shipper, its due date, its payments and the Overview work like everywhere in Purchasing;
-// - how much of it is for which invoice (one trip can bring the goods of several invoices);
+// - an invoice of its own under that shipper, with no items, kept apart from the vendors' invoices
+//   (invoiceShippingBills). Its number is the one the shipper gave, or made: SHIP-<invoice number>, or SHIP-<today>
+//   when it isn't linked to an invoice. What is owed to the shipper, its due date and its payments work like
+//   everywhere in Purchasing;
+// - how much of it is for which invoice, when it is linked (one truck can bring the goods of several invoices);
 // - the payment, when it is paid already.
 // The goods invoices themselves don't change: what is owed to their vendors, and their credit limits, stay as they are.
+//
+// "Link invoices" says afterwards which invoices it shipped, or that it shipped none of them (setLinks).
 //
 // "Remove" undoes it: the payment made for it is cancelled (it stays in the history, like any cancelled payment) and
 // the bill is archived. There is no edit: an amount that was wrong is removed and added again.
@@ -35,7 +40,21 @@ const idOf = (value) => {
   return Number.isInteger(n) && n > 0 ? n : null;
 };
 
-/** The request, checked: { vendorId | newVendorName, amountCents, shares, paid, dueDate, note }. */
+/** Which invoices it is for, checked: [{ invoiceId, amountCents }], adding up to the whole amount; [] when not linked. */
+const parseShares = (list, totalCents) => {
+  if (list === undefined || list === null) return [];
+  if (!Array.isArray(list) || list.length > MAX_SHARES) throw bad("Say which invoices the shipping is for.", "bad_shares", "shares");
+  if (!list.length) return [];
+  const shares = list.map((s) => ({ invoiceId: idOf(s?.invoiceId), amountCents: Number(s?.amountCents) }));
+  if (shares.some((s) => !s.invoiceId)) throw bad("Say which invoices the shipping is for.", "bad_shares", "shares");
+  if (new Set(shares.map((s) => s.invoiceId)).size !== shares.length) throw bad("The same invoice is listed twice.", "share_twice", "shares");
+  if (shares.some((s) => !Number.isSafeInteger(s.amountCents) || s.amountCents <= 0)) throw bad("Each invoice needs its part of the amount.", "bad_share", "shares");
+  const total = shares.reduce((sum, s) => sum + s.amountCents, 0);
+  if (total !== totalCents) throw bad(`The parts add up to ${money(total)}, not ${money(totalCents)}.`, "shares_total", "shares");
+  return shares;
+};
+
+/** The request, checked: { vendorId | newVendorName, invoiceNumber, amountCents, shares, paid, dueDate, note }. */
 const parse = (body, today) => {
   const amountCents = Number(body.amountCents);
   if (!Number.isSafeInteger(amountCents) || amountCents <= 0 || amountCents > MAX_CENTS) throw bad("Enter what the shipping costs.", "bad_amount", "amountCents");
@@ -44,13 +63,9 @@ const parse = (body, today) => {
   if (!vendorId && !newVendorName) throw bad("Choose who shipped it.", "shipper_required", "vendorId");
   if (vendorId && newVendorName) throw bad("Send either vendorId or newVendorName, not both.", "shipper_required", "vendorId");
 
-  if (!Array.isArray(body.shares) || !body.shares.length || body.shares.length > MAX_SHARES) throw bad("Say which invoices the shipping is for.", "shares_required", "shares");
-  const shares = body.shares.map((s) => ({ invoiceId: idOf(s?.invoiceId), amountCents: Number(s?.amountCents) }));
-  if (shares.some((s) => !s.invoiceId)) throw bad("Say which invoices the shipping is for.", "shares_required", "shares");
-  if (new Set(shares.map((s) => s.invoiceId)).size !== shares.length) throw bad("The same invoice is listed twice.", "share_twice", "shares");
-  if (shares.some((s) => !Number.isSafeInteger(s.amountCents) || s.amountCents <= 0)) throw bad("Each invoice needs its part of the amount.", "bad_share", "shares");
-  const total = shares.reduce((sum, s) => sum + s.amountCents, 0);
-  if (total !== amountCents) throw bad(`The parts add up to ${money(total)}, not ${money(amountCents)}.`, "shares_total", "shares");
+  const invoiceNumber = textOf(body.invoiceNumber);
+  if (invoiceNumber.length > MAX_NUMBER) throw bad(`The invoice number is too long (${MAX_NUMBER} characters at most).`, "too_long", "invoiceNumber");
+  const shares = parseShares(body.shares, amountCents);
 
   let paid = null;
   if (body.paid) {
@@ -63,7 +78,7 @@ const parse = (body, today) => {
   if (dueDate && !isDate(dueDate)) throw bad("Enter a full date to pay it by, or leave it empty.", "bad_date", "dueDate");
   const note = body.note === undefined || body.note === null ? "" : String(body.note).trim();
   if (note.length > NOTE_MAX) throw bad(`The note is too long (${NOTE_MAX} characters at most).`, "too_long", "note");
-  return { vendorId, newVendorName, confirmNewVendor: body.confirmNewVendor === true, amountCents, shares, paid, dueDate, note: note || null };
+  return { vendorId, newVendorName, confirmNewVendor: body.confirmNewVendor === true, invoiceNumber: invoiceNumber || null, amountCents, shares, paid, dueDate, note: note || null };
 };
 
 /**
@@ -104,23 +119,30 @@ const createShippingBills = ({ sequelize, invoices, ledger, vendorService, adapt
     return { id, name: row.name, created };
   };
 
-  /** The invoices the shipping is for, in the order given: live, and not a shipper's bill themselves. */
-  const goodsInvoices = async (shares, transaction) => {
+  /**
+   * The invoices the shipping is for, in the order given: live, and not a shipper's bill themselves. `linked`: the ones
+   * it was linked to already, which may have been archived since.
+   */
+  const goodsInvoices = async (shares, transaction, linked = new Set()) => {
+    if (!shares.length) return [];
     const rows = await q("SELECT id, invoiceNumber, vendorId, isArchived FROM invoiceTrackerInvoices WHERE id IN (:ids)", { ids: shares.map((s) => s.invoiceId) }, transaction);
     const byId = new Map(rows.map((r) => [Number(r.id), r]));
     const shipping = await reads.shippingForOf(sequelize, [...byId.keys()], { transaction });
     return shares.map((s) => {
       const inv = byId.get(s.invoiceId);
       if (!inv) throw bad("An invoice in the list could not be found.", "invoice_not_found", "shares");
-      if (Number(inv.isArchived)) throw httpError(409, `Invoice ${inv.invoiceNumber} is archived. Restore it first.`, "invoice_archived");
-      if (shipping.has(s.invoiceId)) throw httpError(409, `${inv.invoiceNumber} is itself a shipping charge.`, "shipping_bill");
+      if (Number(inv.isArchived) && !linked.has(s.invoiceId)) throw httpError(409, `Invoice ${inv.invoiceNumber} is archived. Restore it first.`, "invoice_archived");
+      if (shipping.has(s.invoiceId)) throw httpError(409, `${inv.invoiceNumber} is itself a shipping invoice.`, "shipping_bill");
       return { ...s, invoiceNumber: inv.invoiceNumber, vendorId: inv.vendorId };
     });
   };
 
-  /** SHIP-123, then SHIP-123-2, -3… for this shipper's next ones. The shipper's row is locked, so no two saves get the same. */
-  const numberFor = async (vendorId, invoiceNumber, transaction) => {
-    const base = `${PREFIX}${invoiceNumber}`.slice(0, MAX_NUMBER - 6);
+  /**
+   * The number when the shipper gave none: SHIP-123 for the invoice 123 (or SHIP-2026-12-17 for the day, when it isn't
+   * linked), then SHIP-123-2, -3… for this shipper's next ones. The shipper's row is locked, so no two saves get the same.
+   */
+  const numberFor = async (vendorId, what, transaction) => {
+    const base = `${PREFIX}${what}`.slice(0, MAX_NUMBER - 6);
     const rows = await q(
       "SELECT invoiceNumber FROM invoiceTrackerInvoices WHERE vendorId = :vendorId AND (invoiceNumber = :base OR invoiceNumber LIKE :like)",
       { vendorId, base, like: `${base.replace(/[\\%_]/g, (c) => `\\${c}`)}-%` },
@@ -146,9 +168,29 @@ const createShippingBills = ({ sequelize, invoices, ledger, vendorService, adapt
     return basis === "invoice_date" || basis === "order_date" ? null : date;
   };
 
+  const insertShare = (transaction, actor, billId, g) =>
+    q(
+      "INSERT INTO invoiceShippingShares (shippingInvoiceId, invoiceId, amount, createdBy) VALUES (:billId, :invoiceId, :amount, :by)",
+      { billId, invoiceId: g.invoiceId, amount: dollars(g.amountCents), by: actor?.id || null },
+      transaction
+    );
+
+  /** What happened to the shipping of one goods invoice, in its history. */
+  const goodsEvent = (transaction, actor, requestId, action, g, bill, values) =>
+    recordEvent(sequelize, transaction, {
+      userId: actor?.id,
+      action,
+      entityType: "invoice",
+      entityId: g.invoiceId,
+      vendorId: g.vendorId,
+      invoiceId: g.invoiceId,
+      ...values({ billId: bill.id, billNumber: bill.number, shipper: bill.shipper, billTotal: dollars(bill.totalCents) }),
+      requestId,
+    });
+
   /**
-   * "Add shipping". allow: { payments, createVendor } (what this person may do; the route asks). Idempotent by
-   * requestId. Returns { billId, billNumber, vendorId, vendorName, newVendor, paymentId, paymentNumber }.
+   * "Add shipping", "New shipping invoice". allow: { payments, createVendor } (what this person may do; the route asks).
+   * Idempotent by requestId. Returns { billId, billNumber, vendorId, vendorName, newVendor, paymentId, paymentNumber }.
    */
   const add = async (body, actor, { requestId, allow = {} } = {}) => {
     const input = parse(body, today());
@@ -157,8 +199,8 @@ const createShippingBills = ({ sequelize, invoices, ledger, vendorService, adapt
       await assertOpen(transaction);
       const shipper = await shipperOf(input, actor, { canCreateVendor: allow.createVendor === true }, transaction);
       const goods = await goodsInvoices(input.shares, transaction);
-      const number = await numberFor(shipper.id, goods[0].invoiceNumber, transaction);
       const billDate = input.paid ? input.paid.date : today();
+      const number = input.invoiceNumber || (await numberFor(shipper.id, goods.length ? goods[0].invoiceNumber : billDate, transaction));
       const dueDate = input.dueDate || (await dueDateFor(shipper.id, billDate, transaction));
       const { invoiceId: billId } = await invoices.createIn(
         transaction,
@@ -178,24 +220,13 @@ const createShippingBills = ({ sequelize, invoices, ledger, vendorService, adapt
         actor,
         { source: "purchasing" }
       );
+      await q("INSERT INTO invoiceShippingBills (invoiceId, createdBy) VALUES (:billId, :by)", { billId, by: actor?.id || null }, transaction);
+      const bill = { id: billId, number, shipper: shipper.name, totalCents: input.amountCents };
       for (const g of goods) {
         // eslint-disable-next-line no-await-in-loop
-        await q(
-          "INSERT INTO invoiceShippingShares (shippingInvoiceId, invoiceId, amount, createdBy) VALUES (:billId, :invoiceId, :amount, :by)",
-          { billId, invoiceId: g.invoiceId, amount: dollars(g.amountCents), by: actor?.id || null },
-          transaction
-        );
+        await insertShare(transaction, actor, billId, g);
         // eslint-disable-next-line no-await-in-loop
-        await recordEvent(sequelize, transaction, {
-          userId: actor?.id,
-          action: "invoice.shipping_added",
-          entityType: "invoice",
-          entityId: g.invoiceId,
-          vendorId: g.vendorId,
-          invoiceId: g.invoiceId,
-          after: { billId, billNumber: number, shipper: shipper.name, amount: dollars(g.amountCents), billTotal: dollars(input.amountCents) },
-          requestId,
-        });
+        await goodsEvent(transaction, actor, requestId, "invoice.shipping_added", g, bill, (b) => ({ after: { ...b, amount: dollars(g.amountCents) } }));
       }
       let payment = null;
       if (input.paid) {
@@ -207,7 +238,7 @@ const createShippingBills = ({ sequelize, invoices, ledger, vendorService, adapt
             date: input.paid.date,
             method: input.paid.method,
             reference: input.paid.reference,
-            note: input.note || `Shipping for invoice ${goods.map((g) => g.invoiceNumber).join(", ")}`.slice(0, NOTE_MAX),
+            note: input.note || (goods.length ? `Shipping for invoice ${goods.map((g) => g.invoiceNumber).join(", ")}` : `Shipping invoice ${number}`).slice(0, NOTE_MAX),
             allocations: [{ invoiceId: billId, amountCents: input.amountCents }],
             // For a shipper with a credit limit: the money is for this trip, not for its oldest bill (CB-7).
             thisInvoiceOnly: true,
@@ -230,6 +261,53 @@ const createShippingBills = ({ sequelize, invoices, ledger, vendorService, adapt
   };
 
   /**
+   * "Link invoices" (Dec 17): which invoices this shipping invoice is for, all of them at once; an empty list when it is
+   * for none. The parts add up to the whole amount. `was`, when sent, is what the person saw: a change made meanwhile
+   * is refused (409 links_changed). What is owed and paid doesn't change.
+   */
+  const setLinks = async (billId, body, actor, { requestId } = {}) => {
+    const id = idOf(billId);
+    if (!id) throw httpError(400, "Invalid id.", "bad_id");
+    if (!Array.isArray(body.shares)) throw bad("Say which invoices the shipping is for.", "bad_shares", "shares");
+    return runCommand(sequelize, { requestId, command: "invoice.link_shipping", payload: { billId: id, shares: body.shares, was: body.was }, userId: actor?.id }, async (transaction) => {
+      await assertOpen(transaction);
+      await adapter.lockForEdit({ invoiceId: id }, transaction);
+      const before = (await reads.shippingForOf(sequelize, [id], { transaction })).get(id);
+      const [row] = await q("SELECT id, invoiceNumber, vendorName, isArchived, shippingAmount FROM invoiceTrackerInvoices WHERE id = :id", { id }, transaction);
+      if (!row || !before) throw httpError(404, "Shipping invoice not found.", "shipping_not_found");
+      if (Number(row.isArchived)) throw httpError(409, "This shipping is removed. Restore it first.", "already_removed");
+      const key = (list) => list.map((s) => `${Number(s?.invoiceId)}:${Number(s?.amountCents)}`).sort().join(",");
+      if (Array.isArray(body.was) && key(body.was) !== key(before)) {
+        throw httpError(409, "Someone else changed which invoices this is for. Close this and open it again.", "links_changed");
+      }
+      const totalCents = Math.round(Number(row.shippingAmount) * 100);
+      const shares = parseShares(body.shares, totalCents);
+      const goods = await goodsInvoices(shares, transaction, new Set(before.map((b) => b.invoiceId)));
+      const bill = { id, number: row.invoiceNumber, shipper: row.vendorName, totalCents };
+      const had = new Map(before.map((b) => [b.invoiceId, b]));
+      const has = new Set(goods.map((g) => g.invoiceId));
+      await q("DELETE FROM invoiceShippingShares WHERE shippingInvoiceId = :id", { id }, transaction);
+      for (const g of goods) {
+        const old = had.get(g.invoiceId);
+        const amount = dollars(g.amountCents);
+        // eslint-disable-next-line no-await-in-loop
+        await insertShare(transaction, actor, id, g);
+        // eslint-disable-next-line no-await-in-loop
+        if (!old) await goodsEvent(transaction, actor, requestId, "invoice.shipping_added", g, bill, (b) => ({ after: { ...b, amount } }));
+        else if (old.amountCents !== g.amountCents) {
+          // eslint-disable-next-line no-await-in-loop
+          await goodsEvent(transaction, actor, requestId, "invoice.shipping_changed", g, bill, (b) => ({ before: { ...b, amount: dollars(old.amountCents) }, after: { ...b, amount } }));
+        }
+      }
+      for (const old of before.filter((b) => !has.has(b.invoiceId))) {
+        // eslint-disable-next-line no-await-in-loop
+        await goodsEvent(transaction, actor, requestId, "invoice.shipping_unlinked", old, bill, (b) => ({ before: { ...b, amount: dollars(old.amountCents) } }));
+      }
+      return { billId: id, billNumber: row.invoiceNumber, shares: goods.map((g) => ({ invoiceId: g.invoiceId, invoiceNumber: g.invoiceNumber, amountCents: g.amountCents })) };
+    });
+  };
+
+  /**
    * "Remove" a shipper's bill added by mistake, with a reason: the payments made only for it are cancelled, then it is
    * archived. Refused while a payment on it also pays something else, or while a credit or a hold is on it.
    */
@@ -243,7 +321,7 @@ const createShippingBills = ({ sequelize, invoices, ledger, vendorService, adapt
       await adapter.lockForEdit({ invoiceId: id }, transaction);
       const [bill] = await q("SELECT id, invoiceNumber, vendorId, vendorName, isArchived FROM invoiceTrackerInvoices WHERE id = :id", { id }, transaction);
       const goods = (await reads.shippingForOf(sequelize, [id], { transaction })).get(id);
-      if (!bill || !goods) throw httpError(404, "Shipping charge not found.", "shipping_not_found");
+      if (!bill || !goods) throw httpError(404, "Shipping invoice not found.", "shipping_not_found");
       if (Number(bill.isArchived)) throw httpError(409, "This shipping is already removed.", "already_removed");
       const payments = await q(
         `SELECT t.id, t.number, t.amount,
@@ -297,7 +375,7 @@ const createShippingBills = ({ sequelize, invoices, ledger, vendorService, adapt
     return { items: rows.map((r) => ({ id: Number(r.id), name: r.name, vendorCode: vendorCodeFor(r), lastMethod: r.lastMethod || null })) };
   };
 
-  return { add, remove, shippers };
+  return { add, setLinks, remove, shippers };
 };
 
 module.exports = { createShippingBills };

@@ -17,6 +17,9 @@ const BACKEND = path.join(__dirname, "..", "..");
 const SRC = path.join(BACKEND, "..", "frontend", "inventory-helper", "src");
 const OUT = path.join(BACKEND, "core", "access", "screenMap.json");
 
+/** Purchasing tabs that open with another area's setting: Shipping is part of Invoices. */
+const PART_OF = { shipping: "invoices" };
+
 /** Plain names for screens, as in the menu. A new screen needs one here. */
 const NAMES = {
   "/products": "Products (list)",
@@ -56,6 +59,7 @@ const NAMES = {
   "/audit-log": "Audit Log",
   "/purchasing/": "Purchasing: Overview",
   "/purchasing/invoices": "Purchasing: Invoices",
+  "/purchasing/shipping": "Purchasing: Shipping",
   "/purchasing/receiving": "Purchasing: Receiving",
   "/purchasing/payments": "Purchasing: Payments",
   "/purchasing/vendors": "Purchasing: Vendors",
@@ -544,7 +548,7 @@ const build = () => {
         };
         n.statements.forEach(find);
         const area = n.expression.text;
-        if (comp) screens.push({ id: `/purchasing/${area === "overview" ? "" : area}`, path: `/purchasing/${area === "overview" ? "" : area}`, component: comp, file: imps.get(comp), guard: { purchasingArea: area } });
+        if (comp) screens.push({ id: `/purchasing/${area === "overview" ? "" : area}`, path: `/purchasing/${area === "overview" ? "" : area}`, component: comp, file: imps.get(comp), guard: { purchasingArea: PART_OF[area] || area } });
       }
       ts.forEachChild(n, visit);
     };

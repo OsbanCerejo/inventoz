@@ -49,7 +49,11 @@ export function KpiTile({ label, value, note, tone, onClick }: KpiTileProps) {
   );
 }
 
-/** A row of tiles that wraps; no empty grid cells at any width. */
-export function KpiRow({ children }: { children: ReactNode }) {
-  return <Box sx={{ display: "flex", flexWrap: "wrap", gap: 1.5 }}>{children}</Box>;
+/**
+ * A row of tiles that wraps; no empty grid cells at any width. `seven`: for seven tiles, one row where they fit and
+ * four and three below that, so the last one never has a row to itself.
+ */
+export function KpiRow({ children, seven = false }: { children: ReactNode; seven?: boolean }) {
+  const tiles = { "@media (min-width: 900px)": { flexBasis: "22%" }, "@media (min-width: 1340px)": { flexBasis: "168px" } };
+  return <Box sx={{ display: "flex", flexWrap: "wrap", gap: 1.5, ...(seven ? { "& > .MuiBox-root, & > .MuiButtonBase-root": tiles } : {}) }}>{children}</Box>;
 }

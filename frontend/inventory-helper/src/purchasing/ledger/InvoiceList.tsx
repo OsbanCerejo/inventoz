@@ -122,6 +122,8 @@ export default function InvoiceList() {
         vendorId: vendorId ?? undefined,
         archived,
         goods: goods || undefined,
+        // The shippers' invoices have their own tab.
+        shipping: "exclude",
         sort: sortKey,
         direction,
         page,
@@ -145,7 +147,7 @@ export default function InvoiceList() {
               {i.invoiceNumber}
             </Link>
             <Typography variant="caption" sx={{ display: "block", color: tokens.color.muted }}>
-              {i.shippingFor ? `Shipping for ${i.shippingFor.map((f) => f.invoiceNumber).join(", ")}` : `Ordered ${formatDate(i.orderDate)}`}
+              Ordered {formatDate(i.orderDate)}
             </Typography>
           </Box>
         ),

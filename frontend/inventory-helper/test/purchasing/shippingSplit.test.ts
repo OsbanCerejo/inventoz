@@ -40,3 +40,8 @@ test("what has to be fixed first", () => {
   assert.match(sharesOf(12500, [1, 2], { 1: "125" }).problem ?? "", /needs a part/);
   assert.match(sharesOf(12500, [1, 2], { 1: "abc" }).problem ?? "", /as an amount/);
 });
+
+test("linked to no invoice: nothing to divide and nothing to fix", () => {
+  assert.deepEqual(sharesOf(12500, [], {}), { shares: [], problem: null });
+  assert.deepEqual(sharesOf(null, [], {}), { shares: [], problem: null });
+});

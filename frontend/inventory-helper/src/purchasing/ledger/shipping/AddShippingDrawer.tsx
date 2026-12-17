@@ -1,11 +1,11 @@
-// "Add shipping" (Dec 16): shipping by someone other than the invoice's vendor, paid already (Zelle, cash...) or to pay
-// later. One charge can be for several invoices: the amount is divided in whole dollars and each part can be changed.
+// Shipping by someone other than the invoice's vendor, paid already (Zelle, cash...) or to pay later: "Add shipping" on
+// an invoice (Dec 16), and "New shipping invoice" in the Shipping tab (Dec 17), where linking it to invoices is optional.
+// One charge can be for several invoices: the amount is divided in whole dollars and each part can be changed.
 import { useState } from "react";
-import { Alert, AlertTitle, Box, Button, FormControlLabel, IconButton, Radio, RadioGroup, Typography } from "@mui/material";
-import CloseIcon from "@mui/icons-material/Close";
-import { SideDrawer, tokens } from "../../ui";
+import { Alert, AlertTitle, Box, Button, FormControlLabel, Radio, RadioGroup } from "@mui/material";
+import { SideDrawer } from "../../ui";
 import { DateInput, FormGrid, MoneyInput, SelectField, TextInput } from "../../shared/fields";
-import { centsOf, centsToInput } from "../../shared/parse";
+import { centsOf } from "../../shared/parse";
 import { todayIso } from "../../shared/dates";
 import { useOpenReset } from "../../shared/useOpenReset";
 import { usePurchasingAccess } from "../../context";
@@ -15,14 +15,29 @@ import { useWrite } from "../useWrite";
 import { WriteError } from "../LedgerNotice";
 import { ShipperPicker, type Shipper } from "./ShipperPicker";
 import { InvoicePicker, type PickedInvoice } from "./InvoicePicker";
+import { PartsEditor } from "./PartsEditor";
 import { sharesOf } from "./split";
 
 const DEFAULT_METHOD = "zelle";
 
-export function AddShippingDrawer({ open, invoice, canPay, onClose, onSaved }: { open: boolean; invoice: PickedInvoice; canPay: boolean; onClose: () => void; onSaved: () => void }) {
+export function AddShippingDrawer({
+  open,
+  invoice,
+  canPay,
+  onClose,
+  onSaved,
+}: {
+  open: boolean;
+  /** The invoice it is added on; null in the Shipping tab. */
+  invoice: PickedInvoice | null;
+  canPay: boolean;
+  onClose: () => void;
+  onSaved: () => void;
+}) {
   const access = usePurchasingAccess();
   const form = useWrite(open, null);
   const [shipper, setShipper] = useState<Shipper | null>(null);
+  const [number, setNumber] = useState("");
   const [amount, setAmount] = useState("");
   const [paid, setPaid] = useState(canPay);
   const [paidOn, setPaidOn] = useState(todayIso());
@@ -33,6 +48,7 @@ export function AddShippingDrawer({ open, invoice, canPay, onClose, onSaved }: {
   const [typed, setTyped] = useState<Record<number, string>>({});
   useOpenReset(open, () => {
     setShipper(null);
+    setNumber("");
     setAmount("");
     setPaid(canPay);
     setPaidOn(todayIso());
@@ -45,16 +61,17 @@ export function AddShippingDrawer({ open, invoice, canPay, onClose, onSaved }: {
 
   const cents = centsOf(amount);
   const total = typeof cents === "number" && cents > 0 ? cents : null;
-  const invoices = [invoice, ...others];
-  const split = sharesOf(total, invoices.map((i) => i.invoiceId), others.length ? typed : {});
+  const invoices = invoice ? [invoice, ...others] : others;
+  const split = sharesOf(total, invoices.map((i) => i.invoiceId), invoices.length > 1 ? typed : {});
   const ready = shipper !== null && total !== null && !(paid && !paidOn) && !split.problem;
-  const dirty = shipper !== null || amount !== "" || note !== "" || payBy !== "" || others.length > 0;
+  const dirty = shipper !== null || number !== "" || amount !== "" || note !== "" || payBy !== "" || others.length > 0;
 
   const save = async (chosen: Shipper | null = shipper, confirmNewVendor = false) => {
     if (!chosen || total === null) return;
     const ok = await form.run((key) =>
       ledgerApi.addShipping(key, {
         ...(chosen.id ? { vendorId: chosen.id } : { newVendorName: chosen.name, ...(confirmNewVendor ? { confirmNewVendor: true } : {}) }),
+        ...(number.trim() ? { invoiceNumber: number.trim() } : {}),
         amountCents: total,
         shares: split.shares.map((s) => ({ invoiceId: s.invoiceId, amountCents: s.amountCents ?? 0 })),
         ...(paid ? { paid: { date: paidOn, method } } : payBy ? { dueDate: payBy } : {}),
@@ -80,8 +97,8 @@ export function AddShippingDrawer({ open, invoice, canPay, onClose, onSaved }: {
   return (
     <SideDrawer
       open={open}
-      title="Add shipping"
-      subtitle={`Invoice ${invoice.invoiceNumber}`}
+      title={invoice ? "Add shipping" : "New shipping invoice"}
+      subtitle={invoice ? `Invoice ${invoice.invoiceNumber}` : undefined}
       dirty={dirty && !form.busy}
       onClose={onClose}
       width={520}
@@ -123,8 +140,11 @@ export function AddShippingDrawer({ open, invoice, canPay, onClose, onSaved }: {
         <Box className="span">
           <ShipperPicker open={open} value={shipper} onChange={pick} canAdd={access.can("vendors", "create")} />
         </Box>
+        <Box className="span">
+          <TextInput label="Their invoice number (optional)" value={number} onChange={setNumber} inputProps={{ maxLength: 255 }} />
+        </Box>
         <MoneyInput label="Amount" required value={amount} onChange={setAmount} />
-        <RadioGroup row aria-label="Paid or to pay" value={paid ? "paid" : "later"} onChange={(e) => setPaid(e.target.value === "paid")}>
+        <RadioGroup row className="span" aria-label="Paid or to pay" value={paid ? "paid" : "later"} onChange={(e) => setPaid(e.target.value === "paid")}>
           <FormControlLabel value="paid" control={<Radio size="small" />} label="Paid already" disabled={!canPay} />
           <FormControlLabel value="later" control={<Radio size="small" />} label="Pay later" />
         </RadioGroup>
@@ -140,39 +160,24 @@ export function AddShippingDrawer({ open, invoice, canPay, onClose, onSaved }: {
           <TextInput label="Note (optional)" value={note} onChange={setNote} inputProps={{ maxLength: 500 }} />
         </Box>
         <Box className="span">
-          <InvoicePicker exclude={invoices.map((i) => i.invoiceId)} onPick={(i) => setOthers((all) => [...all, i])} />
+          <InvoicePicker
+            label={invoice ? "Also for another invoice (optional)" : "Add an invoice it shipped (optional)"}
+            exclude={invoices.map((i) => i.invoiceId)}
+            onPick={(i) => setOthers((all) => [...all, i])}
+          />
         </Box>
       </FormGrid>
       {others.length > 0 && (
-        <Box sx={{ display: "grid", gap: 1, mt: 2 }} role="group" aria-label="Part for each invoice">
-          {invoices.map((i, n) => (
-            <Box key={i.invoiceId} sx={{ display: "grid", gridTemplateColumns: "minmax(0, 1fr) 150px 34px", gap: 1, alignItems: "start" }}>
-              <Box sx={{ pt: 0.5 }}>
-                <Typography variant="body2" sx={{ fontWeight: 600, overflowWrap: "anywhere" }}>
-                  {i.invoiceNumber}
-                </Typography>
-                <Typography variant="caption" sx={{ color: tokens.color.muted }}>
-                  {i.vendorName ?? "No vendor"}
-                </Typography>
-              </Box>
-              <MoneyInput
-                label="Part"
-                value={typed[i.invoiceId] ?? centsToInput(split.shares[n].amountCents)}
-                onChange={(v) => setTyped((t) => ({ ...t, [i.invoiceId]: v }))}
-                inputProps={{ "aria-label": `Part for ${i.invoiceNumber}` }}
-              />
-              {n > 0 && (
-                <IconButton size="small" aria-label={`Remove ${i.invoiceNumber}`} onClick={() => removeOther(i.invoiceId)}>
-                  <CloseIcon fontSize="small" />
-                </IconButton>
-              )}
-            </Box>
-          ))}
-          {split.problem && (
-            <Typography variant="body2" role="alert" sx={{ color: tokens.tone.bad.fg }}>
-              {split.problem}
-            </Typography>
-          )}
+        <Box sx={{ mt: 2 }}>
+          <PartsEditor
+            invoices={invoices}
+            shares={split.shares}
+            typed={typed}
+            problem={split.problem}
+            keep={invoice?.invoiceId}
+            onType={(id, v) => setTyped((t) => ({ ...t, [id]: v }))}
+            onRemove={removeOther}
+          />
         </Box>
       )}
     </SideDrawer>

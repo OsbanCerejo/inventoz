@@ -667,6 +667,9 @@ router.get("/", auth, checkPermission("invoiceTracker", "view"), async (req, res
     const archived = sanitizeString(req.query?.archived);
 
     const where = {};
+    // Dec 17: shippers' invoices are in Purchasing's Shipping tab, not among the invoices here.
+    const shippingIds = [...(await require("../modules/purchasing").shipping.allBillIds())]; // eslint-disable-line global-require
+    if (shippingIds.length) where.id = { [Op.notIn]: shippingIds };
     if (archived === "only") {
       where.isArchived = true;
     } else if (archived === "all") {

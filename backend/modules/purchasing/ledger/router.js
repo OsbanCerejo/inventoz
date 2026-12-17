@@ -240,7 +240,7 @@ const createLedgerRouter = ({ featureFlags, authority, sequelize, oldData = null
   router.get(
     "/dashboard",
     g("overview", "read", "payments", "view"),
-    scoped((req, scope) => q.dashboard({ today: req.query.today, paidDays: req.query.paidDays === undefined ? 30 : Number(req.query.paidDays), scope }))
+    scoped((req, scope) => q.dashboard({ today: req.query.today, paidDays: req.query.paidDays === undefined ? 30 : Number(req.query.paidDays), scope, shippingApart: true }))
   );
   router.get("/reports/aging", g("reports", "read", "payments", "view"), scoped((req, scope) => q.aging({ asOf: asOfOf(req), vendorId: req.query.vendorId, scope })));
   router.get("/reports/controls", g("reports", "read", "payments", "view"), wrap((req) => q.controls({ today: req.query.today })));

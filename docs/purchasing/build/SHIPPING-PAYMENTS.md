@@ -4,6 +4,9 @@ The owner asked how to record a payment for the shipping of an invoice. Shipping
 invoice's vendor (a driver paid by Zelle or cash, a shipping company), and sometimes it is on the vendor's own bill. Both
 are built. Migration: `20261216_purchasing_160_shipping_payments` (two new tables, nothing existing changes).
 
+On Dec 17 the shippers' invoices got a section of their own: see "The Shipping section". Migration:
+`20261217_purchasing_170_shipping_invoices` (one new table, filled from the links there are).
+
 ## Shipping by someone else: "Add shipping"
 
 On the invoice's page. Who shipped it (someone on file, or a new name), the amount, paid already (day and method) or to
@@ -24,7 +27,33 @@ pay later (a day, optional), a note, and other invoices the same trip was for.
 pays something else. There is no edit: remove it and add it again. Editing the bill itself is refused, here and in the
 Invoice Tracker.
 
-A shipper's bill is never in Receiving or in the Goods filters. The invoice list says "Shipping for 123".
+A shipper's bill is never in Receiving or in the Goods filters.
+
+## The Shipping section (Dec 17)
+
+The owner: shippers' invoices must not be among the regular invoices, and can be linked to the invoices they shipped,
+optionally, as a vendor often ships itself and charges it on its own invoice.
+
+- **A tab "Shipping"** after Invoices: the shippers' invoices with the invoices each one shipped, what is owed (Open, Due
+  now, Next 7 days, Later), "New shipping invoice" and "Record payment" (one payment for several trips). It is part of the
+  Invoices area: the same setting and permissions, no switch of its own.
+- **Apart from the vendors' invoices.** They are in neither the Invoices tab, its boxes and its Restore list, nor the old
+  Invoice Tracker's list. A link to one under Invoices opens it in Shipping.
+- **The Overview's** totals, chart and vendor table are the vendors' invoices only. What is owed to shippers is in a box of
+  its own, "Shipping to pay". "Paid" leaves out what went to shippers. The credit limit of a vendor that also ships for us
+  still covers everything owed to it.
+- **Payments, Vendors and Reports** still include shippers: the aging report, the statements and the exports cover
+  everything that is owed.
+- **The number** is the shipper's own when there is one (the same number twice for one shipper is refused, as for any
+  invoice). Without one it is `SHIP-<invoice number>`, or `SHIP-<day>` when it isn't linked.
+- **Linking is optional** and can be changed at any time: none, one or several invoices, in parts that add up to the whole
+  amount. From the shipping invoice ("Link invoices") or from a vendor's invoice ("Link a shipping invoice"). It never
+  changes what is owed. Each change is in the history of the invoices it touched (`invoice.shipping_added`,
+  `_changed`, `_unlinked`). Saving over someone else's change is refused (`links_changed`).
+- **Shipping charged on the vendor's own invoice** is not here: it is part of that invoice, owed to that vendor.
+
+`invoiceShippingBills` says which invoices are shippers', linked or not; before it, an invoice was a shipper's because it was
+linked. Every invoice that had a link was put in it by the migration.
 
 ## Shipping on the vendor's own bill: "Pay shipping"
 
@@ -41,7 +70,7 @@ open). "Pay shipping" records a payment for the shipping, or part of it, never m
 
 | What | File |
 | --- | --- |
-| Add, remove, who shipped before | `backend/modules/purchasing/invoices/shippingBills.js` |
+| Add, link, remove, who shipped before | `backend/modules/purchasing/invoices/shippingBills.js` |
 | Pay shipping | `payInvoiceShipping` in `backend/modules/purchasing/ledger/ledgerService.js` |
 | Reads | `backend/modules/purchasing/shared/shipping.js`, `shippingOf` in `ledger/queries.js` |
 | Screens | `frontend/inventory-helper/src/purchasing/ledger/shipping/` |
@@ -60,5 +89,16 @@ open). "Pay shipping" records a payment for the shipping, or part of it, never m
 
 ## Going back
 
-The screens and the routes can be rolled back by deploying the version before: the two tables are then unused, and
-shippers' bills show as ordinary invoices. The migration's `down` refuses once anything was recorded.
+The screens and the routes can be rolled back by deploying the version before: the tables are then unused, and
+shippers' bills show as ordinary invoices. Migration 160's `down` refuses once anything was recorded; 170's refuses while a
+shipping invoice is linked to nothing (the version before would no longer know it is one).
+
+### Rehearsal of migration 170 (Dec 17, 2026, the same local copy with 8 made-up shippers' bills)
+
+- It took 0.02 seconds, added its one table with the linked bills in it, and changed no other table. Its `down` worked and it
+  was applied again.
+- 1,638 reads: the version in production (`f80a3e2`) reads exactly the same before and after the migration, so going back is
+  safe. With this version only two things differ, as meant: the Overview (what was paid to the made-up driver, and the
+  driver's line in the vendor table) and the old Invoice Tracker's list (without the shippers' bills).
+- On real invoices: a shipping invoice linked to nothing, then to two invoices ($63 and $62), then to one, then to none, then
+  removed. The vendors' invoices and every other figure of the Overview stayed as they were. 13 of 13 checks pass.

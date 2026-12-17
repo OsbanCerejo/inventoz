@@ -14,6 +14,7 @@ const { createInvoiceService } = require("./invoices/invoiceService");
 const { createVendorService } = require("./vendors/vendorService");
 const { createInvoiceFiles } = require("./invoices/invoiceFiles");
 const { createShippingBills } = require("./invoices/shippingBills");
+const shippingReads = require("./shared/shipping");
 const { createLedger } = require("./ledger/public");
 const { documentService } = require("./documents/public");
 
@@ -53,6 +54,8 @@ module.exports = {
   // invoice rules both screens share (items, totals, checks, the receiving rows). Plus the opening step and the old
   // files (invoices/public.js).
   invoices: { ...invoices, files: createInvoiceFiles({ sequelize: db.sequelize, documents: documentService() }), ...require("./invoices/public") },
+  // Dec 17: the shippers' invoices, which the Invoice Tracker's list leaves out (Purchasing's Shipping tab has them).
+  shipping: { allBillIds: () => shippingReads.allBillIds(db.sequelize) },
   receiving: require("./receiving/public"),
   documents: require("./documents/public"),
 };

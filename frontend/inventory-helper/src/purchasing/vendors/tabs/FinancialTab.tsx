@@ -84,7 +84,7 @@ export function FinancialTab({ vendor }: VendorTabProps) {
             ]}
           />
           {access.read("invoices") && (
-            <Button component={RouterLink} to={`/purchasing/invoices?vendorId=${vendor.id}`} size="small" sx={{ mt: 1.5 }}>
+            <Button component={RouterLink} to={`/purchasing/${b.shipsOnly ? "shipping" : "invoices"}?vendorId=${vendor.id}`} size="small" sx={{ mt: 1.5 }}>
               See this vendor&apos;s invoices
             </Button>
           )}

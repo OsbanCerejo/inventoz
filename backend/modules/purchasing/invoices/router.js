@@ -201,7 +201,8 @@ const createInvoiceEntryRouter = ({ featureFlags, invoices, shipping = null, old
     // Who shipped before, the latest first: what "Who shipped it" offers.
     router.get("/shipping/shippers", g("write", "invoices", "edit"), wrap(() => shipping.shippers()));
 
-    // "Add shipping". Body: { vendorId | newVendorName, confirmNewVendor, amountCents, shares: [{ invoiceId, amountCents }],
+    // "Add shipping", "New shipping invoice". Body: { vendorId | newVendorName, confirmNewVendor, invoiceNumber (the
+    // shipper's, else one is made), amountCents, shares: [{ invoiceId, amountCents }] (left out or empty: not linked),
     // paid: { date, method, reference } | null, dueDate, note }. Recording it as paid also needs the permission to record
     // payments, and a new shipper the one to add vendors.
     router.post(
@@ -213,6 +214,17 @@ const createInvoiceEntryRouter = ({ featureFlags, invoices, shipping = null, old
         const out = await shipping.add(body, req.user, { requestId: requestIdOf(req), allow });
         res.status(201);
         return out;
+      })
+    );
+
+    // "Link invoices" (the shipper's bill :id). Body: { shares: [{ invoiceId, amountCents }] (empty: none), was: the same
+    // list as the person saw it }.
+    router.put(
+      "/shipping/:id/links",
+      g("write", "invoices", "edit"),
+      wrap(async (req) => {
+        const { shares, was } = bodyOf(req);
+        return shipping.setLinks(idParam(req), { shares, was }, req.user, { requestId: requestIdOf(req) });
       })
     );
 

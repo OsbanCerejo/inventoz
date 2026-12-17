@@ -7,7 +7,7 @@ export default function InvoicesArea({ isAdmin }: { isAdmin: boolean }) {
   return (
     <Routes>
       <Route index element={<InvoiceList />} />
-      <Route path=":invoiceId" element={<InvoiceDetail isAdmin={isAdmin} />} />
+      <Route path=":invoiceId" element={<InvoiceDetail isAdmin={isAdmin} section="invoices" />} />
     </Routes>
   );
 }

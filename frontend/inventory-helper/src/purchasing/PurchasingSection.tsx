@@ -16,6 +16,7 @@ import { FEATURES_CHANGED } from "./menu";
 
 const OverviewPage = lazy(() => import("./ledger/OverviewPage"));
 const InvoicesArea = lazy(() => import("./ledger/InvoicesArea"));
+const ShippingArea = lazy(() => import("./ledger/shipping/ShippingArea"));
 const PaymentsArea = lazy(() => import("./ledger/PaymentsArea"));
 const ReceivingArea = lazy(() => import("./receiving/ReceivingArea"));
 const ReportsPage = lazy(() => import("./ledger/ReportsPage"));
@@ -23,9 +24,14 @@ const VendorsArea = lazy(() => import("./vendors/VendorsArea"));
 const SettingsPage = lazy(() => import("./settings/SettingsPage"));
 const CorrectionsArea = lazy(() => import("./corrections/CorrectionsArea"));
 
-const LABELS: Record<Area, { label: string; path: string; about: string; release: string }> = {
+/** The tabs: one per area, and Shipping (Dec 17), which is part of Invoices: the same setting and permissions. */
+type TabKey = Area | "shipping";
+const tabsOf = (areas: Area[]): TabKey[] => areas.flatMap((a): TabKey[] => (a === "invoices" ? ["invoices", "shipping"] : [a]));
+
+const LABELS: Record<TabKey, { label: string; path: string; about: string; release: string }> = {
   overview: { label: "Overview", path: "", about: "What we owe, what is due, and what needs attention today.", release: "R2.4" },
   invoices: { label: "Invoices", path: "invoices", about: "Every vendor invoice with its due dates, payments and documents. Invoices are still entered in the Invoice Tracker.", release: "R2.1" },
+  shipping: { label: "Shipping", path: "shipping", about: "The invoices of those who ship for us, and which invoices each one shipped.", release: "R5.6" },
   receiving: { label: "Receiving", path: "receiving", about: "Count and receive invoices, items found later, and the differences from the invoice.", release: "R5" },
   payments: { label: "Payments", path: "payments", about: "Record payments across invoices, credits, advances and holds.", release: "R2.2" },
   vendors: { label: "Vendors", path: "vendors", about: "Vendor terms, credit facilities, balances and statements.", release: "R2.1" },
@@ -152,16 +158,18 @@ export default function PurchasingSection() {
 
   // Settings is for admins (and switched people with its permission) only, whatever its own flag says; the server
   // refuses everyone else too.
-  const tabs: Area[] = canSettings ? [...visible, "settings"] : visible;
+  const tabs = tabsOf(canSettings ? [...visible, "settings"] : visible);
   const segment = location.pathname.replace(/^\/purchasing\/?/, "").split("/")[0];
   const current = tabs.find((a) => LABELS[a].path === segment) ?? false;
 
-  const page = (a: Area): ReactNode => {
+  const page = (a: TabKey): ReactNode => {
     switch (a) {
       case "overview":
         return <OverviewPage />;
       case "invoices":
         return <InvoicesArea isAdmin={isAdmin} />;
+      case "shipping":
+        return <ShippingArea isAdmin={isAdmin} />;
       case "receiving":
         return <ReceivingArea />;
       case "payments":

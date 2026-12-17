@@ -3,10 +3,11 @@
 // Shipping on an invoice (Dec 16, docs/purchasing/build/SHIPPING-PAYMENTS.md). Two separate things:
 // - shipping on the vendor's own bill: part of the invoice's total. splitOf says how much of the total is goods and how
 //   much is shipping, and what is paid of each ("Pay shipping" marks its payments in invoiceShippingPayments);
-// - shipping by someone else (a driver, FedEx): a bill of its own under that shipper, with no items, linked to the
-//   invoices it is for by invoiceShippingShares.
-// Reads only. Before migration 160 the tables are missing: nothing is shipping then, so the Invoice Tracker and the
-// nightly checks keep working while a deploy waits for its migration.
+// - shipping by someone else (a driver, FedEx): an invoice of its own under that shipper, with no items. It is in
+//   invoiceShippingBills (Dec 17), which keeps it out of the vendors' invoices, and can be linked to the invoices it
+//   shipped by invoiceShippingShares (none, one or several).
+// Reads only. Before migrations 160 and 170 the tables are missing: nothing is shipping then, so the Invoice Tracker and
+// the nightly checks keep working while a deploy waits for its migration.
 
 const cents = (v) => Math.round(Number(v || 0) * 100);
 const missingTable = (error) => (error?.parent?.code || error?.original?.code) === "ER_NO_SUCH_TABLE";
@@ -20,26 +21,49 @@ const read = async (sequelize, sql, replacements, transaction) => {
   }
 };
 
-/** SQL: the invoice `alias` is itself a shipper's bill. Only where migration 160 has run (the Purchasing screens). */
-const isShippingBillSql = (alias) => `EXISTS (SELECT 1 FROM invoiceShippingShares shs WHERE shs.shippingInvoiceId = ${alias}.id)`;
+/** SQL: the invoice `alias` is itself a shipper's bill. Only where migration 170 has run (the Purchasing screens). */
+const isShippingBillSql = (alias) => `EXISTS (SELECT 1 FROM invoiceShippingBills shb WHERE shb.invoiceId = ${alias}.id)`;
 
-/** Which of these invoices are a shipper's bill, with the invoices each is for: Map(billId → [{ invoiceId, invoiceNumber, vendorName, amountCents }]). */
+/** Every shipper's bill there is, removed ones too (a Set of invoice ids): what the other lists leave out. */
+const allBillIds = async (sequelize, { transaction = null } = {}) =>
+  new Set((await read(sequelize, "SELECT invoiceId FROM invoiceShippingBills", {}, transaction)).map((r) => Number(r.invoiceId)));
+
+/** Vendors that only ship: every invoice they have is a shipper's bill (a Set of vendor ids). */
+const shipperOnlyVendorIds = async (sequelize, { transaction = null } = {}) =>
+  new Set(
+    (
+      await read(
+        sequelize,
+        `SELECT DISTINCT b.vendorId FROM invoiceShippingBills shb JOIN invoiceTrackerInvoices b ON b.id = shb.invoiceId
+          WHERE b.vendorId IS NOT NULL
+            AND NOT EXISTS (SELECT 1 FROM invoiceTrackerInvoices g LEFT JOIN invoiceShippingBills x ON x.invoiceId = g.id WHERE g.vendorId = b.vendorId AND x.invoiceId IS NULL)`,
+        {},
+        transaction
+      )
+    ).map((r) => Number(r.vendorId))
+  );
+
+/**
+ * Which of these invoices are a shipper's bill, with the invoices each is for (an empty list when it isn't linked):
+ * Map(billId → [{ invoiceId, invoiceNumber, vendorName, amountCents }]).
+ */
 const shippingForOf = async (sequelize, billIds, { transaction = null } = {}) => {
   const out = new Map();
   if (!billIds.length) return out;
+  const bills = await read(sequelize, "SELECT invoiceId FROM invoiceShippingBills WHERE invoiceId IN (:ids)", { ids: billIds }, transaction);
+  if (!bills.length) return out;
+  bills.forEach((b) => out.set(Number(b.invoiceId), []));
   const rows = await read(
     sequelize,
     `SELECT s.shippingInvoiceId, s.invoiceId, s.amount, i.invoiceNumber, COALESCE(v.name, i.vendorName) AS vendorName
        FROM invoiceShippingShares s JOIN invoiceTrackerInvoices i ON i.id = s.invoiceId
        LEFT JOIN invoiceTrackerVendors v ON v.id = i.vendorId
       WHERE s.shippingInvoiceId IN (:ids) ORDER BY s.id`,
-    { ids: billIds },
+    { ids: [...out.keys()] },
     transaction
   );
   rows.forEach((r) => {
-    const id = Number(r.shippingInvoiceId);
-    if (!out.has(id)) out.set(id, []);
-    out.get(id).push({ invoiceId: Number(r.invoiceId), invoiceNumber: r.invoiceNumber, vendorName: r.vendorName, amountCents: cents(r.amount) });
+    out.get(Number(r.shippingInvoiceId)).push({ invoiceId: Number(r.invoiceId), invoiceNumber: r.invoiceNumber, vendorName: r.vendorName, amountCents: cents(r.amount) });
   });
   return out;
 };
@@ -101,4 +125,4 @@ const splitOf = ({ totalCents, shippingCents, appliedCents, markedCents }) => {
   };
 };
 
-module.exports = { isShippingBillSql, shippingForOf, isShippingBill, billsFor, shippingPaymentsOf, markedOf, splitOf };
+module.exports = { isShippingBillSql, allBillIds, shipperOnlyVendorIds, shippingForOf, isShippingBill, billsFor, shippingPaymentsOf, markedOf, splitOf };

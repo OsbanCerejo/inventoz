@@ -375,33 +375,58 @@ const createLedgerQueries = ({ sequelize, today = () => todayNY() }) => {
     const free = (await freeAmounts({ vendorId: id, transaction, scope })).get(id);
     const facility = await vendorTerms.getCreditFacility(sequelize, id, d, { transaction });
     const confirmation = await vendorTerms.getLastCreditConfirmation(sequelize, id, d, { transaction });
-    return vendorSummary(vendor, rows, free, facility, confirmation, d);
+    const shipsOnly = (await shippingReads.shipperOnlyVendorIds(sequelize, { transaction })).has(id);
+    return { ...vendorSummary(vendor, rows, free, facility, confirmation, d), shipsOnly };
   };
 
-  const dashboard = async ({ today: day, paidDays = 30, transaction, scope = od.SHOW_ALL } = {}) => {
+  /**
+   * What is owed, due and paid, and each vendor's balance. `shippingApart` (Dec 17, the Overview): the figures are for
+   * the vendors' invoices only, and what is owed to shippers comes on its own in `shipping`. The control checks don't
+   * ask for it: they always cover everything.
+   */
+  const dashboard = async ({ today: day, paidDays = 30, transaction, scope = od.SHOW_ALL, shippingApart = false } = {}) => {
     const d = dateOr(day, today(), "today");
     const days = Number(paidDays);
     if (!Number.isInteger(days) || days < 1 || days > 3660) throw httpError(400, "paidDays must be 1 to 3660.", "bad_days");
     const state = await loadState({ transaction, scope });
-    const rows = openRowsOf(state, d);
+    const allRows = openRowsOf(state, d);
+    const shippingIds = shippingApart ? await shippingReads.allBillIds(sequelize, { transaction }) : new Set();
+    const shippers = shippingIds.size ? await shippingReads.shipperOnlyVendorIds(sequelize, { transaction }) : new Set();
+    const rows = shippingIds.size ? allRows.filter((r) => !shippingIds.has(r.invoiceId)) : allRows;
     const free = await freeAmounts({ transaction, scope });
+    shippers.forEach((id) => free.delete(id));
     const since = addDays(d, -days);
+    // With shipping apart, what a payment has on shippers' bills isn't counted, nor anything paid to someone who only ships.
     const [paid] = await q(
-      `SELECT COALESCE(SUM(t.amount), 0) AS s, COUNT(*) AS n FROM vendorTransactions t
-        WHERE t.type = 'payment' AND t.status = 'posted' AND t.transactionDate > :since AND t.transactionDate <= :d${od.andIf(scope, od.visibleTransaction("t"))}`,
-      { since, d, ...od.params(scope) },
+      `SELECT COALESCE(SUM(t.amount - COALESCE(s.s, 0)), 0) AS s, COALESCE(SUM(t.amount > COALESCE(s.s, 0)), 0) AS n
+         FROM vendorTransactions t
+         LEFT JOIN (SELECT a.transactionId, SUM(a.amount) AS s FROM vendorApplications a WHERE a.status = 'active' AND a.invoiceId IN (:shippingIds) GROUP BY a.transactionId) s
+           ON s.transactionId = t.id
+        WHERE t.type = 'payment' AND t.status = 'posted' AND t.transactionDate > :since AND t.transactionDate <= :d
+          AND t.vendorId NOT IN (:shippers)${od.andIf(scope, od.visibleTransaction("t"))}`,
+      { since, d, shippingIds: shippingIds.size ? [...shippingIds] : [0], shippers: shippers.size ? [...shippers] : [0], ...od.params(scope) },
       transaction
     );
-    const vendorIds = [...new Set([...rows.map((r) => r.vendorId), ...free.keys(), ...state.invoices.filter((i) => !i.isArchived).map((i) => i.vendorId)])].sort(
+    const vendorIds = [
+      ...new Set([...rows.map((r) => r.vendorId), ...free.keys(), ...state.invoices.filter((i) => !i.isArchived && !shippingIds.has(i.id)).map((i) => i.vendorId)]),
+    ].sort(
       (a, b) => a - b
     );
     const vendors = await vendorRows(vendorIds, transaction);
     const facilities = await vendorTerms.getCreditFacilities(sequelize, d, { transaction });
     const confirmations = await vendorTerms.latestConfirmations(sequelize, vendorIds, d, { transaction });
     const rowsBy = groupBy(rows, "vendorId");
+    const allRowsBy = groupBy(allRows, "vendorId");
     const vs = vendorIds
       .filter((id) => vendors.has(id))
-      .map((id) => vendorSummary(vendors.get(id), rowsBy.get(id) || [], free.get(id), facilities.get(id), confirmations.get(id), d));
+      .map((id) => {
+        const of = (list) => vendorSummary(vendors.get(id), list || [], free.get(id), facilities.get(id), confirmations.get(id), d);
+        const own = of(rowsBy.get(id));
+        if ((allRowsBy.get(id) || []).length === (rowsBy.get(id) || []).length) return own;
+        // A vendor that also ships: its credit limit covers everything owed to it, the shipping too.
+        const { exposureCents, utilizationPct, availableCents, warn, over } = of(allRowsBy.get(id));
+        return { ...own, exposureCents, utilizationPct, availableCents, warn, over };
+      });
     const buckets = emptyBuckets(BUCKETS);
     rows.forEach((r) => {
       buckets[r.bucket] += r.openCents;
@@ -436,6 +461,18 @@ const createLedgerQueries = ({ sequelize, today = () => todayNY() }) => {
         replacements: od.params(scope),
       }),
       vendors: vs,
+      ...(shippingApart ? { shipping: shippingOwed(allRows.filter((r) => shippingIds.has(r.invoiceId))) } : {}),
+    };
+  };
+
+  /** What is owed to shippers, for the Overview's box: open, due now (late ones included) and late. */
+  const shippingOwed = (rows) => {
+    const overdueCents = sum(rows.filter((r) => r.bucket === "overdue"), (r) => r.openCents);
+    return {
+      openCents: sum(rows, (r) => r.openCents),
+      dueNowCents: overdueCents + sum(rows.filter((r) => r.bucket === "today"), (r) => r.openCents),
+      overdueCents,
+      openInvoices: new Set(rows.map((r) => r.invoiceId)).size,
     };
   };
 
@@ -849,10 +886,25 @@ const createLedgerQueries = ({ sequelize, today = () => todayNY() }) => {
     inbound: "i.inboundStatus = 'done'",
   };
 
+  /** How each of these invoices was last paid: Map(invoiceId → { transactionId, number, method, date }). */
+  const lastPaymentsOf = async (ids, transaction) => {
+    if (!ids.length) return new Map();
+    const rows = await q(
+      `SELECT a.invoiceId, t.id, t.number, t.method, DATE_FORMAT(t.transactionDate, '%Y-%m-%d') AS date
+         FROM vendorApplications a JOIN vendorTransactions t ON t.id = a.transactionId
+        WHERE a.invoiceId IN (:ids) AND a.status = 'active' AND t.type = 'payment' ORDER BY t.transactionDate, t.id`,
+      { ids },
+      transaction
+    );
+    return new Map(rows.map((r) => [Number(r.invoiceId), { transactionId: Number(r.id), number: r.number, method: r.method || null, date: r.date }]));
+  };
+
   /**
-   * Invoice Tracker invoices with ledger figures. Filters: vendorId, status, q, archived, overdue, goods, due; paging.
-   * `summary` (the boxes above the list) covers the vendor, search, goods and archived filters but not the view (status,
-   * overdue, totals, due), so the boxes stay the same while someone moves between views; `totals` covers exactly the
+   * Invoice Tracker invoices with ledger figures. Filters: vendorId, status, q, archived, overdue, goods, due, shipping,
+   * linked; paging. shipping: "exclude" (the Invoices tab) leaves out the shippers' bills, "only" (the Shipping tab) shows
+   * just them, and then a search also finds the invoices they shipped. linked: "no" shows those linked to no invoice.
+   * `summary` (the boxes above the list) covers the vendor, search, goods, shipping and archived filters but not the view
+   * (status, overdue, totals, due, linked), so the boxes stay the same while someone moves between views; `totals` covers exactly the
    * invoices listed. Archived invoices are never due (R2-3).
    */
   const listInvoices = async (filters = {}, { transaction, scope = od.SHOW_ALL } = {}) => {
@@ -863,6 +915,10 @@ const createLedgerQueries = ({ sequelize, today = () => todayNY() }) => {
     // Archived invoices are hidden unless asked for, as in the Invoice Tracker's own list (R2-3).
     const archived = filters.archived || "exclude";
     if (!["include", "exclude", "only"].includes(archived)) throw httpError(400, "archived must be include, exclude or only.", "bad_filter");
+    const shipping = filters.shipping === undefined || filters.shipping === "" ? null : filters.shipping;
+    if (shipping !== null && !["exclude", "only"].includes(shipping)) throw httpError(400, "shipping must be exclude or only.", "bad_filter");
+    const onlyUnlinked = filters.linked !== undefined && filters.linked !== "";
+    if (onlyUnlinked && (filters.linked !== "no" || shipping !== "only")) throw httpError(400, "linked must be no, with shipping=only.", "bad_filter");
     const where = ["1 = 1"];
     const r = { ...od.params(scope) };
     if (filters.vendorId) {
@@ -870,7 +926,9 @@ const createLedgerQueries = ({ sequelize, today = () => todayNY() }) => {
       r.vendorId = Number(filters.vendorId);
     }
     if (filters.q) {
-      where.push("(i.invoiceNumber LIKE :q OR i.vendorName LIKE :q)");
+      const shipped = ` OR EXISTS (SELECT 1 FROM invoiceShippingShares sq JOIN invoiceTrackerInvoices gq ON gq.id = sq.invoiceId
+                                  WHERE sq.shippingInvoiceId = i.id AND gq.invoiceNumber LIKE :q)`;
+      where.push(`(i.invoiceNumber LIKE :q OR i.vendorName LIKE :q${shipping === "only" ? shipped : ""})`);
       r.q = `%${String(filters.q).replace(/[\\%_]/g, (c) => `\\${c}`)}%`;
     }
     if (archived === "exclude") where.push("i.isArchived = 0");
@@ -884,11 +942,7 @@ const createLedgerQueries = ({ sequelize, today = () => todayNY() }) => {
       if (!Object.hasOwn(GOODS_SQL, filters.goods)) throw httpError(400, `goods must be one of: ${Object.keys(GOODS_SQL).join(", ")}.`, "bad_filter");
       where.push(GOODS_SQL[filters.goods]);
     }
-    // Dec 16: without the shippers' bills (choosing which invoices one shipping charge is for).
-    if (filters.shipping !== undefined && filters.shipping !== "") {
-      if (filters.shipping !== "exclude") throw httpError(400, "shipping must be exclude.", "bad_filter");
-      where.push(`NOT ${shippingReads.isShippingBillSql("i")}`);
-    }
+    if (shipping) where.push(`${shipping === "exclude" ? "NOT " : ""}${shippingReads.isShippingBillSql("i")}`);
     // Old data hidden (OD-9): a search still says how many old invoices it matched.
     let hiddenOld = 0;
     if (scope.hideOld && filters.q) {
@@ -912,6 +966,7 @@ const createLedgerQueries = ({ sequelize, today = () => todayNY() }) => {
     const totals = await invoiceTotals(sequelize, ids, transaction);
     const toCheck = await totalsToCheckOf(ids, transaction);
     const shippingFor = await shippingReads.shippingForOf(sequelize, ids, { transaction });
+    const lastPayments = shipping === "only" ? await lastPaymentsOf(ids, transaction) : null;
     let items = base.map((b) => {
       const s = sums.get(b.id);
       return {
@@ -947,12 +1002,14 @@ const createLedgerQueries = ({ sequelize, today = () => todayNY() }) => {
         balanceUnconfirmed: s ? s.balanceUnconfirmed : false,
         // Release 5.2: the bill and the items differ and nobody has checked it yet (the list's "Totals to check" tag).
         totalsToCheck: toCheck.has(b.id),
-        // Dec 16: a shipper's bill says which invoices it is for; null on every other invoice.
+        // Dec 16: a shipper's bill says which invoices it is for (none: an empty list); null on every other invoice.
         shippingFor: shippingFor.get(Number(b.id)) || null,
+        ...(lastPayments ? { lastPayment: lastPayments.get(Number(b.id)) || null } : {}),
         ...(scope.beforeSql ? { old: Boolean(Number(b.isOld)) } : {}),
       };
     });
     const summary = dueSummary(items);
+    if (onlyUnlinked) items = items.filter((i) => !i.shippingFor.length);
     if (onlyToCheck) items = items.filter((i) => i.totalsToCheck);
     if (dueView) items = items.filter((i) => i.due && DUE_VIEWS[dueView](i));
     if (filters.status) items = items.filter((i) => i.status === filters.status);
@@ -1013,7 +1070,8 @@ const createLedgerQueries = ({ sequelize, today = () => todayNY() }) => {
 
   /**
    * Dec 16: the shipping of one invoice (shared/shipping.js).
-   * - forInvoices: on a shipper's bill, the invoices it is for (then the rest is empty);
+   * - forInvoices: on a shipper's bill, the invoices it is for, none being an empty list (then the rest is empty); null
+   *   on every other invoice;
    * - onBill: shipping on the vendor's own bill, goods and shipping apart, with the payments made for the shipping;
    * - others: shipping by someone else: each shipper's bill with this invoice's share, what is paid of that share, the
    *   bill's own figures and payments, and the other invoices it covers.

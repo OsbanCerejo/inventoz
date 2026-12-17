@@ -1,5 +1,6 @@
 // The shipping of an invoice, on its page (Dec 16): goods and shipping apart when the vendor's own bill has shipping,
 // and the shipping done by others. On a shipper's bill: the invoices it is for.
+import type { ReactNode } from "react";
 import { Link as RouterLink } from "react-router-dom";
 import { Box, Button, Link, Typography } from "@mui/material";
 import { DataTable, StatusChip, formatCents, tokens, type Column, type Status } from "../../ui";
@@ -65,16 +66,17 @@ function ShipperDetails({ o }: { o: ShippingByOther }) {
   );
 }
 
-const InvoiceLinks = ({ items, amounts = false }: { items: ShippingFor[]; amounts?: boolean }) => (
+/** The invoices a shipper's bill is for, with their parts when asked; one under the other, or in a line. */
+export const InvoiceLinks = ({ items, amounts = false, stacked = false }: { items: ShippingFor[]; amounts?: boolean; stacked?: boolean }) => (
   <>
     {items.map((f, n) => (
-      <span key={f.invoiceId}>
-        {n > 0 && ", "}
+      <Box component="span" key={f.invoiceId} sx={stacked ? { display: "block" } : undefined}>
+        {n > 0 && !stacked && ", "}
         <Link component={RouterLink} to={`/purchasing/invoices/${f.invoiceId}`} underline="hover">
           {f.invoiceNumber}
         </Link>
         {amounts && ` (${formatCents(f.amountCents)})`}
-      </span>
+      </Box>
     ))}
   </>
 );
@@ -82,10 +84,13 @@ const InvoiceLinks = ({ items, amounts = false }: { items: ShippingFor[]; amount
 /** Shipping by others. `payOf` and `removeOf` give the button's action, or null when this person has none. */
 export function ShippingPanel({
   items,
+  actions,
   payOf,
   removeOf,
 }: {
   items: ShippingByOther[];
+  /** The buttons that add or link shipping. */
+  actions?: ReactNode;
   payOf: (o: ShippingByOther) => (() => void) | null;
   removeOf: (o: ShippingByOther) => (() => void) | null;
 }) {
@@ -95,9 +100,12 @@ export function ShippingPanel({
       label: "Who shipped it",
       render: (o) => (
         <Box sx={{ minWidth: 160 }}>
-          <Link component={RouterLink} to={`/purchasing/invoices/${o.billId}`} underline="hover" sx={{ fontWeight: 600 }}>
+          <Link component={RouterLink} to={`/purchasing/shipping/${o.billId}`} underline="hover" sx={{ fontWeight: 600 }}>
             {o.vendorName}
           </Link>
+          <Typography variant="caption" component="div" sx={{ color: tokens.color.muted }}>
+            {o.billNumber}
+          </Typography>
           <ShipperDetails o={o} />
         </Box>
       ),
@@ -129,7 +137,7 @@ export function ShippingPanel({
     },
   ];
   return (
-    <Panel title="Shipping" flush>
+    <Panel title="Shipping" actions={actions} flush>
       <Box sx={{ p: 1.5 }}>
         <DataTable caption="Shipping" rows={items} columns={columns} rowKey={(o) => o.billId} maxHeight={320} />
       </Box>
@@ -137,8 +145,9 @@ export function ShippingPanel({
   );
 }
 
-/** On a shipper's bill: "Shipping for invoice HP-1 ($63.00), HP-2 ($62.00)". */
+/** On a shipper's bill: "Shipping for invoice HP-1 ($63.00), HP-2 ($62.00)", or that it isn't linked to any. */
 export function ShippingForLine({ items }: { items: ShippingFor[] }) {
+  if (!items.length) return <>Not linked to an invoice</>;
   return (
     <>
       Shipping for {items.length === 1 ? "invoice" : "invoices"} <InvoiceLinks items={items} amounts={items.length > 1} />

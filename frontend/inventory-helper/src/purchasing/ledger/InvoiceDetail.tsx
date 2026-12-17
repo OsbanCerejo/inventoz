@@ -3,7 +3,7 @@
 // entry is open in Purchasing (Release 4), the invoice is also edited, archived and restored here, and its files
 // (invoice file, payment proofs) are kept here.
 import { useCallback, useState } from "react";
-import { Link as RouterLink, useParams } from "react-router-dom";
+import { Link as RouterLink, Navigate, useParams } from "react-router-dom";
 import { Alert, Box, Button, FormControlLabel, Link, Radio, RadioGroup, Typography } from "@mui/material";
 import ArrowBackIcon from "@mui/icons-material/ArrowBack";
 import EditIcon from "@mui/icons-material/Edit";
@@ -37,6 +37,7 @@ import { KeptDifferencesPanel, LaterItemsPanel, TotalChangedPanel } from "./Tota
 import { BillTotalAlert, BillTotalPanel } from "./BillTotal";
 import { AddShippingDrawer } from "./shipping/AddShippingDrawer";
 import { PayShippingDrawer } from "./shipping/PayShippingDrawer";
+import { LinkInvoicesDrawer } from "./shipping/LinkInvoicesDrawer";
 import { GoodsAndShippingPanel, ShippingForLine, ShippingPanel } from "./shipping/ShippingPanels";
 import type { DueDateChoice, Hold, InvoiceApplication, InvoiceDetail as Detail, Obligation, ShippingByOther } from "./types";
 
@@ -52,12 +53,13 @@ interface ShippingToRemove {
   alsoOff: string[];
 }
 
-type Open = null | "pay" | "markPaid" | "addShipping" | "payShipping" | { payShipper: ShippingByOther } | { removeShipping: ShippingToRemove } | "credit" | "hold" | "schedule" | "vendorTerms" | "capture" | "basis" | "edit" | "archive" | "restore" | { release: Hold } | { unapply: InvoiceApplication } | { move: MoveSource };
+type Open = null | "pay" | "markPaid" | "addShipping" | "linkShipping" | "payShipping" | { payShipper: ShippingByOther } | { removeShipping: ShippingToRemove } | "credit" | "hold" | "schedule" | "vendorTerms" | "capture" | "basis" | "edit" | "archive" | "restore" | { release: Hold } | { unapply: InvoiceApplication } | { move: MoveSource };
 
 /** The terms in the header. The server writes a fixed date as "Due 2027-01-07"; show it as dates read everywhere else. */
 const termsLine = (d: Detail): string => (d.terms?.type === "fixed_date" ? termsText(d.terms) : d.termsLabel ?? "");
 
-export default function InvoiceDetail({ isAdmin }: { isAdmin: boolean }) {
+/** `section`: the tab it is opened in. A shipper's invoice opens in Shipping and any other in Invoices, whatever the link said. */
+export default function InvoiceDetail({ isAdmin, section }: { isAdmin: boolean; section: "invoices" | "shipping" }) {
   const { invoiceId } = useParams();
   const id = Number(invoiceId);
   const access = usePurchasingAccess();
@@ -70,8 +72,8 @@ export default function InvoiceDetail({ isAdmin }: { isAdmin: boolean }) {
   const close = () => setOpen(null);
 
   const back = (
-    <Button component={RouterLink} to="/purchasing/invoices" startIcon={<ArrowBackIcon />} size="small" sx={{ mb: 1 }}>
-      All invoices
+    <Button component={RouterLink} to={`/purchasing/${section}`} startIcon={<ArrowBackIcon />} size="small" sx={{ mb: 1 }}>
+      {section === "shipping" ? "All shipping" : "All invoices"}
     </Button>
   );
   if (!Number.isInteger(id) || id <= 0) return <Box>{back}<Alert severity="warning">This invoice address isn't valid.</Alert></Box>;
@@ -85,6 +87,8 @@ export default function InvoiceDetail({ isAdmin }: { isAdmin: boolean }) {
   }
   if (!inv.data) return <Box>{back}<LoadingState label="Loading invoice" /></Box>;
   const d: Detail = inv.data;
+  const home = d.shipping?.forInvoices ? "shipping" : "invoices";
+  if (d.invoiceId === id && home !== section) return <Navigate to={`/purchasing/${home}/${id}`} replace />;
 
   // Decision R2-3: an archived invoice is out of what is owed; nothing new goes on it until it is restored in the
   // Invoice Tracker (the server refuses too). Money already on it can still be moved off or reversed.
@@ -101,6 +105,7 @@ export default function InvoiceDetail({ isAdmin }: { isAdmin: boolean }) {
   // FB-012: not while part of it is on hold, nor while a changed total waits for a decision (the server refuses both).
   const canMarkPaid = canPay && Boolean(d.vendorId) && (d.openCents ?? 0) > 0 && (d.heldCents ?? 0) === 0 && !d.needsResync;
   // Dec 16: a shipper's bill has no goods, so nothing is received on it; it is removed rather than edited or archived.
+  // The list is empty when it isn't linked to an invoice.
   const shippingBill = d.shipping?.forInvoices ?? null;
   const onBill = d.shipping?.onBill ?? null;
   const canPayShipping = canPay && Boolean(onBill && onBill.shippingOpenCents > 0);
@@ -221,15 +226,28 @@ export default function InvoiceDetail({ isAdmin }: { isAdmin: boolean }) {
   const removing = objOpen && "removeShipping" in open ? open.removeShipping : null;
   const shipper = objOpen && "payShipper" in open ? open.payShipper : null;
 
+  const shippers = d.shipping?.others ?? [];
+  // On the Shipping panel when there is one, with the invoice's other buttons until then.
+  const shippingButtons = live && entry.canEdit && !shippingBill && (
+    <>
+      <Button variant="outlined" onClick={() => setOpen("addShipping")}>
+        Add shipping
+      </Button>
+      <Button variant="outlined" onClick={() => setOpen("linkShipping")}>
+        Link a shipping invoice
+      </Button>
+    </>
+  );
+
   return (
     <Box>
       {back}
       <Box sx={{ display: "flex", flexWrap: "wrap", alignItems: "center", gap: 1, mb: 0.5 }}>
         <Typography variant="h2" component="h2" sx={{ fontSize: "1.4rem", fontWeight: 600 }}>
-          Invoice {d.invoiceNumber}
+          {shippingBill ? "Shipping invoice" : "Invoice"} {d.invoiceNumber}
         </Typography>
         <StatusChip {...invoiceStatus[d.status]} />
-        {d.isArchived && <StatusChip tone="neutral" label="Archived" />}
+        {d.isArchived && <StatusChip tone="neutral" label={shippingBill ? "Removed" : "Archived"} />}
         {d.migrated && <StatusChip tone="neutral" label="Brought over from the Invoice Tracker" />}
         {d.old && <OldTag before={d.oldData?.before} />}
       </Box>
@@ -259,10 +277,13 @@ export default function InvoiceDetail({ isAdmin }: { isAdmin: boolean }) {
               <Button variant="outlined" startIcon={<EditIcon />} onClick={() => setOpen("edit")}>
                 Edit invoice
               </Button>
-              <Button variant="outlined" onClick={() => setOpen("addShipping")}>
-                Add shipping
-              </Button>
+              {shippers.length === 0 && shippingButtons}
             </>
+          )}
+          {live && entry.canEdit && shippingBill && (
+            <Button variant="outlined" onClick={() => setOpen("linkShipping")}>
+              Link invoices
+            </Button>
           )}
           {shippingBill && canRemoveShipping(paymentsHere.length > 0) && (
             <Button
@@ -405,9 +426,10 @@ export default function InvoiceDetail({ isAdmin }: { isAdmin: boolean }) {
 
       <Box sx={{ display: "grid", gap: 2 }}>
         {onBill && <GoodsAndShippingPanel split={onBill} />}
-        {d.shipping && d.shipping.others.length > 0 && (
+        {shippers.length > 0 && (
           <ShippingPanel
-            items={d.shipping.others}
+            items={shippers}
+            actions={shippingButtons}
             payOf={(o) => (access.write("payments") && access.can("payments", "record") && !payLocked ? () => setOpen({ payShipper: o }) : null)}
             removeOf={(o) =>
               canRemoveShipping(o.payments.length > 0)
@@ -447,7 +469,7 @@ export default function InvoiceDetail({ isAdmin }: { isAdmin: boolean }) {
         )}
         {(d.keptDifferences?.length ?? 0) > 0 && <KeptDifferencesPanel invoice={d} canDecide={canSchedule} onChanged={reloadAll} />}
         {!shippingBill && <BillTotalPanel invoice={d} />}
-        {legacy && (
+        {legacy && !shippingBill && (
           <Panel title="Invoice Tracker" subtitle="What the Invoice Tracker shows. Purchasing doesn't change it.">
             <DetailList
               items={[
@@ -512,6 +534,13 @@ export default function InvoiceDetail({ isAdmin }: { isAdmin: boolean }) {
         open={open === "addShipping"}
         invoice={{ invoiceId: d.invoiceId, invoiceNumber: d.invoiceNumber, vendorName: d.vendorName }}
         canPay={canPay && !payLocked}
+        onClose={close}
+        onSaved={reloadAll}
+      />
+      <LinkInvoicesDrawer
+        open={open === "linkShipping"}
+        bill={shippingBill && { billId: d.invoiceId, billNumber: d.invoiceNumber, vendorName: d.vendorName, totalCents: d.totalCents, links: shippingBill }}
+        invoice={shippingBill ? null : { invoiceId: d.invoiceId, invoiceNumber: d.invoiceNumber, vendorName: d.vendorName }}
         onClose={close}
         onSaved={reloadAll}
       />

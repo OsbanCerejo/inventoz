@@ -23,9 +23,10 @@ export interface Share {
 
 /**
  * Each invoice's part of `totalCents`: what is typed for it, and for the others an even split of the rest.
- * `problem` says what to fix before saving.
+ * `problem` says what to fix before saving. No invoice at all is fine: it isn't linked.
  */
 export const sharesOf = (totalCents: number | null, invoiceIds: number[], typed: Record<number, string>): { shares: Share[]; problem: string | null } => {
+  if (!invoiceIds.length) return { shares: [], problem: null };
   if (totalCents === null || totalCents <= 0) return { shares: invoiceIds.map((invoiceId) => ({ invoiceId, amountCents: null })), problem: null };
   const own = new Map(invoiceIds.filter((id) => (typed[id] ?? "").trim() !== "").map((id) => [id, centsOf(typed[id]) ?? null] as const));
   const bad = [...own.values()].some((c) => c === null);

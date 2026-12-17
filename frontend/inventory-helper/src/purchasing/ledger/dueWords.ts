@@ -54,6 +54,33 @@ export const paidWords = (i: Pick<InvoiceListItem, "appliedCents" | "creditedCen
   return [paid > 0 ? `${formatCents(paid)} paid` : "", credited > 0 ? `${formatCents(credited)} credited` : ""].filter(Boolean).join(", ");
 };
 
+/**
+ * The Due column of a shipping invoice: "Today", "Dec 24" or "Dec 10 (7 days late)" while something is open, and how it
+ * was paid after that ("Zelle, Dec 15").
+ */
+export const shippingDueCell = (
+  i: Pick<InvoiceListItem, "openCents" | "nextDueDate" | "nextDueNote" | "lastPayment">,
+  asOf: string,
+  methodName: (method: string) => string
+): { text: string; open: boolean; late: boolean } => {
+  if ((i.openCents ?? 0) > 0) {
+    if (!i.nextDueDate) return { text: i.nextDueNote ?? "No due date yet", open: true, late: false };
+    const days = daysBetween(asOf, i.nextDueDate);
+    if (days === 0) return { text: "Today", open: true, late: false };
+    return { text: days < 0 ? `${shortDay(i.nextDueDate)} (${whenDue(asOf, i.nextDueDate)})` : shortDay(i.nextDueDate), open: true, late: days < 0 };
+  }
+  if (!i.lastPayment) return { text: "—", open: false, late: false };
+  const { method, date } = i.lastPayment;
+  return { text: `${method ? `${methodName(method)}, ` : "Paid "}${shortDay(date)}`, open: false, late: false };
+};
+
+/** The short line under the Overview's shipping box. */
+export const shippingNote = (s: { openCents: number; dueNowCents: number; openInvoices: number }): string => {
+  if (s.openCents === 0) return "Nothing to pay";
+  const count = `${s.openInvoices} open ${s.openInvoices === 1 ? "invoice" : "invoices"}`;
+  return s.dueNowCents > 0 ? `${formatCents(s.dueNowCents)} due now` : count;
+};
+
 const plusDays = (iso: string, days: number): string => new Date(Date.parse(`${iso}T00:00:00Z`) + days * 86400000).toISOString().slice(0, 10);
 
 const dueNowNote = (s: DueSummary): string => {

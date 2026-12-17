@@ -10,6 +10,7 @@ import { ErrorState, LoadingState } from "../shared/states";
 import { Panel, SectionHeader } from "../shared/Panel";
 import { formatDate } from "../shared/dates";
 import { ledgerApi } from "./ledgerApi";
+import { shippingNote } from "./dueWords";
 import { limitStatus } from "./format";
 import { DueStrip } from "./DueStrip";
 import { PayWeeksChart } from "./PayWeeksChart";
@@ -88,12 +89,21 @@ export default function OverviewPage() {
   return (
     <Box>
       <SectionHeader title="Overview" />
-      <KpiRow>
+      <KpiRow seven>
         <KpiTile label="Outstanding" value={formatCents(d.outstandingCents)} note={`${d.openInvoices} open ${d.openInvoices === 1 ? "invoice" : "invoices"}`} onClick={toInvoices("")} />
         <KpiTile label="Overdue" value={formatCents(d.buckets.overdue)} tone={d.buckets.overdue > 0 ? "bad" : undefined} note={d.overdueHeldCents ? `${formatCents(d.overdueHeldCents)} of it on hold` : "None on hold"} onClick={toInvoices("?view=overdue")} />
         <KpiTile label="Due in the next 7 days" value={formatCents(d.next7DaysCents)} note="Including overdue" tone={d.next7DaysCents > 0 ? "warn" : undefined} onClick={toInvoices("?sort=dueDate.asc")} />
         <KpiTile label="Payable now" value={formatCents(d.payableNowCents)} note={`${formatCents(d.heldCents)} on hold`} />
         <KpiTile label="Unused credits and advances" value={formatCents(d.creditsCents + d.advancesCents)} note={`Net owed ${formatCents(d.netCents)}`} />
+        {d.shipping && (
+          <KpiTile
+            label="Shipping to pay"
+            value={formatCents(d.shipping.openCents)}
+            tone={d.shipping.overdueCents > 0 ? "bad" : d.shipping.dueNowCents > 0 ? "warn" : undefined}
+            note={shippingNote(d.shipping)}
+            onClick={invoicesReadable ? () => navigate(d.shipping && d.shipping.dueNowCents > 0 ? "/purchasing/shipping?view=due_now" : "/purchasing/shipping") : undefined}
+          />
+        )}
         <KpiTile label={`Paid in the last ${d.paidDays} days`} value={formatCents(d.paidCents)} note={`${d.paidCount} ${d.paidCount === 1 ? "payment" : "payments"} since ${formatDate(d.paidSince)}`} />
       </KpiRow>
       {/* The checks say something only when one fails; Reports always shows them all. */}

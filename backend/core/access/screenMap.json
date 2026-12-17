@@ -734,7 +734,8 @@
     "POST /api/purchasing/receiving/invoices/:id/later-items/add-stock",
     "POST /api/purchasing/shipping",
     "POST /api/purchasing/shipping/:id/remove",
-    "PUT /api/purchasing/invoices/:id"
+    "PUT /api/purchasing/invoices/:id",
+    "PUT /api/purchasing/shipping/:id/links"
    ]
   },
   {
@@ -852,6 +853,68 @@
     "GET /api/users/",
     "PUT /api/purchasing/settings/flags/:area",
     "PUT /api/purchasing/settings/old-data"
+   ]
+  },
+  {
+   "id": "/purchasing/shipping",
+   "name": "Purchasing: Shipping",
+   "file": "purchasing/ledger/shipping/ShippingArea.tsx",
+   "guard": {
+    "purchasingArea": "invoices"
+   },
+   "loads": [
+    "GET /api/purchasing/credit-limit/vendors/:id/where",
+    "GET /api/purchasing/documents/",
+    "GET /api/purchasing/features",
+    "GET /api/purchasing/invoice-entry",
+    "GET /api/purchasing/invoices",
+    "GET /api/purchasing/invoices/:id",
+    "GET /api/purchasing/invoices/:id/entry",
+    "GET /api/purchasing/invoices/:id/vendor-terms",
+    "GET /api/purchasing/receiving/invoices/:id/later-items",
+    "GET /api/purchasing/shipping/shippers",
+    "GET /api/purchasing/vendors/",
+    "GET /api/purchasing/vendors/:id"
+   ],
+   "routes": [
+    "DELETE /api/purchasing/documents/:id",
+    "GET /api/purchasing/credit-limit/vendors/:id/where",
+    "GET /api/purchasing/documents/",
+    "GET /api/purchasing/documents/:id/download",
+    "GET /api/purchasing/features",
+    "GET /api/purchasing/invoice-entry",
+    "GET /api/purchasing/invoices",
+    "GET /api/purchasing/invoices/:id",
+    "GET /api/purchasing/invoices/:id/entry",
+    "GET /api/purchasing/invoices/:id/vendor-terms",
+    "GET /api/purchasing/receiving/invoices/:id/later-items",
+    "GET /api/purchasing/shipping/shippers",
+    "GET /api/purchasing/vendors/",
+    "GET /api/purchasing/vendors/:id",
+    "POST /api/purchasing/applications/:id/reverse",
+    "POST /api/purchasing/credits",
+    "POST /api/purchasing/documents/",
+    "POST /api/purchasing/holds",
+    "POST /api/purchasing/holds/:id/release",
+    "POST /api/purchasing/invoices",
+    "POST /api/purchasing/invoices/:id/archive",
+    "POST /api/purchasing/invoices/:id/basis-date",
+    "POST /api/purchasing/invoices/:id/keep-difference",
+    "POST /api/purchasing/invoices/:id/kept-differences/:keptId/cancel",
+    "POST /api/purchasing/invoices/:id/mark-paid",
+    "POST /api/purchasing/invoices/:id/pay-shipping",
+    "POST /api/purchasing/invoices/:id/restore",
+    "POST /api/purchasing/invoices/:id/schedule",
+    "POST /api/purchasing/invoices/:id/sync-total",
+    "POST /api/purchasing/invoices/:id/terms",
+    "POST /api/purchasing/invoices/:id/total-check",
+    "POST /api/purchasing/payments",
+    "POST /api/purchasing/payments/:id/move",
+    "POST /api/purchasing/receiving/invoices/:id/later-items/add-stock",
+    "POST /api/purchasing/shipping",
+    "POST /api/purchasing/shipping/:id/remove",
+    "PUT /api/purchasing/invoices/:id",
+    "PUT /api/purchasing/shipping/:id/links"
    ]
   },
   {

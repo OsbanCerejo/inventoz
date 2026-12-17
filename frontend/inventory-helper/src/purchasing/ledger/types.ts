@@ -78,8 +78,10 @@ export interface InvoiceListItem {
   balanceUnconfirmed: boolean;
   /** Release 5.2: the bill and the items differ, the shipment is received and checked, and nobody checked it yet. */
   totalsToCheck?: boolean;
-  /** Dec 16: a shipper's bill: the invoices it is for. Null on every other invoice. */
+  /** Dec 16: a shipper's bill: the invoices it is for, empty when it isn't linked. Null on every other invoice. */
   shippingFor?: ShippingFor[] | null;
+  /** Dec 17: how it was last paid (in the Shipping list only). */
+  lastPayment?: { transactionId: number; number: string; method: string | null; date: string } | null;
   old?: boolean;
 }
 
@@ -122,7 +124,7 @@ export interface ShippingByOther {
 }
 
 export interface InvoiceShipping {
-  /** On a shipper's bill: the invoices it is for (then the rest is empty). */
+  /** On a shipper's bill: the invoices it is for, empty when it isn't linked (then the rest is empty). Null on every other invoice. */
   forInvoices: ShippingFor[] | null;
   onBill: ShippingOnBill | null;
   others: ShippingByOther[];
@@ -400,6 +402,8 @@ export interface DuePick {
 }
 
 export interface VendorBalance extends OldDataAware {
+  /** Dec 17: every invoice of theirs is a shipping invoice, so they are listed in Shipping (on the vendor's own page only). */
+  shipsOnly?: boolean;
   vendorId: number;
   vendorCode: string;
   vendorName: string;
@@ -467,6 +471,8 @@ export interface Dashboard extends OldDataAware {
   payWeeks?: PayWeeks;
   /** Release 5.2: invoices whose bill and items differ once received and checked, not checked yet. */
   totalsToCheck?: number;
+  /** Dec 17: what is owed to shippers. It isn't in any other figure here. dueNowCents has the late ones in it. */
+  shipping?: { openCents: number; dueNowCents: number; overdueCents: number; openInvoices: number };
   vendors: VendorBalance[];
 }
 

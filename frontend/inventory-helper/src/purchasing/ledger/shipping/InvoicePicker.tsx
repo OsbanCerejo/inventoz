@@ -1,4 +1,4 @@
-// Adds another invoice one shipping charge is also for, by its number or its vendor's name.
+// Adds an invoice one shipping charge is for, by its number or its vendor's name.
 import { useEffect, useState } from "react";
 import { Autocomplete, Box, TextField, Typography } from "@mui/material";
 import { tokens } from "../../ui";
@@ -13,7 +13,7 @@ export interface PickedInvoice {
 
 type Option = PickedInvoice & { orderDate: string | null };
 
-export function InvoicePicker({ exclude, onPick }: { exclude: number[]; onPick: (i: PickedInvoice) => void }) {
+export function InvoicePicker({ label, exclude, onPick }: { label: string; exclude: number[]; onPick: (i: PickedInvoice) => void }) {
   const [input, setInput] = useState("");
   const [options, setOptions] = useState<Option[]>([]);
   const [listed, setListed] = useState(false);
@@ -64,7 +64,7 @@ export function InvoicePicker({ exclude, onPick }: { exclude: number[]; onPick: 
       blurOnSelect
       noOptionsText="No matching invoice"
       size="small"
-      renderInput={(params) => <TextField {...params} label="Also for another invoice (optional)" />}
+      renderInput={(params) => <TextField {...params} label={label} />}
     />
   );
 }
