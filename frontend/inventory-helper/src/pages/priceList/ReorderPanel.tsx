@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import axios from "axios";
-import { toast } from "react-toastify";
+import { toast } from "./notify";
 import {
   Alert,
   Box,
@@ -27,6 +27,7 @@ import {
 import { AddShoppingCart as AddShoppingCartIcon, Search as SearchIcon } from "@mui/icons-material";
 import { getApiUrl } from "../../config/api";
 import { apiError } from "./apiError";
+import { searchBarSx } from "./layout";
 import UpcLink from "./UpcLink";
 import {
   chosenOfferFor,
@@ -173,7 +174,7 @@ const ReorderPanel = ({ token, canEdit, cartKey, active, onAddMany, onTotal }: P
 
   return (
     <Box>
-      <Stack direction={{ xs: "column", md: "row" }} spacing={2} alignItems={{ md: "center" }}>
+      <Stack direction={{ xs: "column", md: "row" }} spacing={2} alignItems={{ md: "center" }} sx={searchBarSx}>
         <TextField
           label="Cover"
           type="number"
@@ -262,7 +263,8 @@ const ReorderPanel = ({ token, canEdit, cartKey, active, onAddMany, onTotal }: P
             </Button>
           </Stack>
           <TableContainer>
-            <Table size="small">
+            {/* Narrow columns: beside the cart, every one of them still fits on a 1366 px screen. */}
+            <Table size="small" sx={{ "& .MuiTableCell-root:not(.MuiTableCell-paddingCheckbox)": { px: 1 } }}>
               <TableHead>
                 <TableRow>
                   <TableCell padding="checkbox" />
@@ -295,7 +297,7 @@ const ReorderPanel = ({ token, canEdit, cartKey, active, onAddMany, onTotal }: P
                           inputProps={{ "aria-label": `Tick ${row.sku}` }}
                         />
                       </TableCell>
-                      <TableCell sx={{ minWidth: 200 }}>
+                      <TableCell sx={{ minWidth: 160 }}>
                         <Typography variant="body2" fontWeight={600}>
                           {productLabel(row)}
                         </Typography>
@@ -351,7 +353,7 @@ const ReorderPanel = ({ token, canEdit, cartKey, active, onAddMany, onTotal }: P
                           }}
                         />
                       </TableCell>
-                      <TableCell sx={{ minWidth: 220, maxWidth: 280 }}>
+                      <TableCell sx={{ minWidth: 190, maxWidth: 280 }}>
                         {!offer ? (
                           <Typography variant="body2" color="text.secondary">
                             Not on any price list

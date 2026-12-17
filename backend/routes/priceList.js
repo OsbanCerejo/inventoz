@@ -44,7 +44,8 @@ const {
 const router = express.Router();
 
 const UPLOAD_DIR = path.join(__dirname, "../uploads/pricelists");
-const SEARCH_LIMIT = 500;
+// Find and compare sends this many products (cards) at a time; the page asks for the next ones while scrolling.
+const SEARCH_CARDS = 200;
 // "Link to our product" from a card that isn't matched links every vendor's item on it; a card holds a few vendors.
 const MAX_LINK_OFFERS = 50;
 const INSERT_CHUNK = 2000;
@@ -350,52 +351,57 @@ router.get("/brands", auth, checkPermission("pricelist", "view"), async (req, re
   }
 });
 
-// Cheapest first. Words must all appear (in UPC, brand, name or vendor); vendors and brand narrow it further.
+/**
+ * Find and compare. Products A to Z by the name their card shows (Dec 17, 2026), each with every matching vendor's offer,
+ * cheapest first. Words must all appear (in UPC, brand, name or vendor); vendors and brand narrow it further.
+ * Query: query, vendors[], brand, offset (how many products to skip). Answers SEARCH_CARDS products at a time:
+ *   { total (matching offers), products (cards in all), limit, offset, nextOffset (null when these are the last), offers }
+ */
 router.get("/search", auth, checkPermission("pricelist", "view"), async (req, res) => {
   try {
     const query = sanitizeString(req.query.query);
     const vendors = toList(req.query.vendors);
     const brand = sanitizeString(req.query.brand);
     if (!query && vendors.length === 0 && !brand) {
-      return res.json({ offers: [], total: 0, limit: SEARCH_LIMIT });
+      return res.json({ offers: [], total: 0, products: 0, limit: SEARCH_CARDS, offset: 0, nextOffset: null });
     }
+    const offset = Math.max(0, Math.floor(Number(req.query.offset)) || 0);
 
     const tokens = normalizeName(query).split(" ").filter(Boolean);
     const conditions = tokens.map((token) => ({ searchText: { [Op.like]: `%${escapeLike(token)}%` } }));
     if (vendors.length > 0) conditions.push({ vendorName: { [Op.in]: vendors } });
     if (brand) conditions.push({ brand: { [Op.like]: `%${escapeLike(brand)}%` } });
-    const where = { [Op.and]: conditions };
-    const include = [
-      {
-        model: PriceListUpload,
-        as: "upload",
-        required: true,
-        where: { isActive: true, status: "completed" },
-        attributes: ["createdAt"],
-      },
+    const onActiveList = (attributes) => [
+      { model: PriceListUpload, as: "upload", required: true, where: { isActive: true, status: "completed" }, attributes },
     ];
 
-    const [total, offers] = await Promise.all([
-      PriceListOffer.count({ where, include }),
-      PriceListOffer.findAll({
-        where,
-        include,
-        order: [
-          ["price", "ASC"],
-          ["productName", "ASC"],
-          ["id", "ASC"],
-        ],
-        limit: SEARCH_LIMIT,
-      }),
-    ]);
+    // The order needs every match (a card's name can come from our product); only this page's offers are read in full.
+    const matching = await PriceListOffer.findAll({
+      where: { [Op.and]: conditions },
+      include: onActiveList([]),
+      attributes: ["id", "vendorName", "upc", "brand", "productName", "price", "identityKey"],
+      raw: true,
+    });
+    const cards = await stock.cardsByName({ sequelize, offers: matching });
+    const pageIds = cards.slice(offset, offset + SEARCH_CARDS).flatMap((card) => card.offerIds);
+    const found = new Map(
+      (pageIds.length > 0
+        ? await PriceListOffer.findAll({ where: { id: { [Op.in]: pageIds } }, include: onActiveList(["createdAt"]) })
+        : []
+      ).map((offer) => [offer.id, offer])
+    );
+    const offers = pageIds.map((id) => found.get(id)).filter(Boolean);
 
     const [matches, changes] = await Promise.all([
       stock.matchOffers({ sequelize, offers, withCost: await canSeeCost(req), withImage: true }),
       history.priceChanges({ sequelize, offers }),
     ]);
     res.json({
-      total,
-      limit: SEARCH_LIMIT,
+      total: matching.length,
+      products: cards.length,
+      limit: SEARCH_CARDS,
+      offset,
+      nextOffset: offset + SEARCH_CARDS < cards.length ? offset + SEARCH_CARDS : null,
       offers: offers.map((offer) => ({
         id: offer.id,
         vendorName: offer.vendorName,

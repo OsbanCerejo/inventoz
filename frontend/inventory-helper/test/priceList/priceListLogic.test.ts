@@ -11,6 +11,7 @@ import {
   cartNoticeText,
   exactVendor,
   googleImagesUrl,
+  appendGroups,
   groupOffers,
   imageSearchCode,
   isBestPrice,
@@ -75,6 +76,15 @@ test("search results group by barcode (leading zeros ignored), cheapest first, b
   assert.equal(isBestPrice(groups[0], groups[0].offers[1]), false);
   assert.equal(isBestPrice(groups[1], groups[1].offers[0]), false, "one vendor: nothing to compare");
   assert.equal(isBestPrice(groups[2], groups[2].offers[0]), false, "a tie is not a best price");
+});
+
+test("the next batch of results goes after the cards on screen: those stay the same objects, and none is doubled", () => {
+  const first = groupOffers([offer(1, "Alder Supply", "012345678905", 19), offer(2, "Cedar Bay", "012345678912", 20)]);
+  const next = groupOffers([offer(3, "Moss Hill", "012345678912", 18), offer(4, "Alder Supply", "012345678929", 5)]);
+  const all = appendGroups(first, next);
+  assert.deepEqual(all.map((g) => g.offers.map((o) => o.id)), [[1], [2], [4]]);
+  assert.ok(all[0] === first[0] && all[1] === first[1]);
+  assert.deepEqual(appendGroups([], next), next);
 });
 
 const line = (changes: Partial<CartItem>): CartItem => ({

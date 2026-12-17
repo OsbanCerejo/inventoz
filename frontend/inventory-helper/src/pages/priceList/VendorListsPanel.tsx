@@ -1,6 +1,6 @@
 import { useMemo, useRef, useState } from "react";
 import axios from "axios";
-import { toast } from "react-toastify";
+import { toast } from "./notify";
 import { Delete as DeleteIcon, Upload as UploadIcon } from "@mui/icons-material";
 import {
   Alert,

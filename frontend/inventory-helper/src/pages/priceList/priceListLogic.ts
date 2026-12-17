@@ -191,7 +191,8 @@ const productKey = (offer: SearchOffer): string | null => {
 /**
  * Search results grouped by product, one card each: offers matched to our product together (even one linked by hand
  * that has no UPC), else by barcode (leading zeros ignored); an item with neither is alone. Offers inside a group are
- * cheapest first; groups keep the order of their cheapest offer (the server sends cheapest first).
+ * cheapest first; groups keep the server's order, A to Z by the name on the card. The server groups the same way to
+ * work that order out (cardsByName in Services/PriceListStock.js): change both together.
  */
 export const groupOffers = (offers: SearchOffer[]): OfferGroup[] => {
   const groups: OfferGroup[] = [];
@@ -217,6 +218,15 @@ export const groupOffers = (offers: SearchOffer[]): OfferGroup[] => {
   });
   groups.forEach((g) => g.offers.sort((a, b) => Number(a.price) - Number(b.price) || a.vendorName.localeCompare(b.vendorName)));
   return groups;
+};
+
+/**
+ * The next batch of cards after the ones on screen, which stay as they are (so they aren't drawn again). A card already
+ * there is left out: a vendor's list replaced between two batches can shift a product into the next one.
+ */
+export const appendGroups = (groups: OfferGroup[], next: OfferGroup[]): OfferGroup[] => {
+  const keys = new Set(groups.map((group) => group.key));
+  return [...groups, ...next.filter((group) => !keys.has(group.key))];
 };
 
 /** "Best price" marks the cheapest offers of a product sold by more than one vendor, when not every price is equal. */

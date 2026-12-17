@@ -17,8 +17,9 @@
   margin: 0 5%;
 }
 
-/* Purchasing uses the whole window: this takes back .app-container's 5% on each side (5 / 90 of its width). */
-.main-content:has(.purchasing-page) {
+/* Purchasing and the Price List use the whole window: this takes back .app-container's 5% on each side (5 / 90 of its width). */
+.main-content:has(.purchasing-page),
+.main-content:has(.price-list-page) {
   margin: 0 -5.555%;
 }
 

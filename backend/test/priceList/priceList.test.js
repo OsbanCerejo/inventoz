@@ -2,7 +2,8 @@
 
 // Price List step 1 (Dec 9, 2026): remembered columns per vendor, every tab read, vendor names matched to the
 // Purchasing vendor list, a new list re-checks only that vendor's cart lines (no whole-cart lock), and search
-// cheapest first with vendor and brand filters. Every vendor and item here is invented.
+// (products A to Z since Dec 17, each product's vendors cheapest first) with vendor and brand filters. Every vendor and
+// item here is invented.
 
 require("../support/env");
 const { test, before, after, beforeEach } = require("node:test");
@@ -265,7 +266,7 @@ test("a vendor's list can't be removed while its items are in the cart; removing
   assert.equal(add.status, 200, JSON.stringify(add.body));
 });
 
-test("search: cheapest first, every vendor, filters by vendor and brand, with a total", async () => {
+test("search: products A to Z, each one's vendors cheapest first, filters by vendor and brand, with totals", async () => {
   const mapping = { upc: "UPC", name: "Name", brand: "Brand", price: "Cost" };
   const list = (rows) => workbookFile({ List: [["UPC", "Name", "Brand", "Cost"], ...rows] });
   await uploadList(list([["012345678905", "Rose Oud 100ml", "Test House", 19]]), { vendorName: "Alder Supply", columnMapping: mapping });
@@ -276,11 +277,12 @@ test("search: cheapest first, every vendor, filters by vendor and brand, with a 
 
   const all = await get("/api/price-list/search?query=rose");
   assert.equal(all.status, 200, JSON.stringify(all.body));
-  assert.equal(all.body.total, 3);
-  assert.deepEqual(all.body.offers.map((o) => [o.vendorName, o.price]), [
-    ["Zephyr Wholesale", 4],
-    ["Zephyr Wholesale", 17.5],
-    ["Alder Supply", 19],
+  assert.deepEqual([all.body.total, all.body.products, all.body.offset, all.body.nextOffset], [3, 2, 0, null]);
+  // "Other Brand Rose Water" before "Test House Rose Oud".
+  assert.deepEqual(all.body.offers.map((o) => [o.productName, o.vendorName, o.price]), [
+    ["Rose Water", "Zephyr Wholesale", 4],
+    ["Rose Oud 100ml", "Zephyr Wholesale", 17.5],
+    ["Rose Oud 100ml", "Alder Supply", 19],
   ]);
 
   const byVendor = await get(`/api/price-list/search?query=rose&vendors[]=${encodeURIComponent("Alder Supply")}`);
@@ -290,10 +292,89 @@ test("search: cheapest first, every vendor, filters by vendor and brand, with a 
   assert.deepEqual(byBrand.body.offers.map((o) => o.price), [17.5, 19]);
 
   const nothing = await get("/api/price-list/search?query=");
-  assert.deepEqual(nothing.body, { offers: [], total: 0, limit: 500 });
+  assert.deepEqual(nothing.body, { offers: [], total: 0, products: 0, limit: 200, offset: 0, nextOffset: null });
 
   const brands = await get("/api/price-list/brands");
   assert.deepEqual(brands.body, ["Other Brand", "Test House"]);
+});
+
+test("search A to Z: by the name on the card (our product's when matched), capitals and marks ignored, sizes by number, dear items included", async () => {
+  await db.Products.create({ sku: "ZT-1", brand: "Amber Lane", itemName: "Night", sizeOz: "1.7", sizeMl: "50", category: "Fragrance", upc: "12345678905", quantity: 3 });
+  await db.Products.create({ sku: "ZT-2", brand: "Amber Lane", itemName: "Night", sizeOz: "3.4", sizeMl: "100", category: "Fragrance", upc: "012345678912", quantity: 3 });
+  const mapping = { upc: "UPC", name: "Name", brand: "Brand", price: "Cost" };
+  const list = (rows) => workbookFile({ List: [["UPC", "Name", "Brand", "Cost"], ...rows] });
+  await uploadList(
+    list([
+      // The vendor's own names would sort these last; our products' names ("Amber Lane Night 50 ml") put them first.
+      ["012345678912", "ZZ night edp 100", "", 30],
+      ["012345678905", "ZZ night edp 50", "", 90],
+      ["", "zebra edp", "", 1],
+      ["", "Lancôme edp", "", 500],
+      ["", "lancome edp two", "", 2],
+      ["", "\"Bold\" edp", "", 3],
+      ["", "212 edp", "", 400],
+      ["", "9 am edp", "", 5],
+      ["000012340000", "Cedar edp dear", "", 70],
+    ]),
+    { vendorName: "Alder Supply", columnMapping: mapping }
+  );
+  // The same barcode written without its zeros, under a name that would sort elsewhere: one card, named by the cheapest.
+  await uploadList(list([["12340000", "Yew edp cheap", "", 60]]), { vendorName: "Zephyr Wholesale", columnMapping: mapping });
+
+  const res = await get("/api/price-list/search?query=edp");
+  assert.equal(res.status, 200, JSON.stringify(res.body));
+  assert.deepEqual(res.body.offers.map((o) => o.productName), [
+    "9 am edp",
+    "212 edp",
+    "ZZ night edp 50",
+    "ZZ night edp 100",
+    '"Bold" edp',
+    "Lancôme edp",
+    "lancome edp two",
+    "Yew edp cheap",
+    "Cedar edp dear",
+    "zebra edp",
+  ]);
+  assert.deepEqual([res.body.total, res.body.products], [10, 9]);
+
+  // Linked by hand to our product: sorted under our product's name from then on.
+  const zebra = res.body.offers.find((o) => o.productName === "zebra edp");
+  assert.equal((await post("/api/price-list/links", { offerId: zebra.id, sku: "ZT-1" })).status, 200);
+  const after = await get("/api/price-list/search?query=edp");
+  assert.deepEqual(after.body.offers.slice(2, 5).map((o) => o.productName), ["zebra edp", "ZZ night edp 50", "ZZ night edp 100"]);
+  assert.equal(after.body.products, 8);
+});
+
+test("search A to Z: a long result comes in batches that never skip, repeat or split a product", async () => {
+  const mapping = { upc: "UPC", name: "Name", price: "Cost" };
+  const list = (rows) => workbookFile({ List: [["UPC", "Name", "Cost"], ...rows] });
+  const upc = (i) => String(700000000000 + i);
+  // 450 products: the first in the alphabet is the dearest. Every third one is also on a second vendor's list, cheaper.
+  const rows = [...Array(450)].map((_, i) => [upc(i), `Batch Item ${i + 1}`, 1000 - i]);
+  await uploadList(list([...rows].reverse()), { vendorName: "Alder Supply", columnMapping: mapping });
+  await uploadList(list(rows.filter((_, i) => i % 3 === 0).map(([code, name, cost]) => [code, name, cost - 5])), {
+    vendorName: "Zephyr Wholesale",
+    columnMapping: mapping,
+  });
+
+  const seen = [];
+  const sizes = [];
+  let offset = 0;
+  while (offset !== null) {
+    const res = await get(`/api/price-list/search?query=batch&offset=${offset}`);
+    assert.deepEqual([res.body.total, res.body.products, res.body.offset], [600, 450, offset]);
+    sizes.push(new Set(res.body.offers.map((o) => o.upc)).size);
+    seen.push(...res.body.offers);
+    offset = res.body.nextOffset;
+  }
+  assert.deepEqual(sizes, [200, 200, 50]);
+  const expected = rows.flatMap(([code, name], i) => (i % 3 === 0 ? [[code, name, "Zephyr Wholesale"], [code, name, "Alder Supply"]] : [[code, name, "Alder Supply"]]));
+  assert.deepEqual(seen.map((o) => [o.upc, o.productName, o.vendorName]), expected);
+
+  const past = await get("/api/price-list/search?query=batch&offset=9000");
+  assert.deepEqual([past.body.offers.length, past.body.nextOffset, past.body.products], [0, null, 450]);
+  const odd = await get("/api/price-list/search?query=batch&offset=-5");
+  assert.equal(odd.body.offset, 0);
 });
 
 test("Add selected: many lines in one go, quantities capped, an item from a replaced list skipped and named", async () => {

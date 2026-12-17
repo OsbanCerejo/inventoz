@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import axios from "axios";
-import { toast } from "react-toastify";
+import { toast } from "./notify";
 import {
   Alert,
   Button,

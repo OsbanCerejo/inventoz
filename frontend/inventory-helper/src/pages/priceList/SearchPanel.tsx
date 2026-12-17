@@ -1,6 +1,6 @@
-import { Fragment, memo, startTransition, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { Fragment, memo, startTransition, useCallback, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import axios from "axios";
-import { toast } from "react-toastify";
+import { toast } from "./notify";
 import {
   Add as AddIcon,
   Edit as EditIcon,
@@ -28,13 +28,14 @@ import {
   TextField,
   Tooltip,
   Typography,
-  alpha,
 } from "@mui/material";
 import { getApiUrl } from "../../config/api";
 import { apiError } from "./apiError";
+import { NOT_MATCHED, TABS_HEIGHT, jumpTo, searchBarSx } from "./layout";
 import UpcLink from "./UpcLink";
 import {
   CARDS_STEP,
+  appendGroups,
   groupOffers,
   isBestPrice,
   isStaleList,
@@ -51,7 +52,13 @@ import {
   type SearchOffer,
 } from "./priceListLogic";
 
-type SearchResponse = { offers: SearchOffer[]; total: number; limit: number };
+/** One batch of products, A to Z; nextOffset is where the next batch starts (null when there is none). */
+type SearchResponse = { offers: SearchOffer[]; total: number; products: number; nextOffset: number | null };
+
+type SearchParams = { query: string; vendors: string[]; brand: string };
+
+/** The results on screen: what was searched, the cards loaded so far, and how many matches and products there are in all. */
+type Found = { id: number; params: SearchParams; groups: OfferGroup[]; total: number; products: number; nextOffset: number | null };
 
 type Props = {
   token: string | null;
@@ -173,7 +180,7 @@ const StockBoxes = ({ product }: { product: OurProduct }) => (
 
 /**
  * The card's heading: our product(s) with stock and sales in big numbers (and our photo on click), or, when no
- * product of ours matches, the first vendor's item with a small amber "Not matched to our products" tag and, under
+ * product of ours matches, the first vendor's item with a small soft "Not matched to our products" tag and, under
  * it, the link button for every vendor's item on the card. The card's top edge carries the colour. Every UPC opens
  * Google Images.
  */
@@ -189,7 +196,6 @@ const CardHeading = ({
   onHistory: Props["onHistory"];
 }) => {
   const first = group.offers[0];
-  const vendors = `${plural(group.offers.length, "vendor", "vendors")}${group.offers.length > 1 ? ", cheapest first" : ""}`;
   if (group.ours.length === 0) {
     return (
       <Box sx={{ px: 2, py: 1.5 }}>
@@ -199,14 +205,14 @@ const CardHeading = ({
               {[first.brand, first.productName].filter(Boolean).join(" · ")}
             </Typography>
             <Typography variant="caption" color="text.secondary">
-              <Dotted parts={[group.upc ? <UpcLink upc={group.upc} /> : "No UPC", vendors]} />
+              {group.upc ? <UpcLink upc={group.upc} /> : "No UPC"}
             </Typography>
           </Box>
           <Stack spacing={0.25} alignItems={{ xs: "flex-start", md: "flex-end" }} sx={{ flexShrink: 0 }}>
             <Chip
               label="Not matched to our products"
               size="small"
-              sx={{ bgcolor: (theme) => alpha(theme.palette.warning.main, 0.16), color: "warning.dark", fontWeight: 600 }}
+              sx={{ bgcolor: NOT_MATCHED.tag, color: NOT_MATCHED.text }}
             />
             <Stack direction="row" spacing={0.25}>
               <HistoryButton group={group} title={first.productName} onHistory={onHistory} />
@@ -222,7 +228,7 @@ const CardHeading = ({
                     size="small"
                     aria-label={`Link ${first.productName} to our product`}
                     onClick={() => onLink(group.offers)}
-                    sx={{ color: "warning.dark" }}
+                    sx={{ color: NOT_MATCHED.text }}
                   >
                     <LinkIcon fontSize="small" />
                   </IconButton>
@@ -249,22 +255,11 @@ const CardHeading = ({
               <ProductPhoto product={product} />
             </Stack>
             <Typography variant="caption" color="text.secondary">
-              <Dotted
-                parts={[
-                  `SKU ${product.sku}`,
-                  product.upc ? <UpcLink upc={product.upc} /> : null,
-                  group.ours.length === 1 ? vendors : null,
-                ]}
-              />
+              <Dotted parts={[`SKU ${product.sku}`, product.upc ? <UpcLink upc={product.upc} /> : null]} />
             </Typography>
             <StockBoxes product={product} />
           </Box>
         ))}
-        {group.ours.length > 1 && (
-          <Typography variant="caption" color="text.secondary">
-            {vendors}
-          </Typography>
-        )}
       </Stack>
     </Box>
   );
@@ -416,7 +411,7 @@ const ResultCard = memo(function ResultCard({
         border: 1,
         borderColor: "grey.300",
         borderTop: 4,
-        borderTopColor: group.ours.length > 0 ? "primary.main" : "warning.main",
+        borderTopColor: group.ours.length > 0 ? "primary.main" : NOT_MATCHED.edge,
       }}
     >
       <CardHeading group={group} canEdit={canEdit} onLink={onLink} onHistory={onHistory} />
@@ -431,6 +426,11 @@ const ResultCard = memo(function ResultCard({
   );
 });
 
+const NO_GROUPS: OfferGroup[] = [];
+
+const sameSearch = (a: SearchParams | null, b: SearchParams) =>
+  a !== null && a.query === b.query && a.brand === b.brand && a.vendors.join("\n") === b.vendors.join("\n");
+
 /** The latest `fn` behind a function that never changes, so the cards are not drawn again when the page passes a new one. */
 const useSteadyCallback = <A extends unknown[], R>(fn: (...args: A) => R) => {
   const latest = useRef(fn);
@@ -441,20 +441,25 @@ const useSteadyCallback = <A extends unknown[], R>(fn: (...args: A) => R) => {
 };
 
 /**
- * The "Find and compare" tab: search every active vendor list, one card per product with its vendors cheapest
- * first, our stock once at the top, and a "list N days old" tag on prices from a list over 30 days old.
+ * The "Find and compare" tab: search every active vendor list. One card per product, A to Z by the name on the card
+ * (Dec 17, 2026), with its vendors cheapest first, our stock once at the top, and a "list N days old" tag on prices
+ * from a list over 30 days old. The server sends the products in batches; the next one is fetched before the last
+ * loaded card is drawn, so scrolling goes on to the end of the alphabet.
  */
 const SearchPanel = ({ token, canEdit, activeVendorNames, brands, searchNonce, onAdd, onLink, onHistory }: Props) => {
   const [searchQuery, setSearchQuery] = useState("");
   const [vendorFilter, setVendorFilter] = useState<string[]>([]);
   const [brandFilter, setBrandFilter] = useState("");
-  const [results, setResults] = useState<SearchOffer[]>([]);
-  const [total, setTotal] = useState(0);
-  const [limit, setLimit] = useState(500);
+  const [found, setFound] = useState<Found | null>(null);
   const [searching, setSearching] = useState(false);
   const [shown, setShown] = useState(CARDS_STEP);
   const requestRef = useRef(0);
+  // What the cards on screen were searched for.
+  const lastSearchRef = useRef<SearchParams | null>(null);
+  // The batch being fetched ("search id:offset"), so the same one isn't asked for twice.
+  const loadingMoreRef = useRef<string | null>(null);
   const moreRef = useRef<HTMLDivElement | null>(null);
+  const panelRef = useRef<HTMLDivElement | null>(null);
   const addOffer = useSteadyCallback(onAdd);
   const linkOffers = useSteadyCallback(onLink);
   const showHistory = useSteadyCallback(onHistory);
@@ -467,15 +472,15 @@ const SearchPanel = ({ token, canEdit, activeVendorNames, brands, searchNonce, o
     });
   }, [activeVendorNames]);
 
-  // Words, vendors and brand; cheapest first. A newer search always wins over a slower older one.
+  // Words, vendors and brand; products A to Z. A newer search always wins over a slower older one.
   useEffect(() => {
     if (!token) return;
     const query = searchQuery.trim();
     const brand = brandFilter.trim();
     if (!query && vendorFilter.length === 0 && !brand) {
       requestRef.current += 1;
-      setResults([]);
-      setTotal(0);
+      lastSearchRef.current = null;
+      setFound(null);
       setShown(CARDS_STEP);
       setSearching(false);
       return;
@@ -483,20 +488,30 @@ const SearchPanel = ({ token, canEdit, activeVendorNames, brands, searchNonce, o
     const timer = window.setTimeout(async () => {
       requestRef.current += 1;
       const requestId = requestRef.current;
+      const params: SearchParams = { query, vendors: vendorFilter, brand };
       try {
         setSearching(true);
         const response = await axios.get<SearchResponse>(getApiUrl("api/price-list/search"), {
-          params: { query, vendors: vendorFilter, brand },
+          params,
           headers: { Authorization: `Bearer ${token}` },
         });
         if (requestId !== requestRef.current) return;
         const { data } = response;
+        // The same search fetched again keeps the same `params` object and the cards drawn so far.
+        const again = sameSearch(lastSearchRef.current, params);
+        const searchedFor = again && lastSearchRef.current ? lastSearchRef.current : params;
+        lastSearchRef.current = searchedFor;
         // Drawn as a transition, so the search box keeps up with typing while the new cards are drawn.
         startTransition(() => {
-          setResults(data.offers || []);
-          setTotal(data.total || 0);
-          setLimit(data.limit || 500);
-          setShown(CARDS_STEP);
+          setFound({
+            id: requestId,
+            params: searchedFor,
+            groups: groupOffers(data.offers || []),
+            total: data.total || 0,
+            products: data.products || 0,
+            nextOffset: data.nextOffset ?? null,
+          });
+          if (!again) setShown(CARDS_STEP);
           setSearching(false);
         });
       } catch (error) {
@@ -509,10 +524,52 @@ const SearchPanel = ({ token, canEdit, activeVendorNames, brands, searchNonce, o
     return () => window.clearTimeout(timer);
   }, [searchQuery, vendorFilter, brandFilter, token, searchNonce]);
 
-  const groups = useMemo(() => groupOffers(results), [results]);
+  const groups = found ? found.groups : NO_GROUPS;
   const searched = Boolean(searchQuery.trim() || vendorFilter.length > 0 || brandFilter.trim());
-  const more = moreCards(Math.min(shown, groups.length), groups.length);
+  // Every product the search found, loaded or not.
+  const productCount = found && found.nextOffset !== null ? found.products : groups.length;
+  const more = moreCards(Math.min(shown, groups.length), productCount);
   const next = more ? more.next : null;
+
+  /** Fetches the next batch of products and puts it after the ones on screen. */
+  const loadMore = useCallback(async () => {
+    if (!found || found.nextOffset === null) return;
+    const batch = `${found.id}:${found.nextOffset}`;
+    if (loadingMoreRef.current === batch) return;
+    loadingMoreRef.current = batch;
+    try {
+      const { data } = await axios.get<SearchResponse>(getApiUrl("api/price-list/search"), {
+        params: { ...found.params, offset: found.nextOffset },
+        headers: { Authorization: `Bearer ${token}` },
+      });
+      startTransition(() => {
+        // Only onto the search it was asked for: a newer one may be on screen by now.
+        setFound((current) =>
+          current && current.id === found.id && current.nextOffset === found.nextOffset
+            ? { ...current, groups: appendGroups(current.groups, groupOffers(data.offers || [])), nextOffset: data.nextOffset ?? null }
+            : current
+        );
+      });
+    } catch (error) {
+      toast.error(apiError(error, "Failed to load more products."));
+    } finally {
+      if (loadingMoreRef.current === batch) loadingMoreRef.current = null;
+    }
+  }, [found, token]);
+
+  useEffect(() => {
+    if (shown + CARDS_STEP > groups.length) loadMore();
+  }, [shown, groups.length, loadMore]);
+
+  // The search bar is in reach from far down the list: a new search starts at its first product, not where the last one
+  // was left. (The same search fetched again, after linking an item say, stays where it is.)
+  const foundParams = found ? found.params : null;
+  useLayoutEffect(() => {
+    const panel = panelRef.current;
+    if (!foundParams || !panel || panel.offsetParent === null) return;
+    const top = panel.getBoundingClientRect().top + window.scrollY - TABS_HEIGHT;
+    if (window.scrollY > top) jumpTo(top);
+  }, [foundParams]);
 
   // Scrolling near the last drawn card draws the next ones, so a long search still reads top to bottom.
   useEffect(() => {
@@ -529,8 +586,8 @@ const SearchPanel = ({ token, canEdit, activeVendorNames, brands, searchNonce, o
   }, [next]);
 
   return (
-    <Box>
-      <Stack direction={{ xs: "column", md: "row" }} spacing={2}>
+    <Box ref={panelRef}>
+      <Stack data-search-bar="" direction={{ xs: "column", md: "row" }} spacing={2} sx={searchBarSx}>
         <TextField
           // The page opens on this tab: the cursor starts here.
           autoFocus
@@ -549,6 +606,7 @@ const SearchPanel = ({ token, canEdit, activeVendorNames, brands, searchNonce, o
         />
         <Autocomplete
           multiple
+          limitTags={2} // the bar stays at the top of the window: many vendors must not make it tall
           options={activeVendorNames}
           value={vendorFilter}
           onChange={(_, value) => setVendorFilter(value)}
@@ -565,18 +623,16 @@ const SearchPanel = ({ token, canEdit, activeVendorNames, brands, searchNonce, o
         />
       </Stack>
 
-      <Box sx={{ mt: 2 }}>
+      <Box sx={{ mt: 0.5 }}>
         {!searched && (
           <Typography variant="body2" color="text.secondary">
-            Type a name, UPC or brand to see what each vendor charges, cheapest first, beside our stock.
+            Type a name, UPC or brand to see what each vendor charges beside our stock. Products are listed A to Z.
           </Typography>
         )}
-        {searched && !searching && results.length < 1 && <Alert severity="info">No active offers matched that search.</Alert>}
-        {results.length > 0 && (
+        {searched && !searching && groups.length < 1 && <Alert severity="info">No active offers matched that search.</Alert>}
+        {found && groups.length > 0 && (
           <Typography variant="body2" color="text.secondary">
-            {total > limit
-              ? `Showing the cheapest ${limit} of ${total} matches. Add a word or a filter to narrow it.`
-              : `${plural(total, "match", "matches")} in ${plural(groups.length, "product", "products")}, cheapest first.`}
+            {`${plural(found.total, "match", "matches")} in ${plural(found.products, "product", "products")}, A to Z.`}
           </Typography>
         )}
       </Box>
@@ -591,7 +647,13 @@ const SearchPanel = ({ token, canEdit, activeVendorNames, brands, searchNonce, o
           <Typography variant="body2" color="text.secondary">
             {more.text}
           </Typography>
-          <Button variant="outlined" onClick={() => setShown(more.next)}>
+          <Button
+            variant="outlined"
+            onClick={() => {
+              setShown(more.next);
+              loadMore(); // Again after a failed try; does nothing when the next products are loaded or on their way.
+            }}
+          >
             {more.button}
           </Button>
         </Stack>

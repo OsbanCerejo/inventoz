@@ -1,16 +1,11 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import axios from "axios";
-import { toast } from "react-toastify";
-import { ShoppingCart as ShoppingCartIcon } from "@mui/icons-material";
-import { Box, Button, Card, CardContent, Chip, Stack, Tab, Tabs, Typography, type ChipProps } from "@mui/material";
+import { toast } from "./priceList/notify";
+import { Box, Chip, Paper, Stack, Tab, Tabs, useMediaQuery, type ChipProps } from "@mui/material";
 import { getApiUrl } from "../config/api";
 import { useAuth } from "../context/AuthContext";
 import {
   isStaleList,
-  listAgeDays,
-  listAgeText,
-  money,
-  plural,
   type CartItem,
   type DashboardResponse,
   type OfferGroup,
@@ -19,6 +14,7 @@ import {
   type VendorOption,
 } from "./priceList/priceListLogic";
 import { apiError } from "./priceList/apiError";
+import { CART_BESIDE, TABS_HEIGHT, jumpTo } from "./priceList/layout";
 import CartPanel from "./priceList/CartPanel";
 import LinkProductDialog from "./priceList/LinkProductDialog";
 import PriceHistoryDialog from "./priceList/PriceHistoryDialog";
@@ -38,10 +34,11 @@ const TabLabel = ({ text, count, color }: { text: string; count: string | null; 
 );
 
 /**
- * The Price List page (layout A, Dec 9 2026): four tabs, one task each. Find and compare (opens first, since Dec 10)
- * searches the vendor lists; Reorder says what to buy and adds every ticked row at once (its count is worked out
- * quietly after the page opens); Cart is the shared team cart; Vendor lists is where lists are uploaded. The cart's
- * size and total stay in the header on every tab.
+ * The Price List page: one tab per task, and the shared team cart always on the right (Dec 17, 2026). Find and compare
+ * (opens first) searches the vendor lists; Reorder says what to buy and adds every ticked row at once (its count is
+ * worked out quietly after the page opens); Vendor lists is where lists are uploaded. The tabs, the open tab's search
+ * bar and the cart stay in view while the page scrolls. A screen too narrow for the cart beside the results (under
+ * 1200 px) has it on a Cart tab instead.
  */
 const PriceList = () => {
   const { token, hasPermission } = useAuth();
@@ -58,6 +55,11 @@ const PriceList = () => {
   const [historyGroup, setHistoryGroup] = useState<OfferGroup | null>(null);
   const [reorderTotal, setReorderTotal] = useState<number | null>(null);
   const firstLoad = useRef(true);
+  const cartBeside = useMediaQuery(CART_BESIDE, { noSsr: true });
+  // The window got wide enough for the cart to move beside the results: its tab is gone.
+  const openTab: TabId = cartBeside && tab === "cart" ? "search" : tab;
+  const pageRef = useRef<HTMLDivElement | null>(null);
+  const scrollOf = useRef<Partial<Record<TabId, number>>>({});
 
   const canCreate = hasPermission("pricelist", "create");
   const canEdit = hasPermission("pricelist", "edit");
@@ -104,20 +106,40 @@ const PriceList = () => {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [token]);
 
+  // The tabs can be clicked from far down a long tab: each one opens at its top, or where it was left.
+  const showTab = (next: TabId) => {
+    scrollOf.current[openTab] = window.scrollY;
+    setTab(next);
+  };
+  useLayoutEffect(() => {
+    if (!pageRef.current) return;
+    const top = pageRef.current.getBoundingClientRect().top + window.scrollY;
+    const left = scrollOf.current[openTab] ?? 0;
+    if (window.scrollY > top || left > top) jumpTo(Math.max(top, left));
+  }, [openTab]);
+
   const activeVendorNames = useMemo(() => uploads.map((u) => u.vendorName), [uploads]);
   // Changes whenever the cart does, so the Reorder tab's "In cart" and "Buy" are read again.
   const cartKey = useMemo(() => cartItems.map((item) => `${item.id}:${item.quantity}`).join(","), [cartItems]);
-  const cartTotal = useMemo(() => cartItems.reduce((sum, item) => sum + Number(item.quantity || 0) * Number(item.price || 0), 0), [cartItems]);
   const staleCount = useMemo(() => uploads.filter((u) => isStaleList(u.createdAt)).length, [uploads]);
-  const newestUpload = useMemo(
-    () => uploads.reduce<string | null>((newest, u) => (!newest || u.createdAt > newest ? u.createdAt : newest), null),
-    [uploads]
-  );
+
+  /**
+   * Changes to the cart go to the server one after another. The cart sits beside the results, so a quantity changed in it
+   * and an Add can follow within a moment; answered out of order, the older cart would be left on screen.
+   */
+  const lastChange = useRef<Promise<unknown>>(Promise.resolve());
+  const inTurn = <T,>(change: () => Promise<T>): Promise<T> => {
+    const result = lastChange.current.then(change);
+    lastChange.current = result.catch(() => undefined);
+    return result;
+  };
 
   /** Adds an offer to the shared cart (Find and compare); true when it was added. */
   const addOffer = async (offerId: number, quantity: number): Promise<boolean> => {
     try {
-      const response = await axios.post<AddResponse>(getApiUrl("api/price-list/cart/items"), { offerId, quantity }, { headers: authHeaders });
+      const response = await inTurn(() =>
+        axios.post<AddResponse>(getApiUrl("api/price-list/cart/items"), { offerId, quantity }, { headers: authHeaders })
+      );
       applySummary(response.data);
       if (response.data.warning) toast.warning(response.data.warning);
       else toast.success(response.data.message || "Added to cart.");
@@ -131,7 +153,9 @@ const PriceList = () => {
   /** Adds the Reorder tab's ticked rows in one go; true when they were added. */
   const addMany = async (items: { offerId: number; quantity: number }[]): Promise<boolean> => {
     try {
-      const response = await axios.post<AddResponse>(getApiUrl("api/price-list/cart/items/bulk"), { items }, { headers: authHeaders });
+      const response = await inTurn(() =>
+        axios.post<AddResponse>(getApiUrl("api/price-list/cart/items/bulk"), { items }, { headers: authHeaders })
+      );
       applySummary(response.data);
       toast.success(response.data.message || "Added to cart.");
       if (response.data.warning) toast.warning(response.data.warning);
@@ -147,86 +171,95 @@ const PriceList = () => {
     loadVendorsAndBrands();
   };
 
-  return (
-    <Box sx={{ mt: 3, mb: 4, px: 3 }}>
-      <Stack direction={{ xs: "column", md: "row" }} justifyContent="space-between" alignItems={{ md: "flex-end" }} spacing={2} sx={{ mb: 2 }}>
-        <Box>
-          <Typography variant="h4" fontWeight={700}>
-            Price list
-          </Typography>
-          <Typography color="text.secondary">
-            {loading
-              ? " "
-              : newestUpload
-                ? `${plural(uploads.length, "vendor list", "vendor lists")} · newest uploaded ${listAgeText(listAgeDays(newestUpload))}`
-                : "No vendor lists yet. Upload one on the Vendor lists tab."}
-          </Typography>
-        </Box>
-        <Button
-          variant="outlined"
-          startIcon={<ShoppingCartIcon />}
-          onClick={() => setTab("cart")}
-          sx={{ whiteSpace: "nowrap", flexShrink: 0, alignSelf: { xs: "flex-start", md: "auto" } }}
-        >
-          Cart · {plural(cartItems.length, "line", "lines")} · {money(cartTotal)}
-        </Button>
-      </Stack>
+  const cart = (
+    <CartPanel token={token} canEdit={canEdit} loading={loading} cartItems={cartItems} onSummary={applySummary} inTurn={inTurn} />
+  );
 
-      <Card>
-        <CardContent>
+  return (
+    <Box
+      className="price-list-page"
+      sx={{
+        mt: 2,
+        mb: 4,
+        px: { xs: 0, md: 3 },
+        display: "grid",
+        gridTemplateColumns: cartBeside ? "minmax(0, 1fr) clamp(300px, 24vw, 380px)" : "minmax(0, 1fr)",
+        gap: 2,
+        alignItems: "start",
+      }}
+    >
+      {/* No "overflow" here: it would stop the tabs and the search bar from staying at the top of the window. */}
+      <Paper ref={pageRef} elevation={1} sx={{ px: 2, pb: 2, minWidth: 0 }}>
+        <Box
+          data-price-tabs=""
+          sx={{ position: "sticky", top: 0, zIndex: 11, height: TABS_HEIGHT, mx: -2, px: 2, bgcolor: "background.paper", borderBottom: 1, borderColor: "divider" }}
+        >
           <Tabs
-            value={tab}
-            onChange={(_, value: TabId) => setTab(value)}
+            value={openTab}
+            onChange={(_, value: TabId) => showTab(value)}
             variant="scrollable"
             allowScrollButtonsMobile
-            sx={{ mb: 2, borderBottom: 1, borderColor: "divider", "& .MuiTab-root": { fontWeight: 700 } }}
+            sx={{ "& .MuiTab-root": { fontWeight: 700 } }}
           >
             <Tab value="search" label="Find and compare" />
             <Tab value="reorder" label={<TabLabel text="Reorder" count={reorderTotal ? String(reorderTotal) : null} color="error" />} />
-            <Tab value="cart" label={<TabLabel text="Cart" count={cartItems.length ? String(cartItems.length) : null} color="primary" />} />
+            {!cartBeside && <Tab value="cart" label={<TabLabel text="Cart" count={cartItems.length ? String(cartItems.length) : null} color="primary" />} />}
             <Tab value="lists" label={<TabLabel text="Vendor lists" count={staleCount ? `${staleCount} old` : null} color="warning" />} />
           </Tabs>
+        </Box>
 
-          {/* Every tab stays mounted (hidden), so a search, ticks or a chosen file survive switching tabs. */}
-          <Box role="tabpanel" hidden={tab !== "search"}>
-            <SearchPanel
-              token={token}
-              canEdit={canEdit}
-              activeVendorNames={activeVendorNames}
-              brands={brands}
-              searchNonce={searchNonce}
-              onAdd={addOffer}
-              onLink={setLinkOffers}
-              onHistory={setHistoryGroup}
-            />
+        {/* Every tab stays mounted (hidden), so a search, ticks or a chosen file survive switching tabs. */}
+        <Box role="tabpanel" hidden={openTab !== "search"}>
+          <SearchPanel
+            token={token}
+            canEdit={canEdit}
+            activeVendorNames={activeVendorNames}
+            brands={brands}
+            searchNonce={searchNonce}
+            onAdd={addOffer}
+            onLink={setLinkOffers}
+            onHistory={setHistoryGroup}
+          />
+        </Box>
+        <Box role="tabpanel" hidden={openTab !== "reorder"}>
+          <ReorderPanel
+            token={token}
+            canEdit={canEdit}
+            cartKey={cartKey}
+            active={openTab === "reorder"}
+            onAddMany={addMany}
+            onTotal={setReorderTotal}
+          />
+        </Box>
+        {!cartBeside && (
+          <Box role="tabpanel" hidden={openTab !== "cart"} sx={{ pt: 2 }}>
+            {cart}
           </Box>
-          <Box role="tabpanel" hidden={tab !== "reorder"}>
-            <ReorderPanel
-              token={token}
-              canEdit={canEdit}
-              cartKey={cartKey}
-              active={tab === "reorder"}
-              onAddMany={addMany}
-              onTotal={setReorderTotal}
-            />
-          </Box>
-          <Box role="tabpanel" hidden={tab !== "cart"}>
-            <CartPanel token={token} canEdit={canEdit} cartItems={cartItems} onSummary={applySummary} />
-          </Box>
-          <Box role="tabpanel" hidden={tab !== "lists"}>
-            <VendorListsPanel
-              token={token}
-              canCreate={canCreate}
-              canDelete={canDelete}
-              loading={loading}
-              uploads={uploads}
-              vendors={vendors}
-              onSummary={applySummary}
-              onListsChanged={listsChanged}
-            />
-          </Box>
-        </CardContent>
-      </Card>
+        )}
+        <Box role="tabpanel" hidden={openTab !== "lists"} sx={{ pt: 2 }}>
+          <VendorListsPanel
+            token={token}
+            canCreate={canCreate}
+            canDelete={canDelete}
+            loading={loading}
+            uploads={uploads}
+            vendors={vendors}
+            onSummary={applySummary}
+            onListsChanged={listsChanged}
+          />
+        </Box>
+      </Paper>
+
+      {cartBeside && (
+        <Paper
+          component="aside"
+          aria-label="Cart"
+          elevation={1}
+          sx={{ position: "sticky", top: 0, maxHeight: "100vh", display: "flex", flexDirection: "column", p: 2 }}
+        >
+          {cart}
+        </Paper>
+      )}
 
       <LinkProductDialog
         offers={linkOffers}

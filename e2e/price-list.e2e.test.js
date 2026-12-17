@@ -2,12 +2,13 @@
 
 // End-to-end: the Price List screen after step 1 (Dec 9, 2026), in headless Chrome against the real backend.
 // A near-miss vendor name offers the listed vendor; a vendor's first list asks for the columns once (every tab is
-// read); search compares vendors cheapest first; a vendor's new list goes straight in, updates only its own cart
+// read); search compares a product's vendors cheapest first; a vendor's new list goes straight in, updates only its own cart
 // lines ("was $", "Not on latest list") and never locks the cart.
 // Step 2: each offer shows our product (stock, sales, last price paid); an unmatched item is linked to our
 // product by hand; the Reorder tab lists what to buy with the cheapest offer, minus what the cart holds.
-// Layout A: four tabs (Find and compare first since Dec 10, Reorder's count worked out quietly; Vendor lists first while
-// there are no lists), the cart in the header, one search card per product, ticked Reorder rows added in one go, and
+// Layout (Dec 17): three tabs (Find and compare first, Reorder's count worked out quietly; Vendor lists first while there
+// are no lists) with the team cart always on the right (its own tab under 1200 px); tabs, search bar and cart stay in view
+// while scrolling. Search lists products A to Z, 30 cards at a time, to the very end; one search card per product, ticked Reorder rows added in one go, and
 // lists over 30 days old marked. Dec 10: every UPC opens Google Images, a card that isn't matched has one link button
 // under its tag (for every vendor's item on it), our photo opens on click, and old prices are tagged on the card.
 // Vendor price history (Dec 10): a vendor line whose new list changed the price says "↓ $0.60 since <date>", and a
@@ -136,6 +137,16 @@ const openTab = async (name) => {
   });
 };
 
+/** Waits until the cart on the right says this: e.g. "3 lines · 3 units · 2 vendors", "$59.50". */
+const waitForCart = (count, total) =>
+  page.waitFor(
+    `document.querySelector('aside[aria-label=Cart] [data-cart-count]').textContent === ${JSON.stringify(count)} && document.querySelector('aside[aria-label=Cart] [data-cart-total]').textContent === ${JSON.stringify(total)}`,
+    { label: `cart: ${count}, ${total}` }
+  );
+
+/** The names at the top of the search cards drawn so far. */
+const cardNames = () => page.evaluate("[...document.querySelectorAll('[role=tabpanel]:not([hidden]) [data-price-card]')].map((c) => c.innerText.split('\\n')[0])");
+
 /** Waits for a button with this text (buttons show in capitals, so its own text is compared, not the screen's). */
 const waitForButton = (text) =>
   page.waitFor(`[...document.querySelectorAll('button')].some((b) => b.textContent.replace(/\\s+/g, ' ').trim() === ${JSON.stringify(text)})`, {
@@ -149,7 +160,8 @@ const dialogSelects = () => page.evaluate("[...document.querySelectorAll('[role=
 test("a near-miss vendor name offers the listed vendor, and its first list asks for the columns once", async () => {
   await page.goto(`${stack.appUrl}/price-list`);
   await page.waitForText("Upload Price List");
-  await page.waitForText("No vendor lists yet. Upload one on the Vendor lists tab.");
+  await page.waitForText("No active vendor price lists uploaded yet.");
+  await page.waitForText("The cart is empty.");
   assert.equal(await selectedTab(), "Vendor lists", "no list yet: the page opens where lists are uploaded");
   await page.fill("Vendor", "Northwind Fragance Supply");
   await page.waitForText("isn't listed. Did you mean:");
@@ -179,7 +191,7 @@ test("a near-miss vendor name offers the listed vendor, and its first list asks 
   });
 });
 
-test("search compares vendors cheapest first and marks the best price", async () => {
+test("search compares a product's vendors cheapest first and marks the best price", async () => {
   await page.fill("Vendor", "Alder Supply");
   await page.waitForText("New vendor: its first list asks you to check the columns once.");
   await chooseFile(workbookFile("alder.xlsx", { List: [HEADINGS, ["012345678905", "Rose Oud 100ml", "Test House", 95, 19, 8]] }));
@@ -191,14 +203,14 @@ test("search compares vendors cheapest first and marks the best price", async ()
   await openTab("Find and compare");
   await page.waitForText("Type a name, UPC or brand");
   await page.fill("Search by name, UPC, brand or vendor", "rose");
-  await page.waitForText("2 vendors, cheapest first");
-  await page.waitForText("2 matches in 1 product, cheapest first.");
+  await page.waitForText("2 matches in 1 product, A to Z.");
   // One card: the item once at the top, then each vendor's line, cheapest first.
   const cards = await page.evaluate(
     "[...document.querySelector('[role=tabpanel]:not([hidden])').querySelectorAll('[data-price-card]')].map((c) => ({ text: c.innerText, rows: [...c.querySelectorAll('tr')].map((tr) => tr.innerText.replace(/\\s+/g, ' ').trim()) }))"
   );
   assert.equal(cards.length, 1, JSON.stringify(cards));
   assert.ok(cards[0].text.includes("Rose Oud 100ml") && cards[0].text.includes("Not matched to our products"), cards[0].text);
+  assert.ok(!/\d vendors?\b/.test(cards[0].text), "no vendor count on the card");
   const offerRows = cards[0].rows;
   assert.ok(offerRows[0].startsWith("Northwind Fragrance Supply") && offerRows[0].includes("Best price"), offerRows[0]);
   assert.ok(offerRows[1].startsWith("Alder Supply") && !offerRows[1].includes("Best price"), offerRows[1]);
@@ -225,23 +237,22 @@ test("search compares vendors cheapest first and marks the best price", async ()
 test("a vendor's new list goes straight in, updates only its cart lines, and the cart stays open", async () => {
   await clickOffer("Northwind Fragrance Supply", "Rose Oud 100ml");
   await page.waitForText("Item added to cart.");
-  await waitForButton("Cart · 1 line · $18.50"); // the header, on every tab
+  await waitForCart("1 line · 1 unit · 1 vendor", "$18.50");
   await page.fill("Search by name, UPC, brand or vendor", "amber");
-  await page.waitForText("1 match in 1 product, cheapest first.");
+  await page.waitForText("1 match in 1 product, A to Z.");
   await clickOffer("Northwind Fragrance Supply", "Amber Night 50ml");
-  await waitForButton("Cart · 2 lines · $40.50");
+  await waitForCart("2 lines · 2 units · 1 vendor", "$40.50");
   await page.fill("Search by name, UPC, brand or vendor", "rose");
-  await page.waitForText("2 vendors, cheapest first");
+  await page.waitForText("2 matches in 1 product, A to Z.");
   await clickOffer("Alder Supply", "Rose Oud 100ml");
-  await waitForButton("Cart · 3 lines · $59.50");
-  await page.clickText("Cart · 3 lines · $59.50");
-  assert.equal(await selectedTab(), "Cart3", "the header button opens the Cart tab");
+  await waitForCart("3 lines · 3 units · 2 vendors", "$59.50");
   await page.waitForText("2 lines · 2 units · $40.50"); // Northwind
   await page.waitForText("1 line · 1 unit · $19.00"); // Alder
   await waitForButton("Download 2 order files");
 
   // Northwind's new list: Rose Oud cheaper, Amber Night gone. Saved columns: no question.
   await openTab("Vendor lists");
+  await waitForCart("3 lines · 3 units · 2 vendors", "$59.50"); // the cart is there on every tab
   await page.fill("Vendor", "Northwind Fragrance Supply");
   await page.waitForText("Columns are saved");
   await chooseFile(workbookFile("northwind-dec-2.xlsx", { Fragrance: [HEADINGS, ["012345678905", "Rose Oud 100ml", "Test House", 95, 17.9, 40]] }));
@@ -249,18 +260,18 @@ test("a vendor's new list goes straight in, updates only its cart lines, and the
   await page.waitForText("1 cart line changed price. 1 cart line is not on the new list.");
   assert.equal(await page.evaluate("!!document.querySelector('[role=dialog]')"), false, "no column check");
 
-  await openTab("Cart");
   await page.waitForText("was $18.50");
   await page.waitForText("Not on latest list");
   await page.waitForText("1 line changed price since added; 1 line is not on the vendor's latest list.");
   const alderLine = await page.evaluate(
-    `${VISIBLE_ROWS}.filter((tr) => tr.innerText.includes('Rose Oud') && tr.innerText.includes('$19.00')).map((tr) => tr.innerText)`
+    "[...document.querySelectorAll('[data-cart-vendor=\"Alder Supply\"] [data-cart-line]')].map((line) => line.innerText)"
   );
-  assert.ok(alderLine.length > 0 && !alderLine.some((t) => t.includes("was")), "Alder's line is untouched");
+  assert.equal(alderLine.length, 1);
+  assert.ok(alderLine[0].includes("Rose Oud") && alderLine[0].includes("$19.00") && !alderLine[0].includes("was"), "Alder's line is untouched");
 
   // Still open: add again right after the upload.
   await openTab("Find and compare");
-  await page.waitForText("2 vendors, cheapest first");
+  await page.waitForText("2 matches in 1 product, A to Z.");
   await clickOffer("Alder Supply", "Rose Oud 100ml");
   await page.waitForText("Item added to cart.");
 
@@ -268,8 +279,6 @@ test("a vendor's new list goes straight in, updates only its cart lines, and the
   assert.deepEqual(serverErrors, []);
   assert.deepEqual(page.errors.filter((e) => !/Download the React DevTools/.test(e)), []);
   await page.screenshot(path.join(__dirname, ".build", "price-list.png"));
-  await openTab("Cart");
-  await page.screenshot(path.join(__dirname, ".build", "price-list-cart.png"));
 });
 
 test("offers show our stock, an item is linked by hand, and Reorder suggests what to buy", async () => {
@@ -313,7 +322,7 @@ test("offers show our stock, an item is linked by hand, and Reorder suggests wha
   // Search: our product beside each vendor's offer, and the price against what we last paid (admin sees cost).
   await openTab("Find and compare");
   await page.fill("Search by name, UPC, brand or vendor", "rose");
-  await page.waitForText("2 vendors, cheapest first");
+  await page.waitForText("2 matches in 1 product, A to Z.");
   await page.waitForText("Test House Rose Oud 100 ml");
   // Big numbers on the card: 4 on hand; 13 a month is ~3 a week, so it lasts about 1 week.
   await waitForStockBoxes("RO-100", ["On hand: 4", "Sells per month: ~13", "Lasts about: 1 week"]);
@@ -484,7 +493,7 @@ test("on a fresh visit Find and compare opens first, old prices are marked, and 
   assert.equal(await selectedTab(), "Find and compare", "Find and compare opens first");
   assert.equal(
     await page.evaluate("[...document.querySelectorAll('[role=tab]')].map((t) => t.textContent.trim().replace(/\\d.*$/, '')).join(' | ')"),
-    "Find and compare | Reorder | Cart | Vendor lists"
+    "Find and compare | Reorder | Vendor lists"
   );
   // Reorder's count shows without opening it (worked out quietly after the page opens).
   await page.waitFor("[...document.querySelectorAll('[role=tab]')].some((t) => /^Reorder\\d+$/.test(t.textContent.trim()))", { label: "Reorder count" });
@@ -521,7 +530,6 @@ test("on a fresh visit Find and compare opens first, old prices are marked, and 
   await openTab("Reorder");
   await page.waitForText("Most urgent first.");
   assert.deepEqual(await reorderRequests(), ["/api/price-list/reorder/count", "/api/price-list/reorder"], "opening Reorder loads the list");
-  await page.waitForText("2 vendor lists · newest uploaded today");
   await page.waitFor("[...document.querySelectorAll('[role=tab]')].some((t) => t.textContent.trim() === 'Vendor lists1 old')", { label: "Vendor lists tab: 1 old" });
   await openTab("Vendor lists");
   await page.waitForText("41 days ago · ask for a fresh list");
@@ -532,14 +540,14 @@ test("on a fresh visit Find and compare opens first, old prices are marked, and 
 });
 
 test("a broad search draws the first 30 products, then more on request or on scrolling, and Add still works", async () => {
-  // 70 items on one more vendor's list, put in directly: Bulk Sample 00 is the cheapest, Bulk Sample 69 the dearest.
+  // 70 items on one more vendor's list, put in directly: Bulk Sample 00 is the dearest, Bulk Sample 69 the cheapest.
   const [uploadId] = await stack.db.sequelize.query(
     "INSERT INTO priceListUploads (vendorName, fileName, originalName, filePath, status, productCount, isActive, createdAt, updatedAt) VALUES ('Bulk Test Wholesale', 'bulk.xlsx', 'bulk.xlsx', '', 'completed', 70, 1, NOW(), NOW())"
   );
   const rows = [...Array(70)].map((_, i) => {
     const n = String(i).padStart(2, "0");
     const upc = `9900000000${n}`;
-    return [uploadId, "Bulk Test Wholesale", upc, "Bulk House", `Bulk Sample ${n}`, (10 + i / 2).toFixed(2), 50, `bulk test wholesale::upc::${upc}`, `${upc} bulk house bulk sample ${n} bulk test wholesale`];
+    return [uploadId, "Bulk Test Wholesale", upc, "Bulk House", `Bulk Sample ${n}`, (50 - i / 2).toFixed(2), 50, `bulk test wholesale::upc::${upc}`, `${upc} bulk house bulk sample ${n} bulk test wholesale`];
   });
   await stack.db.sequelize.query(
     `INSERT INTO priceListOffers (priceListUploadId, vendorName, upc, brand, productName, price, availableQty, identityKey, searchText, createdAt, updatedAt) VALUES ${rows.map(() => "(?, ?, ?, ?, ?, ?, ?, ?, ?, NOW(), NOW())").join(", ")}`,
@@ -551,12 +559,9 @@ test("a broad search draws the first 30 products, then more on request or on scr
   await page.waitForText("Type a name, UPC or brand");
   await page.fill("Search by name, UPC, brand or vendor", "bulk sample");
   await page.waitForText("Showing 30 of 70 products.");
-  await page.waitForText("70 matches in 70 products, cheapest first.");
+  await page.waitForText("70 matches in 70 products, A to Z.");
   assert.equal(await page.evaluate(CARDS), 30, "the first 30 cards only");
-  assert.ok(
-    (await page.evaluate("document.querySelector('[data-price-card]').innerText")).includes("Bulk Sample 00"),
-    "the cheapest product comes first"
-  );
+  assert.deepEqual((await cardNames()).slice(0, 3), ["Bulk House · Bulk Sample 00", "Bulk House · Bulk Sample 01", "Bulk House · Bulk Sample 02"], "A to Z, not cheapest first");
 
   // The button draws 30 more without moving the page (clicked where it is).
   const clicked = await page.evaluate(
@@ -573,11 +578,11 @@ test("a broad search draws the first 30 products, then more on request or on scr
   await page.waitFor("!document.querySelector('[data-more-cards]')", { label: "no more line" });
 
   // A quantity typed in one row goes into the cart with Add, and the box empties.
-  const cartLines = async () => Number((await page.evaluate("[...document.querySelectorAll('button')].find((b) => b.textContent.startsWith('Cart ·')).textContent")).match(/Cart · (\d+) line/)[1]);
+  const cartLines = async () => Number((await page.evaluate("document.querySelector('[data-cart-count]').textContent")).match(/^(\d+) line/)[1]);
   const before = await cartLines();
   await page.fill("Quantity of Bulk Sample 05 from Bulk Test Wholesale", "3");
   await clickOffer("Bulk Test Wholesale", "Bulk Sample 05");
-  await page.waitFor(`[...document.querySelectorAll('button')].some((b) => b.textContent.startsWith('Cart · ${before + 1} line'))`, { label: "one more cart line" });
+  await page.waitFor(`document.querySelector('[data-cart-count]').textContent.startsWith('${before + 1} line')`, { label: "one more cart line" });
   await page.waitFor("document.querySelector('[aria-label=\"Quantity of Bulk Sample 05 from Bulk Test Wholesale\"]').value === ''", { label: "quantity box emptied" });
   const line = await stack.db.sequelize.query("SELECT quantity FROM priceListCartItems WHERE productName = 'Bulk Sample 05'", { type: stack.db.Sequelize.QueryTypes.SELECT });
   assert.deepEqual(line.map((l) => Number(l.quantity)), [3]);
@@ -592,4 +597,149 @@ test("a broad search draws the first 30 products, then more on request or on scr
   assert.equal(await page.evaluate(CARDS), 30);
   assert.deepEqual(page.errors.filter((e) => !/Download the React DevTools/.test(e)), []);
   await page.screenshot(path.join(__dirname, ".build", "price-list-more-cards.png"));
+});
+
+/** Where these parts are in the window now (null when not on the page). */
+const positions = () =>
+  page.evaluate(`(() => {
+    const at = (selector) => { const el = document.querySelector(selector); if (!el || !el.getClientRects().length) return null; const r = el.getBoundingClientRect(); return { top: Math.round(r.top), bottom: Math.round(r.bottom), left: Math.round(r.left), right: Math.round(r.right) }; };
+    return { tabs: at('[data-price-tabs]'), bar: at('[role=tabpanel]:not([hidden]) [data-search-bar]'), cart: at('aside[aria-label=Cart]'), card: at('[data-price-card]'), scroll: Math.round(window.scrollY), height: window.innerHeight };
+  })()`);
+
+test("a long search goes A to Z to the very end; the tabs, the search bar and the cart stay in view; a new search starts at its top", async () => {
+  // 430 more products: "Long Item 1" is the dearest. Every tenth one is also on a second list, so 473 matches.
+  const addList = async (vendor, rows) => {
+    const [uploadId] = await stack.db.sequelize.query(
+      "INSERT INTO priceListUploads (vendorName, fileName, originalName, filePath, status, productCount, isActive, createdAt, updatedAt) VALUES (?, 'long.xlsx', 'long.xlsx', '', 'completed', ?, 1, NOW(), NOW())",
+      { replacements: [vendor, rows.length] }
+    );
+    const values = rows.map(([upc, name, price]) => [uploadId, vendor, upc, "Long House", name, price, 50, `${vendor.toLowerCase()}::upc::${upc}`, `${upc} long house ${name.toLowerCase()} ${vendor.toLowerCase()}`]);
+    await stack.db.sequelize.query(
+      `INSERT INTO priceListOffers (priceListUploadId, vendorName, upc, brand, productName, price, availableQty, identityKey, searchText, createdAt, updatedAt) VALUES ${values.map(() => "(?, ?, ?, ?, ?, ?, ?, ?, ?, NOW(), NOW())").join(", ")}`,
+      { replacements: values.flat() }
+    );
+  };
+  const items = [...Array(430)].map((_, i) => [String(880000000000 + i), `Long Item ${i + 1}`, (900 - i).toFixed(2)]);
+  await addList("Bulk Test Two", [...items].reverse());
+  await addList("Bulk Test Three", items.filter((_, i) => i % 10 === 0).map(([upc, name, price]) => [upc, name, (Number(price) - 1).toFixed(2)]));
+
+  await page.goto(`${stack.appUrl}/price-list`);
+  await page.waitForText("Type a name, UPC or brand");
+  await page.fill("Search by name, UPC, brand or vendor", "long item");
+  await page.waitForText("473 matches in 430 products, A to Z.");
+  const start = await positions();
+  assert.ok(start.cart.left >= start.tabs.right, `the cart is on the right: ${JSON.stringify(start)}`);
+  await page.screenshot(path.join(__dirname, ".build", "price-list-top.png"));
+
+  // Down to the last product, as a person scrolls.
+  for (let i = 0; i < 80; i += 1) {
+    await page.evaluate("window.scrollTo(0, document.documentElement.scrollHeight); 1");
+    if (!(await page.evaluate("!!document.querySelector('[data-more-cards]')"))) break;
+    await new Promise((r) => setTimeout(r, 150));
+  }
+  await page.waitFor("!document.querySelector('[data-more-cards]')", { label: "the end of the list" });
+  assert.deepEqual(await cardNames(), items.map(([, name]) => `Long House · ${name}`), "every product once, in order, none missing");
+  const firstCard = await page.evaluate("document.querySelector('[data-price-card]').innerText");
+  assert.ok(/Bulk Test Three[\s\S]*\$899\.00[\s\S]*Best price[\s\S]*Bulk Test Two[\s\S]*\$900\.00/.test(firstCard), firstCard);
+
+  // The last scroll down is still gliding (Bootstrap animates scrolling): let it end first.
+  await page.waitFor("window.scrollY + window.innerHeight >= document.documentElement.scrollHeight - 2", { label: "the bottom reached" });
+  await page.evaluate("window.scrollTo({ top: 5000, behavior: 'instant' }); 1");
+  const seen = [];
+  for (let i = 0; i < 6; i += 1) {
+    seen.push((await positions()).scroll);
+    await new Promise((r) => setTimeout(r, 150));
+  }
+  const down = await positions();
+  assert.deepEqual([...new Set([...seen, down.scroll])], [5000], "the page stays where it was scrolled to");
+  assert.deepEqual([down.tabs.top, down.cart.top], [0, 0], JSON.stringify(down));
+  assert.ok(Math.abs(down.bar.top - down.tabs.bottom) <= 1, `the search bar is right under the tabs: ${JSON.stringify(down)}`);
+  // Nothing covers the search box or the cart's button.
+  assert.deepEqual(
+    await page.evaluate(`(() => {
+      const on = (el) => { const r = el.getBoundingClientRect(); return el.contains(document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2)); };
+      return [on(document.querySelector('[data-search-bar] input')), on(document.querySelector('aside[aria-label=Cart] button')), on(document.querySelector('[role=tab]'))];
+    })()`),
+    [true, true, true]
+  );
+  await page.screenshot(path.join(__dirname, ".build", "price-list-scrolled.png"));
+
+  // Searching again from far down: the new results from their first product.
+  await page.fill("Search by name, UPC, brand or vendor", "bulk sample");
+  await page.waitForText("70 matches in 70 products, A to Z.");
+  await page.waitFor("window.scrollY < 1000", { label: "back at the top of the results" });
+  const fresh = await positions();
+  assert.equal((await cardNames()).length, 30);
+  assert.ok(fresh.card.top >= fresh.bar.bottom && fresh.card.top < fresh.bar.bottom + 60, `first card just under the search bar: ${JSON.stringify(fresh)}`);
+
+  // Another tab from far down opens at its own top; coming back, the search is where it was.
+  await page.evaluate("window.scrollTo({ top: 2000, behavior: 'instant' }); 1");
+  await openTab("Vendor lists");
+  assert.equal((await positions()).tabs.top >= 0, true);
+  assert.ok((await positions()).scroll < 1000);
+  await openTab("Find and compare");
+  assert.equal((await positions()).scroll, 2000);
+  assert.deepEqual(page.errors.filter((e) => !/Download the React DevTools/.test(e)), []);
+});
+
+test("the cart beside the results: a changed quantity and an Add right after both count, and Clear cart asks first", async () => {
+  await page.evaluate("window.scrollTo({ top: 0, behavior: 'instant' }); 1");
+  const offers = await stack.db.sequelize.query("SELECT COUNT(*) AS n, SUM(quantity) AS units FROM priceListCartItems", { type: stack.db.Sequelize.QueryTypes.SELECT });
+  const lines = Number(offers[0].n);
+  const unitsBefore = Number(offers[0].units);
+  // The answer to the quantity change is slow to arrive; the Add comes right behind it. Were both sent at once, the older
+  // cart (without the Add) would be the last one shown.
+  await page.evaluate(`(() => {
+    const { open, send } = XMLHttpRequest.prototype;
+    XMLHttpRequest.prototype.open = function (method, ...rest) { this.slow = String(method).toUpperCase() === 'PATCH'; return open.call(this, method, ...rest); };
+    XMLHttpRequest.prototype.send = function (...args) { if (this.slow) { const answered = this.onloadend; this.onloadend = () => setTimeout(() => answered.call(this), 900); } send.apply(this, args); };
+  })()`);
+  const box = "[aria-label=\"Cart quantity of Bulk Sample 05\"]";
+  assert.equal(await page.evaluate(`document.querySelector('${box}').value`), "3");
+  await page.evaluate(`document.querySelector('${box}').focus()`);
+  await page.fill("Cart quantity of Bulk Sample 05", "7");
+  await page.pressEnter();
+  await clickOffer("Bulk Test Wholesale", "Bulk Sample 06");
+  await page.waitFor(`document.querySelector('[data-cart-count]').textContent.startsWith('${lines + 1} lines · ${unitsBefore + 5} units')`, { label: "both changes in the cart" });
+  await new Promise((r) => setTimeout(r, 1200));
+  assert.ok((await page.evaluate("document.querySelector('[data-cart-count]').textContent")).startsWith(`${lines + 1} lines · ${unitsBefore + 5} units`), "and they stay");
+  assert.equal(await page.evaluate(`document.querySelector('${box}').value`), "7");
+  // "Item added to cart." doesn't cover the cart.
+  const messages = await page.evaluate("[...document.querySelectorAll('.Toastify__toast')].map((m) => Math.round(m.getBoundingClientRect().right))");
+  assert.ok(messages.length > 0 && messages.every((right) => right < 800), JSON.stringify(messages));
+
+  await page.evaluate("window.asked = []; window.confirm = (text) => { window.asked.push(text); return false; }; 1");
+  await page.clickText("Clear cart", { exact: true });
+  const asked = await page.evaluate("window.asked");
+  assert.match(asked[0], new RegExp(`^Clear the whole team cart \\(${lines + 1} lines, \\$[\\d.]+\\)\\? This can't be undone\\.$`));
+  const count = async () => Number((await stack.db.sequelize.query("SELECT COUNT(*) AS n FROM priceListCartItems", { type: stack.db.Sequelize.QueryTypes.SELECT }))[0].n);
+  assert.equal(await count(), lines + 1, "Cancel keeps the cart");
+  assert.deepEqual(page.errors.filter((e) => !/Download the React DevTools/.test(e)), []);
+});
+
+test("every width: nothing sticks out sideways; under 1200 px the cart is a tab", async () => {
+  for (const width of [1920, 1536, 1366, 1200]) {
+    await page.resize(width, 900);
+    await page.waitFor(`window.innerWidth === ${width} && !!document.querySelector('aside[aria-label=Cart]')`, { label: `cart on the right at ${width}` });
+    for (const tab of ["Find and compare", "Reorder", "Vendor lists"]) {
+      await openTab(tab);
+      await new Promise((r) => setTimeout(r, 400));
+      assert.ok((await page.horizontalOverflow()) <= 0, `${tab} at ${width}`);
+      const cut = await page.evaluate("Math.max(0, ...[...document.querySelectorAll('[role=tabpanel]:not([hidden]) .MuiTableContainer-root')].map((t) => t.scrollWidth - t.clientWidth))");
+      if (width >= 1366) assert.equal(cut, 0, `${tab} at ${width}: every column in view`);
+      else console.log(`${tab} at ${width}: ${cut}px of the table behind its own scroll bar`);
+      await page.screenshot(path.join(__dirname, ".build", `price-list-${width}-${tab.split(" ")[0].toLowerCase()}.png`));
+    }
+  }
+  await page.resize(1000, 900);
+  await page.waitFor("!document.querySelector('aside[aria-label=Cart]')", { label: "no cart column at 1000" });
+  await openTab("Cart");
+  await page.waitFor("!!document.querySelector('[role=tabpanel]:not([hidden]) [data-cart-line]')", { label: "cart lines on the Cart tab" });
+  assert.ok((await page.horizontalOverflow()) <= 0);
+  await page.screenshot(path.join(__dirname, ".build", "price-list-1000-cart.png"));
+  // Wide again while on the Cart tab: its tab goes, the search opens.
+  await page.resize(1440, 1000);
+  await page.waitFor("!!document.querySelector('aside[aria-label=Cart]')", { label: "cart column back" });
+  assert.equal(await selectedTab(), "Find and compare");
+  assert.deepEqual(page.errors.filter((e) => !/Download the React DevTools/.test(e)), []);
 });

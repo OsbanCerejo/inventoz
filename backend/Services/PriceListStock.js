@@ -248,6 +248,82 @@ const matchOffers = async ({ sequelize, offers, withCost = false, withImage = fa
   return result;
 };
 
+// Search cards A to Z (Dec 17, 2026, the owner): by the name in the card's heading, capitals and accents ignored,
+// numbers by value ("50 ml" before "100 ml", "212" before "A").
+const nameOrder = new Intl.Collator("en", { sensitivity: "base", numeric: true });
+
+/** A name as it is sorted: without quotes or other marks in front, spaces collapsed. */
+const sortName = (value) =>
+  String(value || "")
+    .replace(/^[^\p{L}\p{N}]+/u, "")
+    .replace(/\s+/g, " ")
+    .trim();
+
+/** Above this many matches, our products are read once as a whole instead of by lists of UPCs. */
+const WHOLE_PRODUCTS_ABOVE = 1000;
+
+/** Our active products the offers may be: by hand link or UPC. */
+const productsForOffers = async (sequelize, offers, linkedSkus) => {
+  if (offers.length > WHOLE_PRODUCTS_ABOVE) {
+    return sequelize.query("SELECT sku, brand, itemName, sizeOz, sizeMl, upc FROM Products WHERE isActive = 1", { type: QueryTypes.SELECT });
+  }
+  const [byUpc, linked] = await Promise.all([
+    productsByUpcs(sequelize, offers.map((offer) => offer.upc)),
+    productsBySkus(sequelize, linkedSkus),
+  ]);
+  return [...byUpc, ...linked];
+};
+
+/**
+ * Every match of a search as cards, A to Z by the name each card shows: [{ name, offerIds }], each card's offers
+ * cheapest first. The grouping and the heading follow the page's own rules (groupOffers, productTitle and CardHeading
+ * in the Price List screen): offers matched to our product together, else by barcode without leading zeros, else
+ * alone; the heading is our product's name, else the cheapest vendor's brand and item name.
+ * offers: { id, vendorName, upc, brand, productName, price, identityKey }.
+ */
+const cardsByName = async ({ sequelize, offers }) => {
+  if (offers.length === 0) return [];
+  const { byKey: links } = await allLinks(sequelize);
+  const linkedSkus = offers.flatMap((offer) => (links.has(offer.identityKey) ? [links.get(offer.identityKey).sku] : []));
+  const products = await productsForOffers(sequelize, offers, linkedSkus);
+  const byUpc = indexByUpc(products);
+  const bySku = new Map(products.map((product) => [product.sku, product]));
+  const oursOf = (offer) => {
+    const link = links.get(offer.identityKey);
+    if (!link) return byUpc.get(upcKey(offer.upc)) || [];
+    return bySku.has(link.sku) ? [bySku.get(link.sku)] : [];
+  };
+  const keyOf = (offer, ours) => {
+    if (ours.length > 0) return `sku:${ours.map((product) => product.sku).sort().join("+")}`;
+    const upc = String(offer.upc || "").trim();
+    if (!upc) return `offer:${offer.id}`;
+    return `upc:${/^\d+$/.test(upc) ? upc.replace(/^0+/, "") || "0" : upc.toUpperCase()}`;
+  };
+
+  const cards = new Map();
+  offers.forEach((offer) => {
+    const ours = oursOf(offer);
+    const key = keyOf(offer, ours);
+    if (!cards.has(key)) cards.set(key, { key, ours, offers: [] });
+    cards.get(key).offers.push(offer);
+  });
+  const named = [...cards.values()].map((card) => {
+    card.offers.sort((a, b) => Number(a.price) - Number(b.price) || a.vendorName.localeCompare(b.vendorName) || a.id - b.id);
+    const [cheapest] = card.offers;
+    const name =
+      card.ours.length > 0
+        ? card.ours
+            .map((product) => [product.brand, product.itemName, sizeText(product)].filter(Boolean).join(" ") || product.sku)
+            .map(sortName)
+            .sort(nameOrder.compare)[0]
+        : sortName([cheapest.brand, cheapest.productName].filter(Boolean).join(" "));
+    return { key: card.key, name, offerIds: card.offers.map((offer) => offer.id) };
+  });
+  // Same name (two sizes a vendor doesn't name, say): by key, so every page of results agrees on the order.
+  named.sort((a, b) => nameOrder.compare(a.name, b.name) || (a.key < b.key ? -1 : 1));
+  return named.map(({ name, offerIds }) => ({ name, offerIds }));
+};
+
 const ACTIVE_OFFERS = `SELECT o.id, o.vendorName, o.upc, o.price, o.availableQty, o.identityKey
   FROM priceListOffers o
   JOIN priceListUploads u ON u.id = o.priceListUploadId AND u.isActive = 1 AND u.status = 'completed'`;
@@ -422,6 +498,7 @@ module.exports = {
   reorderNeed,
   salesWindow,
   matchOffers,
+  cardsByName,
   buildReorder,
   reorderCount,
   findProducts,
