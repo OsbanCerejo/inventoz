@@ -31,7 +31,7 @@ import {
 } from "@mui/material";
 import { getApiUrl } from "../../config/api";
 import { apiError } from "./apiError";
-import { NOT_MATCHED, TABS_HEIGHT, jumpTo, searchBarSx } from "./layout";
+import { NOT_MATCHED, TABS_HEIGHT, cardNameSx, jumpTo, searchBarSx } from "./layout";
 import UpcLink from "./UpcLink";
 import {
   CARDS_STEP,
@@ -46,6 +46,7 @@ import {
   plural,
   priceChangeTag,
   productTitle,
+  repeatsHeadingUpc,
   stockFacts,
   type OfferGroup,
   type OurProduct,
@@ -201,7 +202,7 @@ const CardHeading = ({
       <Box sx={{ px: 2, py: 1.5 }}>
         <Stack direction={{ xs: "column", md: "row" }} justifyContent="space-between" spacing={1}>
           <Box>
-            <Typography variant="subtitle1" fontWeight={700} sx={{ lineHeight: 1.3 }}>
+            <Typography variant="subtitle1" data-card-name="" sx={cardNameSx}>
               {[first.brand, first.productName].filter(Boolean).join(" · ")}
             </Typography>
             <Typography variant="caption" color="text.secondary">
@@ -249,7 +250,7 @@ const CardHeading = ({
         {group.ours.map((product) => (
           <Box key={product.sku}>
             <Stack direction="row" spacing={0.5} alignItems="center">
-              <Typography variant="subtitle1" fontWeight={700} sx={{ lineHeight: 1.3 }}>
+              <Typography variant="subtitle1" data-card-name="" sx={cardNameSx}>
                 {productTitle(product)}
               </Typography>
               <ProductPhoto product={product} />
@@ -326,7 +327,12 @@ const OfferRow = ({
           )}
         </Stack>
         <Typography variant="caption" color="text.secondary" component="div">
-          <Dotted parts={[`“${offer.productName}”`, offer.upc ? <UpcLink upc={offer.upc} /> : "no UPC"]} />
+          <Dotted
+            parts={[
+              `“${offer.productName}”`,
+              repeatsHeadingUpc(group, offer) ? null : offer.upc ? <UpcLink upc={offer.upc} /> : "no UPC",
+            ]}
+          />
         </Typography>
       </TableCell>
       <TableCell sx={{ width: "26%" }}>

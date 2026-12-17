@@ -214,13 +214,14 @@ test("search compares a product's vendors cheapest first and marks the best pric
   const offerRows = cards[0].rows;
   assert.ok(offerRows[0].startsWith("Northwind Fragrance Supply") && offerRows[0].includes("Best price"), offerRows[0]);
   assert.ok(offerRows[1].startsWith("Alder Supply") && !offerRows[1].includes("Best price"), offerRows[1]);
-  // The heading uses the first vendor's item name, and that vendor's line still shows its own name too.
-  assert.ok(offerRows[0].includes("“Rose Oud 100ml” · UPC 012345678905"), offerRows[0]);
-  // Every UPC on the card opens Google Images for the full 12-digit code, in a new tab.
+  // The heading uses the first vendor's item name, and that vendor's line still shows its own name too. The UPC is only
+  // in the heading: both vendors have the same one.
+  assert.ok(offerRows.every((row) => row.includes("“Rose Oud 100ml”") && !row.includes("UPC")), JSON.stringify(offerRows));
+  // The UPC on the card opens Google Images for the full 12-digit code, in a new tab.
   const upcLinks = await page.evaluate(
     "[...document.querySelector('[role=tabpanel]:not([hidden]) [data-price-card]').querySelectorAll('a[data-upc-link]')].map((a) => [a.href, a.target, a.rel])"
   );
-  assert.equal(upcLinks.length, 3, "the heading and both vendor lines");
+  assert.equal(upcLinks.length, 1, "once, in the heading");
   upcLinks.forEach((link) =>
     assert.deepEqual(link, ["https://www.google.com/search?tbm=isch&q=012345678905", "_blank", "noopener noreferrer"])
   );
@@ -326,11 +327,11 @@ test("offers show our stock, an item is linked by hand, and Reorder suggests wha
   await page.waitForText("Test House Rose Oud 100 ml");
   // Big numbers on the card: 4 on hand; 13 a month is ~3 a week, so it lasts about 1 week.
   await waitForStockBoxes("RO-100", ["On hand: 4", "Sells per month: ~13", "Lasts about: 1 week"]);
-  // Every vendor line shows that vendor's own item name.
+  // Every vendor line shows that vendor's own item name; the UPC is the heading's (ours, saved without its leading zero).
   const roseRows = await page.evaluate(
     "[...document.querySelector('[role=tabpanel]:not([hidden])').querySelectorAll('[data-price-card] tr')].map((tr) => tr.innerText.replace(/\\s+/g, ' ').trim())"
   );
-  assert.ok(roseRows.length === 2 && roseRows.every((r) => r.includes("“Rose Oud 100ml” · UPC 012345678905")), JSON.stringify(roseRows));
+  assert.ok(roseRows.length === 2 && roseRows.every((r) => r.includes("“Rose Oud 100ml”") && !r.includes("UPC")), JSON.stringify(roseRows));
   await page.waitForText("Last paid $19.70 · $1.80 less"); // Northwind $17.90
   await page.waitForText("Last paid $19.70 · $0.70 less"); // Alder $19.00
   // Northwind's second list took Rose Oud from $18.50 to $17.90; Alder's price never changed.
@@ -411,6 +412,8 @@ test("offers show our stock, an item is linked by hand, and Reorder suggests wha
   // Link the unmatched item by hand.
   await page.fill("Search by name, UPC, brand or vendor", "cedar balm jar");
   await page.waitForText("Not matched to our products");
+  const cedarCard = () => page.evaluate("document.querySelector('[role=tabpanel]:not([hidden]) [data-price-card]').innerText");
+  assert.equal((await cedarCard()).match(/no upc/gi).length, 1, "said once, in the heading");
   await page.evaluate("document.querySelector('[aria-label=\"Link Cedar Balm Jar to our product\"]').click()");
   await page.waitForText("Alder Supply's item");
   await page.fill("Search our products by SKU, UPC, brand or name", "cedar balm");
@@ -419,6 +422,8 @@ test("offers show our stock, an item is linked by hand, and Reorder suggests wha
   await page.waitForText(`Linked Alder Supply's "Cedar Balm Jar" to CB-1.`);
   await page.waitForText("Linked by hand");
   await waitForStockBoxes("CB-1", ["On hand: 0", "Sells per month: ~5", "Lasts about: Sold out"]);
+  // Our product has a UPC and the vendor's item has none: the line still says so.
+  assert.match(await cedarCard(), /UPC 777777777777[\s\S]*“Cedar Balm Jar” · no UPC/);
 
   // Reorder: most urgent first; the cart's 3 Rose Oud already count.
   await openTab("Reorder");
@@ -606,6 +611,16 @@ const positions = () =>
     return { tabs: at('[data-price-tabs]'), bar: at('[role=tabpanel]:not([hidden]) [data-search-bar]'), cart: at('aside[aria-label=Cart]'), card: at('[data-price-card]'), scroll: Math.round(window.scrollY), height: window.innerHeight };
   })()`);
 
+/** The colours of the tabs and of the open tab's search bar, and the size of the first card's name. */
+const headerLook = () =>
+  page.evaluate(`(() => {
+    const look = (selector) => getComputedStyle(document.querySelector(selector));
+    const bar = look('[role=tabpanel]:not([hidden]) [data-search-bar]');
+    return { tabs: look('[data-price-tabs]').backgroundColor, bar: bar.backgroundColor, shadow: bar.boxShadow !== 'none', box: look('[data-search-bar] .MuiOutlinedInput-root').backgroundColor, name: look('[data-card-name]').fontSize };
+  })()`);
+const WHITE = "rgb(255, 255, 255)";
+const SOFT_BLUE = "rgb(217, 230, 245)";
+
 test("a long search goes A to Z to the very end; the tabs, the search bar and the cart stay in view; a new search starts at its top", async () => {
   // 430 more products: "Long Item 1" is the dearest. Every tenth one is also on a second list, so 473 matches.
   const addList = async (vendor, rows) => {
@@ -629,6 +644,7 @@ test("a long search goes A to Z to the very end; the tabs, the search bar and th
   await page.waitForText("473 matches in 430 products, A to Z.");
   const start = await positions();
   assert.ok(start.cart.left >= start.tabs.right, `the cart is on the right: ${JSON.stringify(start)}`);
+  assert.deepEqual(await headerLook(), { tabs: WHITE, bar: WHITE, shadow: false, box: WHITE, name: "20px" }, "at the top: white");
   await page.screenshot(path.join(__dirname, ".build", "price-list-top.png"));
 
   // Down to the last product, as a person scrolls.
@@ -662,6 +678,8 @@ test("a long search goes A to Z to the very end; the tabs, the search bar and th
     })()`),
     [true, true, true]
   );
+  // Over the cards the tabs and the search bar turn soft blue with a shadow; the search boxes stay white.
+  assert.deepEqual(await headerLook(), { tabs: SOFT_BLUE, bar: SOFT_BLUE, shadow: true, box: WHITE, name: "20px" });
   await page.screenshot(path.join(__dirname, ".build", "price-list-scrolled.png"));
 
   // Searching again from far down: the new results from their first product.
@@ -671,6 +689,7 @@ test("a long search goes A to Z to the very end; the tabs, the search bar and th
   const fresh = await positions();
   assert.equal((await cardNames()).length, 30);
   assert.ok(fresh.card.top >= fresh.bar.bottom && fresh.card.top < fresh.bar.bottom + 60, `first card just under the search bar: ${JSON.stringify(fresh)}`);
+  assert.deepEqual([(await headerLook()).tabs, (await headerLook()).bar], [WHITE, WHITE], "nothing scrolled under them: white again");
 
   // Another tab from far down opens at its own top; coming back, the search is where it was.
   await page.evaluate("window.scrollTo({ top: 2000, behavior: 'instant' }); 1");
