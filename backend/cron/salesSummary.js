@@ -1,5 +1,6 @@
 const cron = require('node-cron');
 const { sequelize, SkuSalesSummary } = require('../models');
+const summaryRuns = require('../core/summaryRuns');
 
 const FULFILLED_SCAN_CONDITION = (alias) => `
   ${alias}.result = 'matched'
@@ -9,7 +10,7 @@ const FULFILLED_SCAN_CONDITION = (alias) => `
   AND ${alias}.newQuantity = ${alias}.previousQuantity - 1
 `;
 
-async function aggregateSalesSummary() {
+async function aggregate() {
   const startedAt = Date.now();
   console.log('[salesSummary] Starting aggregation...');
 
@@ -100,6 +101,9 @@ async function aggregateSalesSummary() {
     console.error('[salesSummary] Aggregation failed:', err.message);
   }
 }
+
+// A SKU change waits while this runs (core/summaryRuns.js).
+const aggregateSalesSummary = () => summaryRuns.track('sales summary', aggregate());
 
 // Run nightly at 2:00 AM
 cron.schedule('0 2 * * *', aggregateSalesSummary, {

@@ -35,6 +35,7 @@ import PackingAnalytics from "./pages/PackingAnalytics";
 import LabelGenerator from "./pages/LabelGenerator";
 import CustomerService from "./pages/CustomerService";
 import ReturnsPage from "./returns/ReturnsPage";
+import ChangeSkuPage from "./skuChange/ChangeSkuPage";
 import ReturnDetailPage from "./returns/ReturnDetailPage";
 import InvoiceTracker from "./pages/InvoiceTracker";
 import Login from "./pages/Login";
@@ -522,6 +523,14 @@ function AppContent() {
               element={
                 <ProtectedRoute menuItem="skuMerge">
                   <SkuMerge />
+                </ProtectedRoute>
+              }
+            />
+            <Route
+              path="/change-sku"
+              element={
+                <ProtectedRoute requireAdmin>
+                  <ChangeSkuPage />
                 </ProtectedRoute>
               }
             />

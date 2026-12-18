@@ -42,6 +42,11 @@ const UTILITIES_ITEMS: NavItem[] = [
   { key: "audit-log", label: "Audit Log", path: "/audit-log", adminOnly: true },
 ];
 
+// Change SKU is for the owner only; the server refuses everyone else.
+const OWNER_UTILITIES_ITEMS: NavItem[] = UTILITIES_ITEMS.flatMap((item) =>
+  item.key === "sku-merge" ? [{ key: "change-sku", label: "Change SKU", path: "/change-sku", adminOnly: true }, item] : [item]
+);
+
 const TOOLS_ITEMS: NavItem[] = [
   { key: "invoice-tracker", menuKey: "invoiceTracker", label: "Invoice Tracker", path: "/invoice-tracker" },
   { key: "sales", menuKey: "sales", label: "Sales Tracker", path: "/sales" },
@@ -64,7 +69,7 @@ function NavBar() {
   const purchasingMenu = usePurchasingMenu(isAuthenticated, permissions);
   // Operating Expenses: shown only to people the section owner has given access (asked of the server).
   const opexMenu = useOpexMenu(isAuthenticated);
-  // Access review: the owner only (asked of the server; the owner is always an admin, so nobody else asks).
+  // Access review and Change SKU: the owner only (asked of the server; the owner is always an admin, so nobody else asks).
   const [isOwner, setIsOwner] = useState(false);
   useEffect(() => {
     let live = true;
@@ -325,7 +330,7 @@ function NavBar() {
               </li>
             )}
             {renderDropdown("analytics", "Analytics", ANALYTICS_ITEMS)}
-            {renderDropdown("utilities", "Utilities", UTILITIES_ITEMS)}
+            {renderDropdown("utilities", "Utilities", isOwner ? OWNER_UTILITIES_ITEMS : UTILITIES_ITEMS)}
             {renderDropdown("tools", "Tools", TOOLS_ITEMS, "right")}
           </ul>
         </div>

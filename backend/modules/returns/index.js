@@ -6,4 +6,4 @@ const { createReturnsService } = require("./service");
 const constants = require("./constants");
 const tracking = require("./tracking");
 
-module.exports = { createReturnsService, constants, tracking };
+module.exports = { createReturnsService, constants, tracking, skuPlaces: require("./skuPlaces") };

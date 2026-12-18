@@ -3,6 +3,7 @@ const router = express.Router();
 const { ProductDetails } = require("../models");
 const { auth } = require('../middleware/auth');
 const { checkPermission } = require('../middleware/permissions');
+const { knownSku } = require('../middleware/knownSku');
 
 // Phase 0 security: the two reads had no login check; they now need products view, like the product page.
 // Get all product details
@@ -33,7 +34,7 @@ router.get("/bySku", auth, checkPermission('products', 'view'), async (req, res)
 });
 
 // Add product details
-router.post("/addProductDetails", auth, checkPermission('products', 'create'), async (req, res) => {
+router.post("/addProductDetails", auth, checkPermission('products', 'create'), knownSku, async (req, res) => {
   const product = req.body;
   try {
     const [found, created] = await ProductDetails.findOrCreate({
@@ -48,7 +49,7 @@ router.post("/addProductDetails", auth, checkPermission('products', 'create'), a
 });
 
 // Update product details
-router.put("/", auth, checkPermission('products', 'edit'), async (req, res) => {
+router.put("/", auth, checkPermission('products', 'edit'), knownSku, async (req, res) => {
   const productDetails = req.body;
   try {
     const [productDetailsResponse, created] = await ProductDetails.findOrCreate(

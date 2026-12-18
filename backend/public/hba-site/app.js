@@ -40,6 +40,7 @@ const elements = {
   cartTotalLines: document.getElementById("cart-total-lines"),
   cartTotalUnits: document.getElementById("cart-total-units"),
   cartTotalPrice: document.getElementById("cart-total-price"),
+  cartRemovedMessage: document.getElementById("cart-removed-message"),
   cartMinimumMessage: document.getElementById("cart-minimum-message"),
   checkoutTotalLines: document.getElementById("checkout-total-lines"),
   checkoutTotalUnits: document.getElementById("checkout-total-units"),
@@ -276,6 +277,19 @@ function loadCart() {
 
 function persistCart() {
   localStorage.setItem("hbaCart", JSON.stringify(state.cart));
+}
+
+// A product that is no longer in the catalog can't be ordered: its line leaves the cart, and the cart says so.
+function dropMissingCartLines() {
+  const known = new Set(state.products.map((product) => product.sku));
+  const missing = Object.values(state.cart).filter((line) => !known.has(line.sku));
+  if (known.size === 0 || missing.length === 0) return;
+  for (const line of missing) delete state.cart[line.sku];
+  persistCart();
+  if (!elements.cartRemovedMessage) return;
+  const names = missing.map((line) => [line.brand, line.itemName].filter(Boolean).join(" ")).join(", ");
+  elements.cartRemovedMessage.textContent = `No longer available, so taken out of your cart: ${names}. Look for it in the catalog to add it again.`;
+  elements.cartRemovedMessage.classList.remove("hidden");
 }
 
 function getHbaMoq(productOrLine) {
@@ -1150,6 +1164,7 @@ async function init() {
     renderCartSummary();
     renderView();
     state.products = await fetchCatalog();
+    dropMissingCartLines();
     state.filteredProducts = [...state.products];
     renderNewArrivalsButton();
     applyFilters();

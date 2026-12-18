@@ -79,9 +79,9 @@ const REACHED_BY = {
 
 /**
  * Left out of the map: signing in, the home redirect, the two section frames (their pages are in the map one by one),
- * the Purchasing look-and-feel preview, one's own account page and the owner's access pages.
+ * the Purchasing look-and-feel preview, one's own account page and the pages only the owner can open.
  */
-const LEFT_OUT = new Set(["/", "/login", "/login/setup", "/login/verify", "/purchasing/*", "/expenses/*", "/purchasing-ui-kit", "/access-review", "/security-history", "/account/security"]);
+const LEFT_OUT = new Set(["/", "/login", "/login/setup", "/login/verify", "/purchasing/*", "/expenses/*", "/purchasing-ui-kit", "/access-review", "/security-history", "/change-sku", "/account/security"]);
 
 const loadTypescript = () => {
   try {

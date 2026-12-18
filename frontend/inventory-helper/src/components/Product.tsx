@@ -213,9 +213,11 @@ function Product() {
   const hbaOpenedFresh = useRef(false);
 
   // ── Fetch product data
+  const [notFound, setNotFound] = useState(false);
   useEffect(() => {
     const fetchData = async () => {
       try {
+        setNotFound(false);
         setProductObject({});
         setProductDetails({});
         setProductListings({});
@@ -223,6 +225,10 @@ function Product() {
         const { data: product } = await axios.get(
           getApiUrl(`products/byId/${id}?nocache=${Date.now()}`)
         );
+        if (!product) {
+          setNotFound(true);
+          return;
+        }
         setProductObject(product);
 
         const { data: details } = await axios.get(
@@ -248,13 +254,8 @@ function Product() {
       }
     };
 
-    if (location.state?.updatedProduct) {
-      setProductObject(location.state.updatedProduct);
-      setProductDetails(location.state.updatedDetails || {});
-      setProductListings(location.state.updatedListings || {});
-    } else {
-      fetchData();
-    }
+    // Always from the server: what an edit page hands over stays in the browser's history, and would show an old product.
+    fetchData();
   }, [id, location.state]);
 
   // ── Hydrate HBA + Refill Checklist state from productObject
@@ -490,6 +491,14 @@ function Product() {
     : [];
 
   // ── Render ────────────────────────────────────────────────────────────────
+
+  if (notFound) {
+    return (
+      <Typography sx={{ textAlign: "center", mt: 10, color: "#475569" }} data-testid="product-not-found">
+        No product has this SKU.
+      </Typography>
+    );
+  }
 
   return (
     <Box sx={{ maxWidth: 1400, mx: "auto", p: "24px 32px 48px" }}>

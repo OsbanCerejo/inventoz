@@ -398,6 +398,12 @@ const POLICIES = {
   "PUT /fragrance-notes/product/:sku": p("products.catalog.edit", "signedIn", { todayInline: "admin|tick:products.edit" }),
   "GET /sku-merge/preview": p("products.catalog.delete", "admin"),
   "POST /sku-merge/": p("products.catalog.delete", "admin"),
+  // Change a SKU everywhere (docs/sku-change/SKU-CHANGE-PLAN.md): the owner only, checked in routes/SkuChange.js.
+  "GET /sku-changes/": owner("owner", "Change SKU: past changes, the only place that knows an old SKU"),
+  "POST /sku-changes/check": owner("owner", "Change SKU: check a list"),
+  "POST /sku-changes/preview": owner("owner", "Change SKU: what would change"),
+  "POST /sku-changes/": owner("owner", "Change SKU: change it everywhere"),
+  "GET /sku-changes/:id/left": owner("owner", "Change SKU: search the whole database for the old SKU"),
   "GET /api/checklist/status": p("checklist.daily.use", "signedIn"),
   "POST /api/checklist/submit": p("checklist.daily.use", "signedIn", { conditions: [{ id: "resubmit", need: ["access.users.manage"], today: "admin", note: "Submitting a second time the same day (checked inside the action)" }] }),
   // Returns (docs/returns/RETURNS-PLAN.md). The lists and a return's page take any Returns tick today (checked inside

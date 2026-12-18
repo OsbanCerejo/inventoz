@@ -15,6 +15,7 @@ const invoiceTrackerPaymentReminderCron = require("./cron/invoiceTrackerPaymentR
 const customerServiceOverdueCron = require("./cron/customerServiceOverdue");
 const tiktokAnalyticsSummaryCron = require("./cron/tiktokAnalyticsSummary");
 const purchasingControlsCron = require("./cron/purchasingControls");
+const skuChangeFollowUpCron = require("./cron/skuChangeFollowUp");
 // Security history: nightly check that no entry was edited or removed (checkpoint 1).
 const securityHistoryCheckCron = require("./cron/securityHistoryCheck");
 const tiktokAnalyticsSummary = require("./Services/TikTokAnalyticsSummary");
@@ -173,6 +174,10 @@ app.use("/fragrance-notes", fragranceNotesRouter);
 const skuMergeRouter = require("./routes/SkuMerge");
 app.use("/sku-merge", skuMergeRouter);
 
+// Change a SKU everywhere: the owner only (docs/sku-change/SKU-CHANGE-PLAN.md)
+const skuChangeRouter = require("./routes/SkuChange");
+app.use("/sku-changes", skuChangeRouter);
+
 const checklistRouter = require("./routes/Checklist");
 app.use("/api/checklist", checklistRouter);
 
@@ -325,6 +330,7 @@ sequelize
     customerServiceOverdueCron;
     tiktokAnalyticsSummaryCron;
     purchasingControlsCron;
+    skuChangeFollowUpCron;
 
     // Channel-independent notifications (core/notifications). Off unless explicitly switched on, and never
     // in an environment where INVENTOZ_JOBS or INVENTOZ_SIDE_EFFECTS is off. Existing reminder emails are

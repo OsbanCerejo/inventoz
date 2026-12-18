@@ -58,4 +58,6 @@ module.exports = {
   shipping: { allBillIds: () => shippingReads.allBillIds(db.sequelize) },
   receiving: require("./receiving/public"),
   documents: require("./documents/public"),
+  // Dec 18: where this module stores a SKU, for "Change a SKU everywhere" (modules/skuChange).
+  sku: require("./skuPlaces"),
 };

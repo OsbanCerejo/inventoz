@@ -23,6 +23,7 @@
 // Reads are plain SELECTs, so they never lock the rows sorters are working on.
 
 const reportsDb = require("../utils/reportsDb");
+const summaryRuns = require("../core/summaryRuns");
 const { TikTokShipmentItem, TikTokShipmentScan } = require("../models");
 
 const quoted = (model) => {
@@ -266,6 +267,7 @@ function run(job, label) {
     if (state.running === next) state.running = null;
   });
   state.running = next;
+  summaryRuns.track("TikTok summary", next); // a SKU change waits while this runs
   return next;
 }
 

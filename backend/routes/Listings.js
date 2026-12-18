@@ -4,6 +4,7 @@ const { Listings, Products } = require("../models");
 const Sequelize = require("sequelize");
 const { auth, adminAuth } = require("../middleware/auth");
 const { checkPermission } = require("../middleware/permissions");
+const { knownSku } = require("../middleware/knownSku");
 const Op = Sequelize.Op;
 
 const normalizeListingValue = (value) => {
@@ -21,7 +22,7 @@ const normalizeListingsPayload = (payload) => ({
 
 // Phase 0 security: these routes had no login check. They now need the same permission as the product screens that
 // call them (Add Product: products create; Edit Product: products edit; the product page: products view).
-router.post("/", auth, checkPermission("products", "create"), async (req, res) => {
+router.post("/", auth, checkPermission("products", "create"), knownSku, async (req, res) => {
   try {
     const listingsObject = normalizeListingsPayload(req.body);
     // console.log("Listings object in backend is : ", listingsObject);
@@ -58,7 +59,7 @@ router.get("/bySku", auth, checkPermission("products", "view"), async (req, res)
   }
 });
 
-router.put("/", auth, checkPermission("products", "edit"), async (req, res) => {
+router.put("/", auth, checkPermission("products", "edit"), knownSku, async (req, res) => {
   const productListings = normalizeListingsPayload(req.body);
   try {
     const [productListingsResponse, created] = await Listings.findOrCreate({
