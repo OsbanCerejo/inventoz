@@ -138,7 +138,7 @@ const createRouter = ({ featureFlags, authority, sequelize, invoices = null, shi
   router.use("/vendors", createVendorsRouter(deps));
   router.use("/documents", createDocumentsRouter(deps));
   router.use("/receiving", createReceivingRouter(deps));
-  // Release 5.3: fixing a line entered under the wrong SKU, admins only.
+  // Release 5.3: fixing a line entered under the wrong SKU, quantity or price, admins only.
   router.use("/corrections", createCorrectionsRouter(deps));
   // Release 4: adding, editing, archiving and restoring invoices (before the ledger's /invoices/:id reads).
   if (invoices) router.use("/", createInvoiceEntryRouter({ ...deps, invoices, shipping }));

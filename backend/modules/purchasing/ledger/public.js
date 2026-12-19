@@ -15,6 +15,7 @@
 //   describe, set, runAll (the nightly run), afterFacilityChange.
 // - createAgreementEdit({ sequelize }): editing a vendor agreement in place, or deleting it (Dec 14 and 15): preview, save,
 //   previewDelete, remove.
+// - changedOpenLines(before, after): the invoices whose open lines differ between two query.vendorOpenLines() snapshots.
 
 const { createLedgerService } = require("./ledgerService");
 const { createLedgerQueries, projectLegacy } = require("./queries");
@@ -28,6 +29,7 @@ const { createAuthorityRegistry } = require("../flags/authorityRegistry");
 const { todayNY } = require("./dates");
 const creditLimitSwitch = require("./creditLimitSwitch");
 const agreementEdit = require("./agreementEdit");
+const { changedOpenLines } = require("./openLines");
 
 const createLedger = ({ sequelize, authority = null, today, faults = null, clock = null }) => {
   const service = createLedgerService({ sequelize, authority, faults, ...(today ? { today } : {}), ...(clock ? { clock } : {}) });
@@ -114,4 +116,5 @@ module.exports = {
   createNightlyAlert,
   createCreditLimitSwitch,
   createAgreementEdit,
+  changedOpenLines,
 };

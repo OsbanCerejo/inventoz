@@ -21,6 +21,7 @@ const { todayNY, addDays, daysBetween, isDate } = require("./dates");
 const termsLib = require("./terms");
 const vendorTerms = require("./vendorTerms");
 const { duePartsOf, dueSummary, DUE_VIEWS, payWeeksOf } = require("./dueParts");
+const { snapshotOpenLines } = require("./openLines");
 const {
   cents,
   json,
@@ -357,6 +358,9 @@ const createLedgerQueries = ({ sequelize, today = () => todayNY() }) => {
     }
     return { ...summaries(state, d)[0], vendorCode: code };
   };
+
+  /** What each of a vendor's invoices still owes, to compare before and after a change (openLines.js). */
+  const vendorOpenLines = (vendorId, { transaction = null } = {}) => snapshotOpenLines(sequelize, transaction, Number(vendorId));
 
   /** Summaries of every scheduled invoice (optionally one vendor's), in invoice id order. */
   const invoiceSummaries = async ({ asOf, vendorId = null, transaction, scope = od.SHOW_ALL } = {}) => {
@@ -1333,6 +1337,7 @@ const createLedgerQueries = ({ sequelize, today = () => todayNY() }) => {
     openRowsOf,
     invoiceSummary,
     invoiceSummaries,
+    vendorOpenLines,
     invoiceDetail,
     vendorBalance,
     dashboard,

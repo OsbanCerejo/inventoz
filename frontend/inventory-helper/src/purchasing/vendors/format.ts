@@ -1,6 +1,7 @@
 // Words for vendor screens: statuses, terms, phone numbers, document kinds, history entries. Display only.
 import { formatCents, type Status } from "../ui";
-import type { Agreement, BankAccount, Sensitivity, Terms, VendorStatus } from "./types";
+import { formatDate } from "../shared/dates";
+import type { Agreement, AgreementEditLine, BankAccount, Sensitivity, Terms, VendorStatus } from "./types";
 
 export const vendorStatus: Record<VendorStatus, Status> = {
   active: { tone: "ok", label: "Active" },
@@ -235,6 +236,12 @@ export const keyLabel = (key: string): string => {
   const spaced = key.replace(/Cents$/, "").replace(/([a-z0-9])([A-Z])/g, "$1 $2").replace(/_/g, " ").toLowerCase();
   return spaced.charAt(0).toUpperCase() + spaced.slice(1);
 };
+
+/** What an invoice still owes and when, for a change that moves its due dates: "$50.00 due Dec 10, 2026; $50.00 …". */
+export const openLinesText = (lines: AgreementEditLine[]): string =>
+  lines.length
+    ? lines.map((l) => `${formatCents(l.amountCents)} ${l.dueDate ? `due ${formatDate(l.dueDate)}` : "with no due date yet"}${l.overLimit ? " (over the credit limit)" : ""}`).join("; ")
+    : "nothing open";
 
 /** An agreement in a few words: its terms, its credit limit, or its conditions. */
 export const agreementSummary = (a: Agreement): string => {

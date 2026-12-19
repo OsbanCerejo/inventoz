@@ -23,7 +23,7 @@ export const SETTING_ROWS: SettingRow[] = [
   {
     key: "corrections",
     label: "Corrections",
-    about: "Fix a line entered under the wrong SKU after its invoice's lines are locked: the records, stock and costs move to the right product. Always admins only.",
+    about: "Fix a line's SKU, quantity or price after anything on its invoice is received: the records, stock and costs follow. Always admins only.",
     adminsOnly: true,
   },
   { key: "vendor_banking", label: "Bank details", about: "Bank accounts on vendor profiles, inside Vendors.", capability: true },

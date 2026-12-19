@@ -37,7 +37,7 @@ const LABELS: Record<TabKey, { label: string; path: string; about: string; relea
   vendors: { label: "Vendors", path: "vendors", about: "Vendor terms, credit facilities, balances and statements.", release: "R2.1" },
   reports: { label: "Reports", path: "reports", about: "Aging, exports for the bookkeeper, and the reconciliation checks.", release: "R2.4" },
   settings: { label: "Settings", path: "settings", about: "Who sees which area, and other Purchasing settings.", release: "R2.1" },
-  corrections: { label: "Corrections", path: "corrections", about: "Fix a line entered under the wrong SKU. Admins only.", release: "R5.3" },
+  corrections: { label: "Corrections", path: "corrections", about: "Fix a line entered with the wrong SKU, quantity or price. Admins only.", release: "R5.3" },
 };
 
 function AreaPlaceholder({ area, canWrite }: { area: Area; canWrite: boolean }) {

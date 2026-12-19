@@ -8,9 +8,15 @@
 const express = require("express");
 const { guard } = require("../shared/access");
 const { httpError } = require("../shared/db");
+const { createLedger } = require("../ledger/public");
 const { createCorrectionService } = require("./CorrectionService");
 
-const createCorrectionsRouter = ({ featureFlags, sequelize, corrections = createCorrectionService({ sequelize }) }) => {
+const createCorrectionsRouter = ({
+  featureFlags,
+  sequelize,
+  authority = null,
+  corrections = createCorrectionService({ sequelize, ledger: createLedger({ sequelize, authority }) }),
+}) => {
   const router = express.Router();
   const adminsOnly = (req, res, next) =>
     req.user?.role === "admin" ? next() : res.status(403).json({ error: "Corrections are for admins only.", code: "admins_only" });
@@ -33,7 +39,7 @@ const createCorrectionsRouter = ({ featureFlags, sequelize, corrections = create
   router.get("/invoices", read, wrap((req) => corrections.findInvoices({ q: req.query.q, vendorId: req.query.vendorId })));
   router.get("/invoices/:id", read, wrap((req) => corrections.invoiceLines(idParam(req))));
   router.get("/recent", read, wrap((req) => corrections.recent({ invoiceId: req.query.invoiceId, limit: req.query.limit })));
-  router.post("/preview", read, wrap((req) => corrections.preview(bodyOf(req))));
+  router.post("/preview", read, wrap((req) => corrections.preview(bodyOf(req), req.user)));
   router.post(
     "/",
     write,

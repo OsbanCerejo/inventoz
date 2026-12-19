@@ -12,49 +12,21 @@
 
 const crypto = require("crypto");
 const { withTransaction } = require("../shared/db");
-const { select, loadObligations, lockVendor } = require("./core");
+const { lockVendor } = require("./core");
+const { snapshotOpenLines, changedOpenLines } = require("./openLines");
 
 class DryRun extends Error {}
 
 const requestIdFor = (prefix) => `${prefix}-${Date.now().toString(36)}-${crypto.randomBytes(6).toString("hex")}`;
 
-const byDue = (a, b) => (a.dueDate || "9999-12-31").localeCompare(b.dueDate || "9999-12-31") || a.amountCents - b.amountCents;
-
 const createAgreementEdit = ({ sequelize, ledger, agreements }) => {
-  /** The vendor's invoices (not archived) with their open lines: Map invoiceId → { invoiceNumber, orderDate, open }. */
-  const snapshot = async (transaction, vendorId) => {
-    const invoices = await select(
-      sequelize,
-      "SELECT id, invoiceNumber, DATE_FORMAT(orderDate, '%Y-%m-%d') AS orderDate FROM invoiceTrackerInvoices WHERE vendorId = :vendorId AND isArchived = 0 ORDER BY id",
-      { vendorId },
-      transaction
-    );
-    const out = new Map(invoices.map((i) => [i.id, { invoiceId: i.id, invoiceNumber: i.invoiceNumber, orderDate: i.orderDate, open: [] }]));
-    (await loadObligations(sequelize, transaction, invoices.map((i) => i.id))).forEach((l) => {
-      if (l.openCents > 0) out.get(l.invoiceId).open.push({ dueDate: l.dueDate, amountCents: l.openCents, overLimit: l.dueDateSource === "credit_limit" });
-    });
-    out.forEach((i) => i.open.sort(byDue));
-    return out;
-  };
-
-  const changedInvoices = (before, after) => {
-    const out = [];
-    after.forEach((a, invoiceId) => {
-      const b = before.get(invoiceId);
-      if (b && JSON.stringify(b.open) !== JSON.stringify(a.open)) {
-        out.push({ invoiceId, invoiceNumber: a.invoiceNumber, orderDate: a.orderDate, before: b.open, after: a.open });
-      }
-    });
-    return out;
-  };
-
   /** `change(transaction)` changes the agreement and returns { agreement, agreementIds, reason, ...what to report }. */
   const run = async (vendorId, change, actor, { dryRun, deleted = false }) => {
     let result = null;
     try {
       return await withTransaction(sequelize, async (transaction) => {
         await lockVendor(sequelize, transaction, vendorId);
-        const before = await snapshot(transaction, vendorId);
+        const before = await snapshotOpenLines(sequelize, transaction, vendorId);
         const { agreementIds, reason, ...report } = await change(transaction);
         const { kind } = report.agreement;
         const l = ledger.within(transaction);
@@ -66,11 +38,11 @@ const createAgreementEdit = ({ sequelize, ledger, agreements }) => {
           const r = await l.applyCreditRule({ requestId: requestIdFor("agr-credit"), vendorId }, actor);
           creditLimit = { ruleOn: !r.off, limitCents: r.limitCents ?? null, applied: r.applied || [], changed: r.changed || [] };
         }
-        const after = await snapshot(transaction, vendorId);
+        const after = await snapshotOpenLines(sequelize, transaction, vendorId);
         result = {
           preview: dryRun,
           ...report,
-          invoices: changedInvoices(before, after),
+          invoices: changedOpenLines(before, after),
           leftAlone: followed ? followed.leftAlone : [],
           termsOnly: followed ? followed.termsOnly : [],
           creditLimit,

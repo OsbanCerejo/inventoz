@@ -291,7 +291,7 @@ test("refusals: no reason, no request key, the same SKU, an unknown or deactivat
   const cases = [
     [await correct(ids.main, red, BLUE, { reason: "no" }), 400, "reason_required"],
     [await fix("POST", "", { body: { invoiceId: ids.main, rowId: red.rowId, sku: BLUE, reason: "Entered under the wrong SKU" } }), 400, "request_id_required"],
-    [await correct(ids.main, red, " tst-mug-red "), 400, "same_sku"],
+    [await correct(ids.main, red, " tst-mug-red "), 400, "nothing_changed"],
     [await correct(ids.main, red, "TST-NO-SUCH-MUG"), 404, "product_not_found"],
     [await correct(ids.main, red, OLD), 409, "product_inactive"],
     [await correct(ids.main, { ...red, sku: GREEN }, BLUE), 409, "line_changed"],

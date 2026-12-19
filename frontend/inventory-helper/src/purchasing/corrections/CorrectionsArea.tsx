@@ -1,5 +1,5 @@
-// Corrections (Release 5.3, decisions SC-1 to SC-6): admins find an invoice, see its lines and correct one entered under
-// the wrong SKU. Its own section, not a button on every invoice (SC-1); admins only (SC-2). Every correction is listed
+// Corrections (Release 5.3, decisions SC-1 to SC-6): admins find an invoice, see its lines and correct one entered with
+// the wrong SKU, quantity or price (the last two since Dec 19). Its own section, not a button on every invoice (SC-1); admins only (SC-2). Every correction is listed
 // with who made it, when and why; a wrong one is undone by correcting the line back (SC-6).
 import { useCallback, useMemo, useState } from "react";
 import { Link as RouterLink, Route, Routes, useNavigate, useParams } from "react-router-dom";
@@ -13,8 +13,8 @@ import { TextInput } from "../shared/fields";
 import { formatDate, formatDateTime } from "../shared/dates";
 import { VendorPicker, type VendorOption } from "../ledger/VendorPicker";
 import { correctionsApi, type CorrectionInvoiceItem, type CorrectionLine, type CorrectionResult, type RecentCorrection } from "./correctionsApi";
-import { CorrectSkuDrawer } from "./CorrectSkuDrawer";
-import { statusLabel } from "./words";
+import { CorrectLineDrawer } from "./CorrectLineDrawer";
+import { doneText, otherChangeTexts, statusLabel, stockTexts } from "./words";
 
 const receivedChip = (i: { inboundStatus: string; lineCount: number; receivedCount: number }) => {
   if (i.inboundStatus === "pending") return <StatusChip tone="neutral" label="Nothing received" />;
@@ -23,6 +23,13 @@ const receivedChip = (i: { inboundStatus: string; lineCount: number; receivedCou
 };
 
 const lineTone = { received: "ok", counted: "info", not_counted: "neutral" } as const;
+
+const stacked = (texts: string[]) =>
+  texts.map((t) => (
+    <Box key={t} sx={{ whiteSpace: "nowrap" }}>
+      {t}
+    </Box>
+  ));
 
 function RecentList({ invoiceId = null, reloadKey }: { invoiceId?: number | null; reloadKey: number }) {
   const loader = useCallback(() => correctionsApi.recent(invoiceId), [invoiceId, reloadKey]); // eslint-disable-line react-hooks/exhaustive-deps
@@ -47,8 +54,9 @@ function RecentList({ invoiceId = null, reloadKey }: { invoiceId?: number | null
           },
           { key: "vendor", label: "Vendor", render: (c: RecentCorrection) => c.vendorName ?? "—" },
         ]),
-    { key: "change", label: "SKU", render: (c) => `${c.fromSku ?? "?"} → ${c.toSku ?? "?"}` },
-    { key: "stock", label: "Stock moved", align: "right", render: (c) => (c.stockMoved > 0 ? c.stockMoved : "None") },
+    { key: "sku", label: "SKU", render: (c) => (c.fromSku === c.toSku ? c.toSku ?? "—" : `${c.fromSku ?? "?"} → ${c.toSku ?? "?"}`) },
+    { key: "change", label: "Quantity and price", render: (c) => (otherChangeTexts(c).length ? stacked(otherChangeTexts(c)) : "—") },
+    { key: "stock", label: "Stock", render: (c) => stacked(stockTexts(c)) },
     { key: "reason", label: "Why", render: (c) => c.reason ?? "—" },
   ];
   if (error) return <ErrorState error={error} onRetry={reload} title="The corrections could not be loaded." />;
@@ -90,7 +98,7 @@ function CorrectionsHome() {
     <Box sx={{ display: "grid", gap: 2 }}>
       <SectionHeader
         title="Corrections"
-        description="Fix a line entered under the wrong SKU once its invoice's lines are locked (as soon as anything on it is received). The stock, the price history and the receiving records move with it. Admins only; every correction is kept below with its reason."
+        description="Fix the SKU, quantity or price of a line once anything on its invoice is received. Admins only."
       />
       <Panel title="Find the invoice">
         <Box
@@ -179,8 +187,8 @@ function CorrectionInvoicePage() {
       label: "",
       render: (l) =>
         l.correctable ? (
-          <Button size="small" variant="outlined" onClick={() => setCorrecting(l)} aria-label={`Correct SKU ${l.sku}`}>
-            Correct SKU
+          <Button size="small" variant="outlined" onClick={() => setCorrecting(l)} aria-label={`Correct ${l.sku}`}>
+            Correct
           </Button>
         ) : (
           <Typography variant="caption" sx={{ color: tokens.color.muted, display: "block", maxWidth: 260 }}>
@@ -211,9 +219,7 @@ function CorrectionInvoicePage() {
       />
       {done && (
         <Alert severity="success" onClose={() => setDone(null)} data-testid="correct-done">
-          Corrected: {done.fromSku} → {done.toSku}.{" "}
-          {done.stockMoved > 0 ? `${done.stockMoved} unit${done.stockMoved === 1 ? "" : "s"} of stock moved.` : "No stock moved."}
-          {done.negative ? ` Count ${done.negative.sku}: it now shows ${done.negative.after}.` : ""}
+          {doneText(done)}
         </Alert>
       )}
       {note && <Alert severity="info">{note}</Alert>}
@@ -228,7 +234,7 @@ function CorrectionInvoicePage() {
           <RecentList invoiceId={invoice.invoiceId} reloadKey={reloadKey} />
         </Box>
       </Panel>
-      <CorrectSkuDrawer
+      <CorrectLineDrawer
         invoiceId={invoice.invoiceId}
         line={correcting}
         onClose={() => setCorrecting(null)}

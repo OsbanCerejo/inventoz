@@ -1,14 +1,10 @@
 // What editing or deleting an agreement does to the vendor's invoices, worked out by the server: the ones that get new
 // due dates (now and after), and the ones that keep theirs, with why.
 import { Box, Typography } from "@mui/material";
-import { formatCents, tokens } from "../../ui";
+import { tokens } from "../../ui";
 import { formatDate } from "../../shared/dates";
-import type { AgreementEditLine, AgreementEffects } from "../types";
-
-const linesText = (lines: AgreementEditLine[]): string =>
-  lines.length
-    ? lines.map((l) => `${formatCents(l.amountCents)} ${l.dueDate ? `due ${formatDate(l.dueDate)}` : "with no due date yet"}${l.overLimit ? " (over the credit limit)" : ""}`).join("; ")
-    : "nothing open";
+import { openLinesText } from "../format";
+import type { AgreementEffects } from "../types";
 
 export function InvoiceEffects({ result }: { result: AgreementEffects }) {
   const kind = result.agreement.kind;
@@ -34,9 +30,9 @@ export function InvoiceEffects({ result }: { result: AgreementEffects }) {
                     {i.orderDate ? `, ordered ${formatDate(i.orderDate)}` : ""}
                   </Typography>
                   <Typography variant="body2" sx={{ color: tokens.color.muted }}>
-                    Now: {linesText(i.before)}
+                    Now: {openLinesText(i.before)}
                   </Typography>
-                  <Typography variant="body2">After: {linesText(i.after)}</Typography>
+                  <Typography variant="body2">After: {openLinesText(i.after)}</Typography>
                 </Box>
               ))}
             </Box>
