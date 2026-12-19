@@ -10,6 +10,7 @@ const {
 } = require("../models");
 const { auth } = require("../middleware/auth");
 const { checkPermission } = require("../middleware/permissions");
+const { rollbackIfOpen } = require("../core/db/transactions");
 const {
   computeDueAt,
   notifyAssigned,
@@ -344,7 +345,7 @@ router.post("/", auth, checkPermission("customerService", "create"), async (req,
 
     res.status(201).json(created);
   } catch (err) {
-    await transaction.rollback();
+    await rollbackIfOpen(transaction);
     console.error("CS create error:", err);
     res.status(500).json({ error: "Failed to create ticket" });
   }
@@ -441,7 +442,7 @@ router.put("/:id", auth, checkPermission("customerService", "edit"), async (req,
 
     res.json(updated);
   } catch (err) {
-    await transaction.rollback();
+    await rollbackIfOpen(transaction);
     console.error("CS update error:", err);
     res.status(500).json({ error: "Failed to update ticket" });
   }
@@ -533,7 +534,7 @@ router.patch("/:id/status", auth, checkPermission("customerService", "edit"), as
 
     res.json({ message: "Status updated" });
   } catch (err) {
-    await transaction.rollback();
+    await rollbackIfOpen(transaction);
     console.error("CS status error:", err);
     res.status(500).json({ error: "Failed to update status" });
   }
@@ -585,7 +586,7 @@ router.post("/:id/notes", auth, checkPermission("customerService", "edit"), asyn
     });
     res.status(201).json(fullNote);
   } catch (err) {
-    await transaction.rollback();
+    await rollbackIfOpen(transaction);
     console.error("CS add note error:", err);
     res.status(500).json({ error: "Failed to add note" });
   }
@@ -633,7 +634,7 @@ router.patch("/:id/archive", auth, checkPermission("customerService", "archive")
 
     res.json({ message: "Ticket archived" });
   } catch (err) {
-    await transaction.rollback();
+    await rollbackIfOpen(transaction);
     console.error("CS archive error:", err);
     res.status(500).json({ error: "Failed to archive ticket" });
   }

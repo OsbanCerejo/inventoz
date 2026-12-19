@@ -14,6 +14,7 @@ const {
 const { auth } = require("../middleware/auth");
 const { checkPermission } = require("../middleware/permissions");
 const { passAsyncErrors } = require("../core/http/asyncErrors");
+const { rollbackIfOpen } = require("../core/db/transactions");
 
 const router = express.Router();
 const SALES_INVOICE_UPLOAD_DIR = path.join(__dirname, "../uploads/sales-invoices");
@@ -682,7 +683,7 @@ router.post(
         return res.json(serializeSale(updatedSale));
       } catch (error) {
         if (uploadedPath) removeFileIfExists(uploadedPath);
-        await transaction.rollback();
+        await rollbackIfOpen(transaction);
         console.error("Error saving sales invoice attachment:", error);
         return res.status(error.status || 500).json({ error: error.message || "Failed to save invoice attachment" });
       }
@@ -728,7 +729,7 @@ router.delete("/:id/invoice-attachment", auth, checkPermission("sales", "edit"),
     const updatedSale = await SalesOrder.findByPk(sale.id, { include: listIncludes });
     return res.json(serializeSale(updatedSale));
   } catch (error) {
-    await transaction.rollback();
+    await rollbackIfOpen(transaction);
     console.error("Error deleting sales invoice attachment:", error);
     return res.status(500).json({ error: "Failed to delete invoice attachment" });
   }
@@ -794,7 +795,7 @@ router.post("/", auth, checkPermission("sales", "create"), async (req, res) => {
     await transaction.commit();
     return res.status(201).json(serializeSale(createdSale));
   } catch (error) {
-    await transaction.rollback();
+    await rollbackIfOpen(transaction);
     console.error("Error creating sales order:", error);
     return res.status(error.status || 500).json({
       error: error.message || "Failed to create sales record",
@@ -881,7 +882,7 @@ router.put("/:id", auth, checkPermission("sales", "edit"), async (req, res) => {
     await transaction.commit();
     return res.json(serializeSale(updatedSale));
   } catch (error) {
-    await transaction.rollback();
+    await rollbackIfOpen(transaction);
     console.error("Error updating sales order:", error);
     return res.status(error.status || 500).json({
       error: error.message || "Failed to update sales record",
@@ -973,7 +974,7 @@ router.post("/:id/finalize", auth, checkPermission("sales", "edit"), async (req,
     await transaction.commit();
     return res.json(serializeSale(updatedSale));
   } catch (error) {
-    await transaction.rollback();
+    await rollbackIfOpen(transaction);
     console.error("Error finalizing sales order:", error);
     return res.status(error.status || 500).json({
       error: error.message || "Failed to finalize sales record",
@@ -1063,7 +1064,7 @@ router.post("/:id/void", auth, checkPermission("sales", "edit"), async (req, res
     await transaction.commit();
     return res.json(serializeSale(updatedSale));
   } catch (error) {
-    await transaction.rollback();
+    await rollbackIfOpen(transaction);
     console.error("Error voiding sales order:", error);
     return res.status(error.status || 500).json({
       error: error.message || "Failed to void sales record",
@@ -1103,7 +1104,7 @@ router.delete("/:id", auth, checkPermission("sales", "delete"), async (req, res)
     await transaction.commit();
     return res.json({ success: true });
   } catch (error) {
-    await transaction.rollback();
+    await rollbackIfOpen(transaction);
     console.error("Error deleting sales order:", error);
     return res.status(500).json({ error: "Failed to delete sales record" });
   }

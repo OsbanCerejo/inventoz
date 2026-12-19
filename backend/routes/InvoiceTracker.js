@@ -21,6 +21,7 @@ const {
 const { auth } = require("../middleware/auth");
 const { checkPermission } = require("../middleware/permissions");
 const { passAsyncErrors } = require("../core/http/asyncErrors");
+const { rollbackIfOpen } = require("../core/db/transactions");
 
 const router = express.Router();
 
@@ -56,10 +57,6 @@ const beginTransaction = async () => {
     ? await sequelize.transaction({ isolationLevel: Transaction.ISOLATION_LEVELS.READ_COMMITTED })
     : await sequelize.transaction();
   return { transaction, moved };
-};
-
-const rollbackIfOpen = async (transaction) => {
-  if (transaction && !transaction.finished) await transaction.rollback();
 };
 
 /** The request id a payment button sends, so a retry never pays twice. */
@@ -882,7 +879,7 @@ router.post(
         return sendInvoice(res, updated);
       } catch (error) {
         if (uploadedPath) removeFileIfExists(uploadedPath);
-        await transaction.rollback();
+        await rollbackIfOpen(transaction);
         console.error("Error saving payment proof image:", error);
         return res.status(error.status || 500).json({ error: error.message || "Failed to save payment proof image" });
       }
@@ -927,7 +924,7 @@ router.delete("/:id/payment-proof", auth, checkPermission("invoiceTracker", "edi
     const updated = await loadInvoiceById(id);
     return sendInvoice(res, updated);
   } catch (error) {
-    await transaction.rollback();
+    await rollbackIfOpen(transaction);
     console.error("Error deleting payment proof image:", error);
     return res.status(error.status || 500).json({ error: error.message || "Failed to delete payment proof image" });
   }
@@ -1021,7 +1018,7 @@ router.post("/:id/payment-proofs", auth, checkPermission("invoiceTracker", "edit
       return sendInvoice(res, updated);
     } catch (error) {
       uploadedPaths.forEach(removeFileIfExists);
-      await transaction.rollback();
+      await rollbackIfOpen(transaction);
       console.error("Error saving invoice tracker payment proofs:", error);
       return res.status(error.status || 500).json({ error: error.message || "Failed to save payment proofs" });
     }
@@ -1069,7 +1066,7 @@ router.delete("/:id/payment-proofs/:proofId", auth, checkPermission("invoiceTrac
     const updated = await loadInvoiceById(id);
     return sendInvoice(res, updated);
   } catch (error) {
-    await transaction.rollback();
+    await rollbackIfOpen(transaction);
     console.error("Error deleting invoice tracker payment proof:", error);
     return res.status(error.status || 500).json({ error: error.message || "Failed to delete payment proof" });
   }
@@ -1163,7 +1160,7 @@ router.post(
         return sendInvoice(res, updated);
       } catch (error) {
         if (uploadedPath) removeFileIfExists(uploadedPath);
-        await transaction.rollback();
+        await rollbackIfOpen(transaction);
         console.error("Error saving invoice attachment:", error);
         return res.status(error.status || 500).json({ error: error.message || "Failed to save invoice attachment" });
       }
@@ -1209,7 +1206,7 @@ router.delete("/:id/invoice-attachment", auth, checkPermission("invoiceTracker",
     const updated = await loadInvoiceById(id);
     return sendInvoice(res, updated);
   } catch (error) {
-    await transaction.rollback();
+    await rollbackIfOpen(transaction);
     console.error("Error deleting invoice attachment:", error);
     return res.status(error.status || 500).json({ error: error.message || "Failed to delete invoice attachment" });
   }

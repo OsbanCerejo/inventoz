@@ -1,6 +1,7 @@
 const { Op } = require("sequelize");
 const { Permission, UserPermission } = require("../models");
 const legacyMap = require("../core/access/legacyMap");
+const { rollbackIfOpen } = require("../core/db/transactions");
 
 const CACHE_TTL_MS = Number(process.env.PERMISSION_CACHE_TTL_MS || 60000);
 const cache = new Map();
@@ -193,7 +194,7 @@ class PermissionService {
       }
       await transaction.commit();
     } catch (error) {
-      await transaction.rollback();
+      await rollbackIfOpen(transaction);
       throw error;
     } finally {
       this.clearUserCache(userId);

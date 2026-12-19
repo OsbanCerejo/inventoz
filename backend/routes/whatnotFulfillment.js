@@ -16,6 +16,7 @@ const {
 } = require('../models');
 const { auth } = require('../middleware/auth');
 const { checkPermission } = require('../middleware/permissions');
+const { rollbackIfOpen, isDeadlock } = require('../core/db/transactions');
 
 const router = express.Router();
 const FLASH_SALE_STICKER = 'WHATNOT-FLASH-SALE';
@@ -1495,7 +1496,7 @@ router.post(
         },
       });
     } catch (error) {
-      await transaction.rollback();
+      await rollbackIfOpen(transaction);
       console.error('Error importing Whatnot fulfillment CSV:', error);
       return res.status(500).json({ error: 'Failed to import CSV for fulfillment' });
     }
@@ -1867,7 +1868,7 @@ router.post('/scan-item', auth, checkPermission('whatnotFulfillment', 'edit'), a
       ...summary,
     });
   } catch (error) {
-    await transaction.rollback();
+    await rollbackIfOpen(transaction);
     console.error('Error scanning shipment item:', error);
     return res.status(500).json({ error: 'Failed to scan shipment item' });
   }
@@ -2148,7 +2149,9 @@ router.post('/scan-product', auth, checkPermission('whatnotFulfillment', 'edit')
   }
 });
 
-router.post('/close-shipment', auth, checkPermission('whatnotFulfillment', 'edit'), async (req, res) => {
+// When MySQL breaks the closing off because someone else needed the same rows, it has undone all of it: nothing was
+// taken off the stock. So it is simply done again, up to three times in all.
+const closeShipment = async (req, res, triesLeft = 2) => {
   const transaction = await sequelize.transaction();
   try {
     const showId = Number(req.body.showId);
@@ -2264,6 +2267,18 @@ router.post('/close-shipment', auth, checkPermission('whatnotFulfillment', 'edit
       scansBySku.get(sku).push(scan);
     }
 
+    // All products are locked at once, in the order of their SKUs (as order approval does), not in the order they were
+    // scanned: two packers with the same products then wait for each other instead of getting in each other's way.
+    if (scansBySku.size > 0) {
+      await Products.findAll({
+        attributes: ['sku'],
+        where: { sku: [...scansBySku.keys()] },
+        order: [['sku', 'ASC']],
+        transaction,
+        lock: transaction.LOCK.UPDATE,
+      });
+    }
+
     for (const [sku, scans] of scansBySku.entries()) {
       const product = await Products.findOne({
         where: { sku },
@@ -2330,11 +2345,14 @@ router.post('/close-shipment', auth, checkPermission('whatnotFulfillment', 'edit
       message: 'Shipment closed successfully.',
     });
   } catch (error) {
-    await transaction.rollback();
+    await rollbackIfOpen(transaction);
+    if (triesLeft > 0 && isDeadlock(error)) return closeShipment(req, res, triesLeft - 1);
     console.error('Error closing shipment:', error);
     return res.status(500).json({ error: 'Failed to close shipment' });
   }
-});
+};
+
+router.post('/close-shipment', auth, checkPermission('whatnotFulfillment', 'edit'), (req, res) => closeShipment(req, res));
 
 router.post('/delete-link', auth, checkPermission('whatnotFulfillment', 'edit'), async (req, res) => {
   const transaction = await sequelize.transaction();
@@ -2585,7 +2603,7 @@ router.post('/delete-link', auth, checkPermission('whatnotFulfillment', 'edit'),
       ...summary,
     });
   } catch (error) {
-    await transaction.rollback();
+    await rollbackIfOpen(transaction);
     console.error('Error deleting linked product from shipment context:', error);
     return res.status(500).json({ error: 'Failed to delete linked product from shipment context' });
   }
@@ -2790,7 +2808,7 @@ router.post('/reset-unlinked-auction-scans', auth, checkPermission('whatnotFulfi
       ...summary,
     });
   } catch (error) {
-    await transaction.rollback();
+    await rollbackIfOpen(transaction);
     console.error('Error resetting unlinked auction scans:', error);
     return res.status(500).json({ error: 'Failed to reset unlinked auction scans' });
   }
